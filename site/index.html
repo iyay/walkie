@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Walkie: control Claude Code, Codex and other coding agents from WhatsApp</title>
+<meta name="description" content="Walkie gives each Claude Code, Codex, omp, pi and OpenCode session its own WhatsApp group. The agent reports there, and you answer from your phone.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Walkie">
+<meta property="og:title" content="Walkie: control Claude Code, Codex and other coding agents from WhatsApp">
+<meta property="og:description" content="Walkie gives each Claude Code, Codex, omp, pi and OpenCode session its own WhatsApp group. The agent reports there, and you answer from your phone.">
+<meta property="og:url" content="https://iyay.github.io/walkie/">
+<meta property="og:image" content="https://iyay.github.io/walkie/assets/walkie-banner.jpg">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://iyay.github.io/walkie/">
+<link rel="icon" type="image/png" href="assets/favicon.png">
+<link rel="apple-touch-icon" href="assets/favicon.png">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Walkie", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Linux", "description": "Walkie gives each Claude Code, Codex, omp, pi and OpenCode session its own WhatsApp group. The agent reports there, and you answer from your phone."}</script>
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#173F2F">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* The page takes the theme colour. The green is the forest of the Walkie icon palette, a step darker: a thin layer at the top of the hero, and the footer. */
+:root{color-scheme:light dark;--code:rgba(17,21,18,.07);--brand:#173F2F;--hi:#2A6B4E;--glass:rgba(245,244,239,.55);--btn:#173F2F;--btn-h:#1F5540;--btn-a:#0F2E22;--on-btn:#FFFFFF;
+--bg:#F5F4EF;--ink:#111512;--mute:#58615B;--line:rgba(17,21,18,.13);--card:#FFFFFF;--agent:#ECEDE7;--chip:#ECEDE7;--accent:#1F4D3A;--accent-soft:rgba(31,77,58,.1);}
+@media (prefers-color-scheme:dark){:root{--code:rgba(0,0,0,.42);--glass:rgba(10,14,12,.55);--btn:#7FE5B7;--btn-h:#A1EDCB;--btn-a:#5FCF9D;--on-btn:#06140E;--bg:#0A0E0C;--ink:#EDF1EE;--mute:#9BA6A0;--line:rgba(255,255,255,.12);--card:#121715;--agent:#1C2320;--chip:#171D1A;--accent:#7FE5B7;--accent-soft:rgba(127,229,183,.13)}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;background:var(--brand)}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--brand);color:var(--ink);font:400 16.5px/1.55 "Plus Jakarta Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+main,.foot{background:var(--bg)}
+img{display:block;max-width:100%;height:auto}
+a,button,summary{color:inherit;cursor:pointer}
+button{font:inherit}
+button:disabled{cursor:not-allowed}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:6px}
+/* The glass logo is white. Where it stands on a light page it is flipped to dark glass. */
+.bar .logo,.foot .logo{filter:invert(1)}
+@media (prefers-color-scheme:dark){.bar .logo,.foot .logo{filter:none}}
+h1,h2,h3,p,dl,dd,ol,ul{margin:0}
+p,dd,li{text-wrap:pretty}
+.wrap{max-width:1180px;margin:0 auto;padding-left:max(clamp(20px,5vw,56px),env(safe-area-inset-left));padding-right:max(clamp(20px,5vw,56px),env(safe-area-inset-right))}
+h1,h2,.h{font-weight:700;letter-spacing:-.032em;text-wrap:balance}
+h1{font-size:clamp(34px,4.8vw,62px);line-height:1.05}
+h1 em{font-style:normal;color:var(--accent);white-space:nowrap}
+h2{font-size:clamp(28px,3.5vw,46px);line-height:1.08}
+h3{font-size:16.5px;line-height:1.4;font-weight:700}
+.mono{font-family:"DM Mono",ui-monospace,monospace}
+.mute{color:var(--mute)}
+.lead{font-size:clamp(17.5px,1.5vw,19.5px);line-height:1.5;color:var(--mute);max-width:540px}
+.small{font-size:13.5px;line-height:1.45}
+/* Each section carries a number and a name, the way a session group does. */
+.tag{font-size:14.5px;font-weight:600;color:var(--accent);padding-bottom:14px}
+/* The green is a thin layer along the top of the hero. Its lower edge is cut by a blurred, slanted shape, so it runs deep on the right, shallow in the middle, and never in a straight line. The top edge stays one flat green, the same as the browser bar. */
+.hero{position:relative}
+.hero>.wrap{position:relative;z-index:1}
+.aura{position:absolute;top:0;left:0;right:0;height:clamp(300px,46vw,640px);pointer-events:none;background:radial-gradient(64% 62% at 74% 100%,var(--hi),transparent),var(--brand);-webkit-mask:url(assets/aurora.svg) center/100% 100% no-repeat;mask:url(assets/aurora.svg) center/100% 100% no-repeat}
+/* When the columns stack, the heading sits right under the logo. The green gets its own, shallower shape there. */
+@media (max-width:940px){.aura{height:300px;-webkit-mask-image:url(assets/aurora-m.svg);mask-image:url(assets/aurora-m.svg)}}
+/* The footer mirrors the hero: text on the page colour, and a thin green layer along the bottom edge with a slanted, uneven top. */
+.foot{border-top:1px solid var(--line)}
+.foot>.wrap{padding-top:clamp(36px,4.5vw,56px);padding-bottom:22px}
+.foot::after{content:"";display:block;height:clamp(64px,8vw,116px);background:radial-gradient(56% 100% at 26% 0,var(--hi),transparent),var(--brand);-webkit-mask:url(assets/foot-edge.svg) center/100% 100% no-repeat;mask:url(assets/foot-edge.svg) center/100% 100% no-repeat}
+/* Harness marks: one colour, see-through, so they read as a quiet row and not as five ads. */
+.marks{display:grid;grid-template-columns:repeat(5,1fr);gap:clamp(8px,2vw,28px);margin:0;padding:0;list-style:none;text-align:center}
+.marks a{display:block;padding:6px 0;border-radius:8px}
+.marks a:hover i{opacity:.6}.marks a:active i{opacity:.8}
+.marks i{display:block;height:clamp(34px,6.2vw,40px);opacity:.24;transition:opacity .15s;background:var(--ink);-webkit-mask:var(--m) center/contain no-repeat;mask:var(--m) center/contain no-repeat}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:14px;font-size:16.5px;font-weight:700;text-decoration:none;background:var(--btn);color:var(--on-btn)}
+.btn:hover{background:var(--btn-h)}.btn:active{background:var(--btn-a)}
+.link{text-underline-offset:5px;text-decoration-thickness:1px;text-decoration-color:var(--accent);padding:12px 0;font-weight:500}
+.link:hover{color:var(--accent)}
+/* A link to a tool that is not ours. Quiet, so it reads as part of the sentence. */
+/* A command inside a sentence sits on a darker chip. */
+.kc{font-family:"DM Mono",ui-monospace,monospace;font-size:.88em;color:var(--ink);background:var(--code);border:1px solid var(--line);border-radius:6px;padding:1px 6px;white-space:nowrap}
+.tl{color:inherit;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:var(--accent)}
+.tl:hover{color:var(--accent)}.tl:active{opacity:.7}
+/* The bar stays out of the way at the very top and slides in once the reader scrolls. */
+/* The bar is see-through glass: what scrolls under it shows through, blurred, so it takes the colour of the part it is over. */
+.bar{position:fixed;top:0;left:0;right:0;z-index:10;transition:transform .22s ease;background:var(--glass);-webkit-backdrop-filter:blur(18px) saturate(1.6);backdrop-filter:blur(18px) saturate(1.6);border-bottom:1px solid var(--line)}
+.bar.top{transform:translateY(-101%)}
+@media (prefers-reduced-motion:reduce){.bar{transition:none}}
+[id]{scroll-margin-top:84px}
+.nav{position:relative;display:flex;align-items:center;justify-content:space-between;padding:10px 0}
+.burger{width:44px;height:44px;margin-right:-9px;display:flex;align-items:center;justify-content:center;border-radius:10px;list-style:none}
+.burger::-webkit-details-marker{display:none}
+.burger:hover{color:var(--accent)}.burger:active{opacity:.6}
+details[open]>.burger .i-open,details:not([open])>.burger .i-close{display:none}
+.menu{position:absolute;right:0;top:calc(100% + 6px);min-width:240px;display:flex;flex-direction:column;padding:8px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:16px;box-shadow:0 18px 44px rgba(0,0,0,.22)}
+.menu a{display:flex;gap:12px;padding:11px 14px;border-radius:10px;text-decoration:none;font-size:16px;font-weight:600}
+.menu a .mono{color:var(--mute);font-weight:400}
+.menu a:hover{background:var(--chip)}.menu a:active{background:var(--agent)}
+section{padding:clamp(52px,6.5vw,92px) 0}
+section+section{border-top:1px solid var(--line)}
+.split{display:flex;flex-wrap:wrap;gap:36px 72px}
+/* On a wide screen the short column follows the long one down, so no empty block is left beside it. */
+@media (min-width:980px){.stick{position:sticky;top:96px;align-self:flex-start}}
+.frame{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:26px}
+.lift{box-shadow:0 22px 54px rgba(6,22,15,.16)}
+.ic{flex:none;border-radius:50%}
+.thread{flex:1;display:flex;flex-direction:column;gap:10px;padding:20px}
+.fh{display:flex;align-items:center;gap:14px;padding:16px 20px;border-bottom:1px solid var(--line)}
+.fh b{display:block;font-size:16px}.fh span{font-size:13.5px;color:var(--mute)}
+.cap{font-size:13px;line-height:1.45;color:var(--mute);padding:0 20px 16px;text-align:center}
+.note{align-self:center;text-align:center;font-size:13px;color:var(--mute);background:var(--chip);border-radius:12px;padding:8px 14px}
+/* A swipe-reply shows the message it answers. */
+.q{display:block;margin:0 -4px 8px;padding:6px 10px;border-radius:8px;border-left:3px solid #7FE5B7;background:rgba(255,255,255,.12);font-size:13.5px;line-height:1.35}
+/* Stands in for a photo. It is a drawing, like the rest of the chat. */
+.ph{display:flex;align-items:center;justify-content:center;width:204px;max-width:100%;height:88px;border-radius:13px;background:rgba(255,255,255,.14)}
+.rx{position:absolute;right:12px;bottom:-15px;width:32px;height:26px;display:flex;align-items:center;justify-content:center;border-radius:13px;background:var(--card);border:1px solid var(--line);color:var(--accent)}
+.rx .g{width:14px;height:14px}
+/* The chats sit in a row you can swipe. The one in the middle is in focus, its neighbours wait at the sides. */
+.reel{--cw:min(84vw,400px);position:relative;display:flex;gap:clamp(14px,2vw,28px);overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;padding:20px calc(50% - var(--cw)/2) 52px;margin:-12px 0 -12px}
+.reel::-webkit-scrollbar{display:none}
+.reel:focus-visible{outline:2px solid var(--accent);outline-offset:-6px;border-radius:30px}
+.reel>.frame.lift{box-shadow:0 12px 28px rgba(6,22,15,.13)}
+.reel>.frame{flex:0 0 var(--cw);display:flex;flex-direction:column;overflow:hidden;scroll-snap-align:center;transition:opacity .25s,transform .25s}
+.reel.js>.frame:not(.on){opacity:.5;transform:scale(.965);cursor:pointer}
+@media (prefers-reduced-motion:reduce){.reel>.frame{transition:none}}
+.pager{display:flex;align-items:center;justify-content:center;gap:14px}
+.pager button{width:44px;height:44px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.pager button:hover:enabled{border-color:var(--accent);color:var(--accent)}.pager button:active:enabled{background:var(--chip)}
+.pager button:disabled{opacity:.35}
+.pager span{min-width:56px;text-align:center;font-size:14px;color:var(--mute)}
+.you,.agent{max-width:84%;padding:10px 15px;font-size:15px;line-height:1.42}
+.you{align-self:flex-end;border-radius:18px 18px 5px 18px;background:var(--brand);color:#FFFFFF}
+.agent{align-self:flex-start;border-radius:18px 18px 18px 5px;background:var(--agent)}
+.item{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+.item b{display:block;font-size:15px;font-weight:700}.item span{font-size:13.5px;color:var(--mute)}
+/* Dot glyphs, drawn on a 7 by 7 grid. Each one sits in a box of one size, so every list lines up. */
+.g{width:16px;height:16px;flex:none;fill:currentColor}
+.gb{width:32px;height:32px;flex:none;display:flex;align-items:center;justify-content:center;border-radius:8px;background:var(--accent-soft);color:var(--accent)}
+.gb.off{background:none;border:1px solid var(--line);color:var(--mute)}
+/* One format for every list of things: the boxed glyph, the name, and what it does under it. */
+.its{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:0 56px}
+.its>div{display:grid;grid-template-columns:32px 1fr;gap:2px 14px;align-content:start;padding:16px 0;border-top:1px solid var(--line)}
+.its .gb{grid-row:1/3}
+.its dt{font-weight:700;font-size:16.5px}
+.its dt.mono{font-weight:500;font-size:17px;white-space:nowrap}
+.its dt i{font-style:normal;color:var(--accent)}
+.its>div[hidden]{display:none}
+/* A community picture: the glass W on one of the eight colours Walkie picks from. Idle ones keep the colour at half brightness. */
+.tile{flex:none;display:flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:13px;background:var(--c)}
+.tile img{width:64%;height:auto}
+.tile.big{width:56px;height:56px;border-radius:16px}
+.tile.idle{filter:brightness(.5)}
+.horn{flex:none;display:flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:50%;background:#12392B;color:#7FE5B7}
+.horn .g{width:18px;height:18px}
+.item div>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{font-size:15px;font-weight:700;padding:14px 0 10px}
+.item+.sub{border-top:1px solid var(--line)}
+.its dt .v{color:var(--mute);font-style:italic}
+/* The row that opens the full command list: a plain line of text with a chevron at its end, so it does not pass for one more command. */
+/* The toggle row always sits in the last column, so it does not jump to the left when the list opens. */
+.its .more{display:flex;padding:0;grid-column:-2/-1}
+.its .more dt{flex:1;display:flex}
+.its .more button{flex:1;min-height:56px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0;border:0;background:none;font-size:15.5px;font-weight:600;color:var(--mute);text-align:left}
+.its .more button .g{width:14px;height:14px;color:var(--accent);transition:transform .2s}
+.its .more button[aria-expanded="true"] .g{transform:rotate(180deg)}
+@media (hover:hover){.its .more button:hover{color:var(--accent)}}
+.its .more button:active{opacity:.7}
+.its .more button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+@media (prefers-reduced-motion:reduce){.its .more button .g{transition:none}}
+.its dd{grid-column:2;color:var(--mute);font-size:15.5px;line-height:1.5}
+.dot{width:10px;height:10px;flex:none;border-radius:50%;background:var(--accent)}
+/* Each FAQ answer folds under its question, so the list stays short until a reader opens one. */
+.faq{display:flex;flex-direction:column}
+.faq details{border-bottom:1px solid var(--line)}
+.faq summary{list-style:none;display:flex;justify-content:space-between;gap:16px;padding:18px 0;font-weight:600;font-size:17px}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:"+";color:var(--accent);font-family:"DM Mono",monospace}
+.faq details[open] summary::after{content:"\2212"}
+.faq details>div{padding:0 0 18px;display:flex;flex-direction:column;gap:10px}
+/* What you type looks like a terminal: dark in both themes, with the prompt, the flags and the sigils in mint and the parts you fill in dimmed. */
+.cmd{background:#0C1310;color:#E4EBE6;border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:13px 16px;font-size:14.5px;overflow-x:auto;white-space:nowrap}
+.cmd .p{color:#7FE5B7;padding-right:10px;-webkit-user-select:none;user-select:none}
+.cmd .f{color:#7FE5B7}
+.cmd .v,.cmd .who{color:#8FA39A}
+.cmd .v{font-style:italic}
+/* One start command per row, so the longest one never gets cut. The harness mark is the bare shape, with no tile behind it. */
+.start{flex:1 1 100%;display:flex;align-items:center;gap:12px}
+.start .who{flex:0 0 104px}
+.mk{width:20px;height:20px;flex:none;background:currentColor;-webkit-mask:var(--m) center/contain no-repeat;mask:var(--m) center/contain no-repeat}
+@media (max-width:640px){.start{gap:10px;font-size:13px}.start .who{flex-basis:84px}}
+.steps{list-style:none;padding:0;counter-reset:s}
+.steps li{counter-increment:s;padding:18px 0;display:flex;flex-direction:column;gap:12px}
+.steps li>p::before{content:counter(s);font-family:"DM Mono",monospace;color:var(--accent);padding-right:8px}
+.list{padding-left:20px;color:var(--mute);display:flex;flex-direction:column;gap:8px}
+.list li::marker{color:var(--accent)}
+/* On a wide screen every two-column block shares one middle line, and the chat cards start at the left edge of the text instead of the middle of the page. */
+@media (min-width:980px){
+.split{display:grid;grid-template-columns:1fr 1fr;gap:36px 56px}
+.reel,.pager{--edge:calc(max((100% - 1180px)/2,0px) + clamp(20px,5vw,56px))}
+.reel{padding-left:var(--edge);padding-right:calc(100% - var(--edge) - var(--cw));scroll-padding-left:var(--edge)}
+.reel>.frame{scroll-snap-align:start}
+.pager{justify-content:flex-start;padding-left:var(--edge)}
+/* The section links sit in the bar itself. The script keeps the menu open on a wide screen, so the menu button is not needed there. */
+#nav-menu[open]>.burger{display:none}
+#nav-menu[open]>.menu{position:static;flex-direction:row;gap:2px;min-width:0;margin-right:-12px;padding:0;background:none;color:inherit;border:0;border-radius:0;box-shadow:none}
+#nav-menu[open]>.menu a{padding:11px 12px;font-size:15px}
+/* In the bar a link shows hover with its colour only, no box behind it. */
+#nav-menu[open]>.menu a:hover{background:none;color:var(--accent)}
+#nav-menu[open]>.menu a:active{background:none;opacity:.6}
+/* At the very top the bar stays in view with no glass, so the links show from the start. It sits on the green there, so its text is light, and the hero gives up its own logo. */
+.bar.top{transform:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border-bottom-color:transparent;color:#fff}
+.bar.top .logo{filter:none}
+.bar.top #nav-menu[open]>.menu a:hover{color:inherit;opacity:.72}.bar.top #nav-menu[open]>.menu a:active{opacity:.5}
+.bar.top a:focus-visible{outline-color:#fff}
+.hero .logo{visibility:hidden}
+/* The logo row stays in the middle of the page instead of spreading over the full width. */
+.marks{max-width:720px;margin:0 auto}
+/* The first install step starts level with the heading beside it. */
+.steps li:first-child{padding-top:0}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" fill="currentColor"><symbol id="g-ask" viewBox="0 0 7 7"><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/></symbol><symbol id="g-pause" viewBox="0 0 7 7"><circle cx="1.5" cy="1.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/></symbol><symbol id="g-play" viewBox="0 0 7 7"><circle cx="2.5" cy="0.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/></symbol><symbol id="g-close" viewBox="0 0 7 7"><circle cx="0.5" cy="0.5" r=".45"/><circle cx="6.5" cy="0.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-plus" viewBox="0 0 7 7"><circle cx="3.5" cy="0.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/></symbol><symbol id="g-levels" viewBox="0 0 7 7"><circle cx="6.5" cy="0.5" r=".45"/><circle cx="6.5" cy="1.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-send" viewBox="0 0 7 7"><circle cx="3.5" cy="0.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/></symbol><symbol id="g-check" viewBox="0 0 7 7"><circle cx="6.5" cy="1.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/></symbol><symbol id="g-photo" viewBox="0 0 7 7"><circle cx="0.5" cy="0.5" r=".45"/><circle cx="1.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="6.5" cy="0.5" r=".45"/><circle cx="0.5" cy="1.5" r=".45"/><circle cx="6.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="0.5" cy="5.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-voice" viewBox="0 0 7 7"><circle cx="2.5" cy="0.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/></symbol><symbol id="g-thumb" viewBox="0 0 7 7"><circle cx="3.5" cy="0.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="0.5" cy="5.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/></symbol><symbol id="g-doc" viewBox="0 0 7 7"><circle cx="1.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/></symbol><symbol id="g-bang" viewBox="0 0 7 7"><circle cx="3.5" cy="0.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/></symbol><symbol id="g-clock" viewBox="0 0 7 7"><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/></symbol><symbol id="g-dots" viewBox="0 0 7 7"><circle cx="0.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/></symbol><symbol id="g-hash" viewBox="0 0 7 7"><circle cx="2.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/></symbol><symbol id="g-bubble" viewBox="0 0 7 7"><circle cx="1.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="0.5" cy="1.5" r=".45"/><circle cx="6.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/></symbol><symbol id="g-reply" viewBox="0 0 7 7"><circle cx="2.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-filter" viewBox="0 0 7 7"><circle cx="0.5" cy="0.5" r=".45"/><circle cx="1.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="6.5" cy="0.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/></symbol><symbol id="g-split" viewBox="0 0 7 7"><circle cx="3.5" cy="0.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/></symbol><symbol id="g-group" viewBox="0 0 7 7"><circle cx="3.5" cy="0.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="0.5" cy="5.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/></symbol><symbol id="g-board" viewBox="0 0 7 7"><circle cx="0.5" cy="0.5" r=".45"/><circle cx="1.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="6.5" cy="0.5" r=".45"/><circle cx="0.5" cy="1.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="6.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="0.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-again" viewBox="0 0 7 7"><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="6.5" cy="0.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="6.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/></symbol><symbol id="g-right" viewBox="0 0 7 7"><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/></symbol><symbol id="g-left" viewBox="0 0 7 7"><circle cx="3.5" cy="0.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/></symbol><symbol id="g-swap" viewBox="0 0 7 7"><circle cx="5.5" cy="0.5" r=".45"/><circle cx="0.5" cy="1.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="6.5" cy="1.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="0.5" cy="5.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/></symbol><symbol id="g-power" viewBox="0 0 7 7"><circle cx="3.5" cy="0.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/></symbol><symbol id="g-turn" viewBox="0 0 7 7"><circle cx="4.5" cy="0.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/></symbol><symbol id="g-page" viewBox="0 0 7 7"><circle cx="0.5" cy="0.5" r=".45"/><circle cx="1.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="0.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="0.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-caret" viewBox="0 0 7 7"><circle cx="1.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/></symbol><symbol id="g-fill" viewBox="0 0 7 7"><circle cx="0.5" cy="0.5" r=".45"/><circle cx="1.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="6.5" cy="0.5" r=".45"/><circle cx="0.5" cy="1.5" r=".45"/><circle cx="6.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="0.5" cy="5.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-squeeze" viewBox="0 0 7 7"><circle cx="1.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/></symbol><symbol id="g-list" viewBox="0 0 7 7"><circle cx="0.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="6.5" cy="0.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="6.5" cy="2.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-down" viewBox="0 0 7 7"><circle cx="0.5" cy="1.5" r=".45"/><circle cx="6.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/></symbol><symbol id="g-five" viewBox="0 0 7 7"><circle cx="0.5" cy="0.5" r=".45"/><circle cx="1.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="6.5" cy="0.5" r=".45"/><circle cx="0.5" cy="1.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="6.5" cy="1.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="0.5" cy="5.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-phone" viewBox="0 0 7 7"><circle cx="1.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/></symbol><symbol id="g-lock" viewBox="0 0 7 7"><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="6.5" cy="4.5" r=".45"/><circle cx="0.5" cy="5.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-eye" viewBox="0 0 7 7"><circle cx="2.5" cy="1.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/></symbol><symbol id="g-horn" viewBox="0 0 7 7"><circle cx="5.5" cy="0.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="0.5" cy="2.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="0.5" cy="4.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/></symbol><symbol id="g-self" viewBox="0 0 7 7"><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="1.5" cy="4.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="5.5" cy="4.5" r=".45"/><circle cx="0.5" cy="5.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="2.5" cy="5.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="4.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="6.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol><symbol id="g-pin" viewBox="0 0 7 7"><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="2.5" cy="1.5" r=".45"/><circle cx="3.5" cy="1.5" r=".45"/><circle cx="4.5" cy="1.5" r=".45"/><circle cx="1.5" cy="2.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="3.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="5.5" cy="2.5" r=".45"/><circle cx="0.5" cy="3.5" r=".45"/><circle cx="1.5" cy="3.5" r=".45"/><circle cx="2.5" cy="3.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="4.5" cy="3.5" r=".45"/><circle cx="5.5" cy="3.5" r=".45"/><circle cx="6.5" cy="3.5" r=".45"/><circle cx="3.5" cy="4.5" r=".45"/><circle cx="3.5" cy="5.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/></symbol><symbol id="g-wait" viewBox="0 0 7 7"><circle cx="0.5" cy="0.5" r=".45"/><circle cx="1.5" cy="0.5" r=".45"/><circle cx="2.5" cy="0.5" r=".45"/><circle cx="3.5" cy="0.5" r=".45"/><circle cx="4.5" cy="0.5" r=".45"/><circle cx="5.5" cy="0.5" r=".45"/><circle cx="6.5" cy="0.5" r=".45"/><circle cx="1.5" cy="1.5" r=".45"/><circle cx="5.5" cy="1.5" r=".45"/><circle cx="2.5" cy="2.5" r=".45"/><circle cx="4.5" cy="2.5" r=".45"/><circle cx="3.5" cy="3.5" r=".45"/><circle cx="2.5" cy="4.5" r=".45"/><circle cx="4.5" cy="4.5" r=".45"/><circle cx="1.5" cy="5.5" r=".45"/><circle cx="5.5" cy="5.5" r=".45"/><circle cx="0.5" cy="6.5" r=".45"/><circle cx="1.5" cy="6.5" r=".45"/><circle cx="2.5" cy="6.5" r=".45"/><circle cx="3.5" cy="6.5" r=".45"/><circle cx="4.5" cy="6.5" r=".45"/><circle cx="5.5" cy="6.5" r=".45"/><circle cx="6.5" cy="6.5" r=".45"/></symbol></svg>
+
+<header class="bar" id="bar">
+<div class="wrap">
+<nav class="nav" aria-label="Sections">
+<a href="#top" aria-label="Walkie, back to top"><img class="logo" src="assets/walkie-logotype.png" width="760" height="197" alt="Walkie" style="width:76px"></a>
+<details id="nav-menu">
+<summary class="burger" aria-label="Menu">
+<svg class="i-open" aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 9h18M3 15h18"/></svg>
+<svg class="i-close" aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5.5 5.5l13 13M18.5 5.5l-13 13"/></svg>
+</summary>
+<div class="menu">
+<a href="#how">How it works</a>
+<a href="#commands">Features</a>
+<a href="#install">Install</a>
+<a href="#faq">FAQ</a>
+</div>
+</details>
+</nav>
+</div>
+</header>
+
+<main id="top">
+
+<div class="hero">
+<div class="aura" aria-hidden="true"></div>
+<div class="wrap" style="padding-top:22px">
+<img class="logo" src="assets/walkie-logotype.png" width="760" height="197" alt="Walkie" fetchpriority="high" style="width:clamp(78px,6.6vw,94px)">
+<div style="display:flex;flex-direction:column;align-items:flex-start;gap:24px;max-width:900px;padding-top:clamp(60px,12vw,170px)">
+<h1>Your coding agents, <em>one WhatsApp group</em> away.</h1>
+<p class="lead">Walkie gives each agent session its own WhatsApp group. The agent reports there. You answer from your phone.</p>
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px">
+<a class="btn" href="#install">Install Walkie</a>
+<a class="link" href="#faq">Read the FAQ</a>
+</div>
+</div>
+</div>
+<div style="position:relative;z-index:1;padding:clamp(36px,5vw,64px) 0 clamp(40px,5vw,72px)">
+<div class="reel" id="reel" tabindex="0" role="group" aria-label="Four example chats, illustrated. Swipe or use the arrow keys.">
+<div class="frame lift">
+<div class="fh"><img class="ic" src="assets/group-5-claude.jpg" width="176" height="176" alt="" style="width:44px"><div><b>#5 fulmen</b><span>You</span></div></div>
+<div class="thread">
+<div class="note">Pinned: skills, branch <span class="mono">main</span>. Reply here to give orders. Send <span class="mono">?</span> for status.</div>
+<div class="you">the retry test is flaky. fix it, then run the full suite</div>
+<div class="agent"><strong>Claude Code:</strong> Found it. The test reads the clock twice. Fixing it now.</div>
+<div class="agent"><strong>Claude Code:</strong> Fixed, and the full suite is green. Push the branch?</div>
+<div class="you">yes, push</div>
+<div class="agent"><strong>Claude Code:</strong> Pushed. Nothing else is open.</div>
+<div class="you mono">?</div>
+<div class="agent"><strong>Claude Code:</strong> Idle. Last result: branch pushed.</div>
+</div>
+<p class="cap">A session group, illustrated.</p>
+</div>
+<div class="frame lift">
+<div class="fh"><img class="ic" src="assets/group-6-codex.jpg" width="176" height="176" alt="" loading="lazy" style="width:44px"><div><b>#6 lyra</b><span>You</span></div></div>
+<div class="thread">
+<div class="you">move the parser to the new tokenizer</div>
+<div class="agent"><strong>Codex:</strong> Four files changed. I need the new package before I can run the tests.</div>
+<div class="agent">A tool waits for your permission.<br>- Tool: Bash<br>- Command: <span class="mono">npm install</span><br>Swipe-reply allow or deny within 10 minutes.</div>
+<div class="you"><span class="q">A tool waits for your permission.</span><span class="mono">allow</span></div>
+<div class="agent"><strong>Codex:</strong> Installed. The tests pass.</div>
+<div class="you mono">/stop</div>
+<div class="note">#6 lyra paused. Send <span class="mono">/resume</span> here to continue.</div>
+</div>
+<p class="cap">A permission prompt, illustrated.</p>
+</div>
+<div class="frame lift">
+<div class="fh"><img class="ic" src="assets/group-7-pi.jpg" width="176" height="176" alt="" loading="lazy" style="width:44px"><div><b>#7 aether</b><span>You</span></div></div>
+<div class="thread">
+<div class="you" style="display:flex;align-items:center;gap:10px"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-voice"/></svg><span>Voice note, 6 seconds</span></div>
+<div class="agent"><strong>pi:</strong> Heard: "header-nya tetap di atas kalau di HP". Making the header stay on top on the phone.</div>
+<div class="you" style="padding:6px"><span class="ph"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-photo"/></svg></span><span style="display:block;padding:8px 9px 4px">the menu covers the title here</span></div>
+<div class="agent" style="position:relative;margin-bottom:12px"><strong>pi:</strong> I see it. The menu now opens under the bar. Keep this version?<span class="rx" role="img" aria-label="Thumbs up from you"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-thumb"/></svg></span></div>
+<div class="agent"><strong>pi:</strong> Kept. Nothing else is open.</div>
+</div>
+<p class="cap">A voice note, an image and a reaction, illustrated.</p>
+</div>
+<div class="frame lift">
+<div class="fh"><img class="ic" src="assets/community-w.jpg" width="176" height="176" alt="" loading="lazy" style="width:44px"><div><b>Announcement</b><span>You</span></div></div>
+<div class="thread">
+<div class="you">split the migration: the schema first, then the backfill</div>
+<div class="agent"><strong>Claude Code:</strong> Two parts. I start one worker for each.</div>
+<div class="note">#6 lyra and #7 aether, each in its own group.</div>
+<div class="agent"><strong>Claude Code:</strong> #6 finished the schema. #7 is running the backfill.</div>
+<div class="you mono">?</div>
+<div class="agent"><strong>Claude Code:</strong> One part done, one running. No question is open.</div>
+</div>
+<p class="cap">A dispatcher, illustrated.</p>
+</div>
+</div>
+<div class="pager">
+<button type="button" id="reel-prev" aria-label="Previous chat"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-left"/></svg></button>
+<span id="reel-n" aria-live="polite">1 / 4</span>
+<button type="button" id="reel-next" aria-label="Next chat"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-right"/></svg></button>
+</div>
+</div>
+</div>
+
+<div class="wrap" style="padding-bottom:clamp(40px,5vw,72px)">
+<p class="mute" style="padding-bottom:clamp(20px,3vw,36px);text-align:center">Now in beta. Works with five harnesses, on macOS and Linux.</p>
+<ul class="marks">
+<li><a href="https://claude.com/product/claude-code" target="_blank" rel="noopener" aria-label="Claude Code"><i aria-hidden="true" style="--m:url(assets/mark-claude.png)"></i></a></li>
+<li><a href="https://developers.openai.com/codex" target="_blank" rel="noopener" aria-label="Codex"><i aria-hidden="true" style="--m:url(assets/mark-codex.png)"></i></a></li>
+<li><a href="https://github.com/can1357/oh-my-pi" target="_blank" rel="noopener" aria-label="omp"><i aria-hidden="true" style="--m:url(assets/mark-omp.png)"></i></a></li>
+<li><a href="https://pi.dev/" target="_blank" rel="noopener" aria-label="pi"><i aria-hidden="true" style="--m:url(assets/mark-pi.svg)"></i></a></li>
+<li><a href="https://opencode.ai/" target="_blank" rel="noopener" aria-label="OpenCode"><i aria-hidden="true" style="--m:url(assets/mark-opencode.png)"></i></a></li>
+</ul>
+</div>
+
+<section id="how">
+<div class="wrap" style="display:flex;flex-direction:column;gap:32px">
+<div>
+<p class="tag">How it works</p>
+<div class="split" style="align-items:flex-start;justify-content:space-between">
+<h2 style="flex:1 1 420px;max-width:620px">Each session gets its own group.</h2>
+<p class="lead" style="flex:1 1 320px;max-width:440px"><span style="color:var(--ink);font-weight:600">Walkie is not an agent.</span> The chat is a channel into the session you already run, with its own tools, hooks and rules. It pairs once, with one code, and sends you only what needs you.</p>
+</div>
+</div>
+<dl class="its">
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-five"/></svg></span><dt>Not tied to one harness</dt><dd>Claude Code, Codex, omp, pi and OpenCode each get one group per session. A few commands work only with some of them.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-self"/></svg></span><dt>It all runs on your own number</dt><dd>The agent writes as you, from your own account, to groups Walkie made. There is no bot account and no second number.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-phone"/></svg></span><dt>Pair once, with one code</dt><dd>Link WhatsApp once with a pairing code. After that every session opens its own group, with nothing more to pair and no new app. <a class="tl" href="https://ntfy.sh/" target="_blank" rel="noopener">ntfy</a> is optional, for alerts.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-hash"/></svg></span><dt>A number and a name</dt><dd>Several sessions can run at once. Each one gets a number from 1 to 99 and a group of its own.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-filter"/></svg></span><dt>Only what needs you</dt><dd>Results, blockers and questions reach the chat. The rest of the session stays in the terminal.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-voice"/></svg></span><dt>Answer the way a phone allows</dt><dd>Your reply goes to the agent as your order. A voice note on a Mac, an image or a thumbs up is an answer too. No typing into a small terminal.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-lock"/></svg></span><dt>Works with the screen locked</dt><dd>No desktop app to keep open. Walkie keeps the machine awake while a session is watched.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-pin"/></svg></span><dt>A pinned intro</dt><dd>Each group pins where its session runs: the terminal, the folder, the branch and the model.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-eye"/></svg></span><dt>When another tool fits better</dt><dd>To watch the whole session or scroll the terminal, a remote app does that. Walkie does not show it.</dd></div>
+</dl>
+</div>
+</section>
+
+<section id="commands">
+<div class="wrap" style="display:flex;flex-direction:column;gap:32px">
+<div>
+<p class="tag">Commands</p>
+<div class="split" style="align-items:flex-start;justify-content:space-between">
+<h2 style="flex:1 1 420px;max-width:620px">Run the session from the group.</h2>
+<p class="lead" style="flex:1 1 320px;max-width:440px">A message that holds only one of these is a command. Anything else goes to the agent as your order.</p>
+</div>
+</div>
+<dl class="its" id="cmds">
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-ask"/></svg></span><dt class="mono">?</dt><dd>Ask for a one-line status.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-pause"/></svg></span><dt class="mono"><i>/</i>stop</dt><dd>Pause an idle session. The group, the number and the agent stay. A busy agent gets it as an order.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-play"/></svg></span><dt class="mono"><i>/</i>resume</dt><dd>Wake a paused session.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-close"/></svg></span><dt class="mono"><i>/</i>close</dt><dd>End the session for good. The agent keeps running in its terminal.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-plus"/></svg></span><dt class="mono"><i>/</i>start codex tmux</dt><dd>Start another agent in its own group. Name the harness and the terminal, such as <a class="tl" href="https://github.com/tmux/tmux" target="_blank" rel="noopener">tmux</a>, <a class="tl" href="https://www.superlogical.com/rex" target="_blank" rel="noopener">Rex</a>, <a class="tl" href="https://herdr.dev/" target="_blank" rel="noopener">Herdr</a> or <a class="tl" href="https://ghostty.org/" target="_blank" rel="noopener">Ghostty</a>.</dd></div>
+<div class="x"><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-levels"/></svg></span><dt class="mono"><i>/</i>start claude rex opus</dt><dd>Add a model, and an effort such as high after it.</dd></div>
+<div class="x"><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-swap"/></svg></span><dt class="mono"><i>/</i>takeover claude tmux</dt><dd>Move a session to a fresh agent, not OpenCode. It keeps its number and its group. A live old agent must be idle Claude Code, omp or pi in a tmux or Rex pane. One that has ended needs no pane.</dd></div>
+<div class="x"><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-power"/></svg></span><dt class="mono"><i>/</i>exit</dt><dd>Close the session once the agent is idle. While a turn runs it is refused: send it again when idle. Ends Claude Code, omp and pi in a tmux or Rex pane. Other agents keep running.</dd></div>
+<div class="x"><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-turn"/></svg></span><dt class="mono"><i>/</i>steer <span class="v">&lt;message&gt;</span></dt><dd>Stop the current work and send your message now. Claude Code in a tmux or Rex pane. Elsewhere it waits as a normal message.</dd></div>
+<div class="x"><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-page"/></svg></span><dt class="mono"><i>/</i>new</dt><dd>Start a fresh conversation for the agent, where the harness takes it.</dd></div>
+<div class="x"><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-caret"/></svg></span><dt class="mono"><i>/</i>rename <span class="v">&lt;name&gt;</span></dt><dd>Rename the session everywhere. With no name, Walkie picks a new word.</dd></div>
+<div class="x"><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-fill"/></svg></span><dt class="mono"><i>/</i>context</dt><dd>Show how full the agent's context is. Claude Code only.</dd></div>
+<div class="x"><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-squeeze"/></svg></span><dt class="mono"><i>/</i>compact</dt><dd>Compact the context once the agent is idle. Claude Code only.</dd></div>
+<div class="x"><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-send"/></svg></span><dt class="mono"><i>/</i>hold&ensp;<i>/</i>send</dt><dd>Hold several messages, then send them as one. <code class="kc">/cancel</code> drops them.</dd></div>
+<div class="x"><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-list"/></svg></span><dt class="mono"><i>/</i>help</dt><dd>Get the full list in the group.</dd></div>
+<div class="more" id="cmd-more" hidden><dt><button type="button" id="cmd-toggle" aria-expanded="false" aria-controls="cmds"><span id="cmd-label">Show all 16 commands</span><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-down"/></svg></button></dt></div>
+</dl>
+<div style="display:flex;flex-direction:column;gap:20px;padding-top:clamp(32px,4vw,56px)">
+<div class="split" style="align-items:flex-start;justify-content:space-between;gap:12px 56px">
+<h3 class="h" style="flex:1 1 260px;font-size:clamp(22px,2.3vw,30px);line-height:1.15">More than text.</h3>
+<p class="mute" style="flex:1 1 320px;max-width:440px">It goes both ways. Ask the agent for an image or a file, and it sends it to the group.</p>
+</div>
+<dl class="its">
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-photo"/></svg></span><dt>Images</dt><dd>An image reaches the session with its caption, and the agent looks at it.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-voice"/></svg></span><dt>Voice notes</dt><dd>Turned into text by Apple speech recognition on macOS, in Indonesian for now. It can mishear words.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-thumb"/></svg></span><dt>Reactions</dt><dd>A thumbs up is a yes. Put it on the question, so the agent knows which one you mean.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-check"/></svg></span><dt>Permission prompts</dt><dd>Swipe-reply <code class="kc">allow</code> or <code class="kc">deny</code> to the prompt. In an Announcement the prompt ends with a code: type <code class="kc">allow</code> or <code class="kc">deny</code> and that code. It runs that one call only. Claude Code and Codex, and OpenCode for some tools.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-doc"/></svg></span><dt>Review documents</dt><dd>A spec or a plan that waits for your yes arrives as a PDF sized for the phone.</dd></div>
+</dl>
+</div>
+</div>
+</section>
+
+<section id="alerts">
+<div class="wrap" style="display:flex;flex-direction:column;gap:32px">
+<div>
+<p class="tag">Alerts</p>
+<div class="split" style="align-items:flex-start;justify-content:space-between">
+<h2 style="flex:1 1 420px;max-width:620px">Your phone rings only when it should.</h2>
+<p class="lead" style="flex:1 1 320px;max-width:440px">WhatsApp does not ring for messages sent from your own account. So Walkie sends a push through <a class="tl" href="https://ntfy.sh/" target="_blank" rel="noopener">ntfy</a>, and the kind of message decides whether it goes.</p>
+</div>
+</div>
+<dl class="its">
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-ask"/></svg></span><dt>A question</dt><dd>Always pushes.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-bang"/></svg></span><dt>A blocker</dt><dd>Always pushes.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-check"/></svg></span><dt>A final answer</dt><dd>Pushes, unless you wrote to the session less than 2 minutes ago.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-clock"/></svg></span><dt>Silence</dt><dd>An open order with nothing from the agent or from you for 30 minutes pushes once.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-wait"/></svg></span><dt>Routine progress</dt><dd>Held back inside the five-minute window. Past it, an update pushes only when the last push is 15 minutes old or more.</dd></div>
+</dl>
+</div>
+</section>
+
+<section id="workspaces">
+<div class="wrap" style="display:flex;flex-direction:column;gap:32px">
+<div>
+<p class="tag">Workspaces</p>
+<div class="split" style="align-items:flex-start;justify-content:space-between">
+<h2 style="flex:1 1 420px;max-width:620px">One community per project.</h2>
+<p class="lead" style="flex:1 1 320px;max-width:440px">In the By project layout, each Git repository gets its own WhatsApp community, with a group for every session that works there.</p>
+</div>
+</div>
+</div>
+<div style="padding:clamp(28px,4vw,44px) 0 clamp(28px,4vw,44px)">
+<div class="reel" tabindex="0" role="group" aria-label="Three views of a workspace in WhatsApp, illustrated. Swipe or use the arrow keys.">
+<div class="frame" style="padding:20px 20px 6px">
+<div style="display:flex;align-items:center;gap:14px;padding-bottom:16px"><div><div class="mute" style="font-size:13.5px">Chats</div><div style="font-size:21px;font-weight:700;letter-spacing:-.02em;line-height:1.2">Communities</div></div></div>
+<div class="item"><span class="tile" style="--c:#1E3A5F"><img src="assets/w-glass.png" width="176" height="176" alt="" loading="lazy"></span><div style="flex:1;min-width:0"><b>skills</b><span>#5 fulmen, Announcements</span></div></div>
+<div class="item"><span class="tile" style="--c:#5B2A5E"><img src="assets/w-glass.png" width="176" height="176" alt="" loading="lazy"></span><div style="flex:1;min-width:0"><b>billing-api</b><span>#9 kosmos, Announcements</span></div></div>
+<div class="item"><span class="tile idle" style="--c:#1F4D3A"><img src="assets/w-glass.png" width="176" height="176" alt="" loading="lazy"></span><div style="flex:1;min-width:0"><b>storefront</b><span>Announcements</span></div></div>
+<div class="item"><span class="tile idle" style="--c:#4A4A1F"><img src="assets/w-glass.png" width="176" height="176" alt="" loading="lazy"></span><div style="flex:1;min-width:0"><b>docs</b><span>Announcements</span></div></div>
+<p class="cap" style="margin-top:auto;padding:14px 0 12px">One community per project, illustrated. A dimmed icon means no session is watched there.</p>
+</div>
+<div class="frame" style="padding:20px 20px 6px">
+<div style="display:flex;align-items:center;gap:14px;padding-bottom:16px"><span class="tile big" style="--c:#1E3A5F"><img src="assets/w-glass.png" width="176" height="176" alt="" loading="lazy"></span><div><div class="mute" style="font-size:13.5px">Community</div><div style="font-size:21px;font-weight:700;letter-spacing:-.02em;line-height:1.2">skills</div></div></div>
+<div class="item"><span class="horn"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-horn"/></svg></span><div style="flex:1;min-width:0"><b>Announcements</b><span>dispatcher #2</span></div></div>
+<div class="item"><img class="ic" src="assets/group-5-claude.jpg" width="176" height="176" alt="" loading="lazy" style="width:42px"><div style="flex:1;min-width:0"><b>#5 fulmen</b><span>Claude Code: Pushed.</span></div></div>
+<div class="item"><img class="ic" src="assets/group-6-codex.jpg" width="176" height="176" alt="" loading="lazy" style="width:42px"><div style="flex:1;min-width:0"><b>#6 lyra</b><span style="color:var(--ink)">Codex: Merge it, or wait?</span></div><span class="dot" role="img" aria-label="Waiting for your answer"></span></div>
+<div class="item"><img class="ic" src="assets/group-7-pi.jpg" width="176" height="176" alt="" loading="lazy" style="width:42px"><div style="flex:1;min-width:0"><b>#7 aether</b><span>pi: Reading the schema.</span></div></div>
+<div class="item"><img class="ic" src="assets/free-w.jpg" width="176" height="176" alt="" loading="lazy" style="width:42px"><div style="flex:1;min-width:0"><b class="mute">walkie free 1</b><span>This group is free.</span></div></div>
+<p class="cap" style="margin-top:auto;padding:14px 0 12px">Inside one community, illustrated with the icons Walkie sets.</p>
+</div>
+<div class="frame" style="padding:20px 20px 6px">
+<div style="display:flex;align-items:center;gap:14px;padding-bottom:16px"><div><div class="mute" style="font-size:13.5px">WhatsApp</div><div style="font-size:21px;font-weight:700;letter-spacing:-.02em;line-height:1.2">Communities tab</div></div></div>
+<div class="sub">skills</div>
+<div class="item"><span class="horn"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-horn"/></svg></span><div style="flex:1;min-width:0"><b>Announcements</b><span>Claude Code: Two parts, one worker each.</span></div></div>
+<div class="item"><img class="ic" src="assets/group-5-claude.jpg" width="176" height="176" alt="" loading="lazy" style="width:42px"><div style="flex:1;min-width:0"><b>#5 fulmen</b><span>Claude Code: Pushed.</span></div></div>
+<div class="sub">billing-api</div>
+<div class="item"><span class="horn"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-horn"/></svg></span><div style="flex:1;min-width:0"><b>Announcements</b><span>Codex: Nothing is open.</span></div></div>
+<div class="item"><img class="ic" src="assets/group-6-codex.jpg" width="176" height="176" alt="" loading="lazy" style="width:42px"><div style="flex:1;min-width:0"><b>#9 kosmos</b><span>Codex: Running the migration tests.</span></div></div>
+<p class="cap" style="margin-top:auto;padding:14px 0 12px">Every project and its sessions on one screen, illustrated.</p>
+</div>
+</div>
+<div class="pager">
+<button type="button" aria-label="Previous view"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-left"/></svg></button>
+<span aria-live="polite">1 / 3</span>
+<button type="button" aria-label="Next view"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-right"/></svg></button>
+</div>
+</div>
+<div class="wrap">
+<dl class="its">
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-split"/></svg></span><dt>Dispatcher</dt><dd>Optional. It holds the Announcement of the community, splits the task you gave it, and starts one worker for each part.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-group"/></svg></span><dt>Workers</dt><dd>Each worker has its own group. Agents reach each other with peer messages, which never approve a push and never ring your phone.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-board"/></svg></span><dt>The board</dt><dd>Built into Walkie. Each session keeps one line: what it does, where, and its last result. <code class="kc">walkie board</code> lists them. Other agents read it as context, never as an order.</dd></div>
+<div><span class="gb"><svg class="g" viewBox="0 0 7 7" aria-hidden="true"><use href="#g-again"/></svg></span><dt>After a restart</dt><dd><code class="kc">walkie resume all</code> reopens every dead session on its exact conversation, dispatchers first.</dd></div>
+</dl>
+</div>
+</section>
+
+<section id="install">
+<div class="wrap split">
+<div class="stick" style="flex:1 1 300px;display:flex;flex-direction:column;gap:18px">
+<div>
+<p class="tag">Install</p>
+<h2>Install Walkie.</h2>
+</div>
+<p class="lead" style="max-width:400px">Walkie is in beta, so expect rough edges. One prebuilt binary. It holds the daemon that talks to WhatsApp, so no desktop app is needed.</p>
+<ul class="list" style="max-width:400px;font-size:15.5px">
+<li>macOS 13 or newer on Apple silicon, or Linux on arm64 or amd64.</li>
+<li>Walkie keeps the machine awake while a session is watched.</li>
+<li><a class="tl" href="https://ffmpeg.org/" target="_blank" rel="noopener">ffmpeg</a>, for voice notes on macOS.</li>
+<li><a class="tl" href="https://ntfy.sh/" target="_blank" rel="noopener">ntfy</a>, optional, for phone alerts.</li>
+<li>Codex runs as <code class="kc">codex --yolo</code>. Its default sandbox blocks Walkie.</li>
+<li>A terminal for the agents: tmux or Rex. Ghostty (macOS only) and Herdr open agent tabs too, but <code class="kc">/exit</code>, <code class="kc">/steer</code>, <code class="kc">/takeover</code> and <code class="kc">/compact</code> need a tmux or Rex pane.</li>
+</ul>
+</div>
+<ol class="steps" style="flex:1.7 1 480px;min-width:0">
+<li><p>Run this line in a terminal. It downloads the latest release, checks it and starts the wizard, which asks three things. You can <a class="tl" href="https://iyay.github.io/walkie/install.sh" target="_blank" rel="noopener">read the script</a> first, or see the <a class="tl" href="https://github.com/iyay/walkie/releases/latest" target="_blank" rel="noopener">Releases page</a>.</p><div class="cmd mono"><span class="p">$</span>curl -fsSL https://iyay.github.io/walkie/install.sh | sh</div></li>
+<li><p>Linking WhatsApp later, phone alerts and every other setting are in the <a class="tl" href="https://github.com/iyay/walkie/blob/main/docs/install.md" target="_blank" rel="noopener">full setup guide</a>.</p></li>
+<li><p>Open your agent and start a session. Then send one message in the group it creates. The <a class="tl" href="https://github.com/iyay/walkie/blob/main/docs/commands.md" target="_blank" rel="noopener">command reference</a> lists every command.</p>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<div class="cmd mono start"><i class="mk" aria-hidden="true" style="--m:url(assets/mark-claude.png)"></i><span class="who">Claude Code</span><span><span class="f">/</span>walkie start</span></div>
+<div class="cmd mono start"><i class="mk" aria-hidden="true" style="--m:url(assets/mark-codex.png)"></i><span class="who">Codex</span><span><span class="f">$</span>walkie start</span></div>
+<div class="cmd mono start"><i class="mk" aria-hidden="true" style="--m:url(assets/mark-pi.svg)"></i><span class="who">omp, pi</span><span><span class="f">/</span>skill:walkie start</span></div>
+<div class="cmd mono start"><i class="mk" aria-hidden="true" style="--m:url(assets/mark-opencode.png)"></i><span class="who">OpenCode</span><span><span class="f">/</span>walkie</span></div>
+</div></li>
+</ol>
+</div>
+</section>
+
+<section id="faq">
+<div class="wrap split">
+<div style="display:flex;flex-direction:column;gap:18px">
+<p class="tag">FAQ</p>
+<h2>Questions people ask first.</h2>
+</div>
+<div class="faq">
+<details><summary>Can WhatsApp ban my number?</summary><div>
+<p class="mute">Yes. The Walkie daemon uses <a class="tl" href="https://github.com/tulir/whatsmeow" target="_blank" rel="noopener">whatsmeow</a>, an unofficial WhatsApp client. That breaks the terms of WhatsApp, and WhatsApp can ban the whole number, not only the link. The risk is low for a few messages to your own account and groups, but it is not zero. A spare number is safer than your main one.</p>
+</div></details>
+<details><summary>What does Walkie do to keep that risk low?</summary><div>
+<ul class="list">
+<li>Sends at most 120 messages an hour and 20 a minute, and at most 30 an hour to any one group.</li>
+<li>Sends only to groups in its own communities: the ones it made, and the ones you add there.</li>
+<li>Makes at most 6 groups an hour and 20 a day, counted across the whole number. After a refusal it blocks new groups for 30 minutes, then 2 hours, then a day, and never retries on its own.</li>
+<li>Turns itself off when WhatsApp bans, replaces or outdates the link, pushes once, and stays off until you act. During a ban it will not start again before the ban ends.</li>
+<li>Links a new number only after you type yes to the risk.</li>
+</ul>
+</div></details>
+<details><summary>Can an emoji approve a dangerous command?</summary><div>
+<p class="mute">No. The skill tells every agent that no emoji approves a destructive command or a production database write. Type your yes for those. Walkie itself makes a permission prompt take only a typed allow or deny, and forwarded text or another agent can never answer one.</p>
+</div></details>
+<details><summary>What does Walkie read?</summary><div>
+<ul class="list">
+<li>Only the groups Walkie made. Messages from other chats are dropped in memory, and their text is never written to disk. Like any linked device, the WhatsApp client still stores its keys and contact names.</li>
+<li>Only messages and reactions from your own account reach a session.</li>
+<li>Voice notes go to Apple speech recognition on your Mac, which may send the audio to Apple.</li>
+<li>An ntfy topic is public: anyone who knows its name can read the pushes. By default Walkie picks a random name that is hard to guess.</li>
+</ul>
+</div></details>
+<details><summary>What does Walkie send home?</summary><div>
+<p class="mute">Anonymous daily usage counts, on by default in a release build: a random install ID, the version, the OS and CPU type, and how often sessions, commands, group changes and known errors happened. Never message text, group names, phone numbers, paths or feedback.</p>
+<p class="mute">Counts go to the maintainer's collector on Cloudflare. It keeps no IP address, its request logs are off, and it holds one row per install per day. <code class="kc">walkie telemetry status</code> prints the exact data, and <code class="kc">walkie telemetry off</code> stops it and deletes the ID.</p>
+</div></details>
+<details><summary>Why do I need ntfy?</summary><div>
+<p class="mute">Walkie sends from your own WhatsApp account, so your phone does not ring for its messages. <a class="tl" href="https://ntfy.sh/" target="_blank" rel="noopener">ntfy</a> is a free push app that does. It is optional: reading and replying in WhatsApp works without it. Run <code class="kc">walkie alert</code> to turn it on.</p>
+</div></details>
+<details><summary>Is Walkie made by WhatsApp?</summary><div>
+<p class="mute">No. Walkie is an independent project. It is not made, checked or supported by WhatsApp or Meta.</p>
+</div></details>
+</div>
+</div>
+</section>
+
+</main>
+
+<footer class="foot">
+<div class="wrap">
+<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:18px 40px">
+<p class="h" style="font-size:clamp(22px,2.4vw,30px);line-height:1.18">Step away from the desk. The session keeps talking.</p>
+<a class="btn" href="#install">Install Walkie</a>
+</div>
+<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 40px;margin-top:26px;padding-top:22px;border-top:1px solid var(--line)">
+<img class="logo" src="assets/walkie-logotype.png" width="760" height="197" alt="Walkie" loading="lazy" style="width:88px">
+<p class="mute" style="font-size:13.5px"><a class="tl" href="https://github.com/iyay/walkie" target="_blank" rel="noopener">GitHub</a> &middot; <a class="tl" href="https://github.com/iyay/walkie/issues" target="_blank" rel="noopener">Report a bug</a>. Walkie is an agent skill, built on <a class="tl" href="https://github.com/tulir/whatsmeow" target="_blank" rel="noopener">whatsmeow</a>. <a class="tl" href="https://claude.com/product/claude-code" target="_blank" rel="noopener">Claude Code</a>, <a class="tl" href="https://developers.openai.com/codex" target="_blank" rel="noopener">Codex</a>, <a class="tl" href="https://github.com/can1357/oh-my-pi" target="_blank" rel="noopener">omp</a>, <a class="tl" href="https://pi.dev/" target="_blank" rel="noopener">pi</a> and <a class="tl" href="https://opencode.ai/" target="_blank" rel="noopener">OpenCode</a> are the names of their own projects.</p>
+</div>
+</div>
+</footer>
+
+<script>
+// On a small screen, hide the bar at the very top. inert keeps the keyboard off links nobody can see.
+(function(){var bar=document.getElementById('bar'),menu=document.getElementById('nav-menu');
+// On a wide screen the links sit in the bar, so the menu stays open there and nothing closes it.
+var wide=matchMedia('(min-width:980px)');
+function place(){var t=window.scrollY<8;bar.classList.toggle('top',t);bar.inert=t&&!wide.matches;if(t&&!wide.matches)menu.open=false}
+function fit(){menu.open=wide.matches;place()}
+wide.addEventListener('change',fit);fit();
+window.addEventListener('scroll',place,{passive:true});
+// On a small screen, close the menu after a pick, on Escape, and on a tap outside it.
+menu.addEventListener('click',function(e){if(!wide.matches&&e.target.closest('.menu a'))menu.open=false});
+document.addEventListener('keydown',function(e){if(!wide.matches&&e.key==='Escape'&&menu.open){menu.open=false;menu.querySelector('summary').focus()}});
+document.addEventListener('click',function(e){if(!wide.matches&&menu.open&&!menu.contains(e.target))menu.open=false})})();
+</script>
+<script>
+(function(){
+[].forEach.call(document.querySelectorAll('.reel'),function(reel){
+var pager=reel.nextElementSibling,cards=[].slice.call(reel.children),n=pager.querySelector('span'),prev=pager.querySelector('button'),next=pager.querySelector('button:last-of-type'),cur=0;
+// On a phone the card nearest the middle is the one in focus. On a wide screen the cards start at the left edge of the text, so it is the card nearest that edge. edge() is that edge, or -1 on a phone.
+function edge(){return getComputedStyle(cards[0]).scrollSnapAlign.indexOf('start')===0?parseFloat(getComputedStyle(reel).paddingLeft):-1}
+function mark(){var e=edge(),at=e<0?reel.scrollLeft+reel.clientWidth/2:reel.scrollLeft+e,d=1e9;cards.forEach(function(c,i){var x=Math.abs(c.offsetLeft+(e<0?c.offsetWidth/2:0)-at);if(x<d){d=x;cur=i}});cards.forEach(function(c,i){c.classList.toggle('on',i===cur)});n.textContent=(cur+1)+' / '+cards.length;prev.disabled=cur===0;next.disabled=cur===cards.length-1}
+function go(i){var e=edge(),c=cards[Math.max(0,Math.min(cards.length-1,i))];reel.scrollTo({left:e<0?c.offsetLeft+c.offsetWidth/2-reel.clientWidth/2:c.offsetLeft-e,behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'});setTimeout(mark,80);setTimeout(mark,500)}
+reel.classList.add('js');
+reel.addEventListener('scroll',mark,{passive:true});
+addEventListener('resize',mark);
+prev.addEventListener('click',function(){go(cur-1)});next.addEventListener('click',function(){go(cur+1)});
+cards.forEach(function(c,i){c.addEventListener('click',function(){if(i!==cur)go(i)})});
+mark();
+});
+})();
+</script>
+<script>
+(function(){
+// With no script every command shows. With it, the extra ones wait behind the last row.
+var list=document.getElementById('cmds'),more=document.getElementById('cmd-more'),btn=document.getElementById('cmd-toggle'),label=document.getElementById('cmd-label');if(!list||!more)return;
+var extra=[].slice.call(list.querySelectorAll('.x')),closed=label.textContent;
+function set(open){extra.forEach(function(e){e.hidden=!open});btn.setAttribute('aria-expanded',open);label.textContent=open?'Show fewer commands':closed}
+more.hidden=false;set(false);
+btn.addEventListener('click',function(){var open=btn.getAttribute('aria-expanded')!=='true';set(open);if(!open)list.scrollIntoView({block:'nearest'})});
+})();
+</script>
+</body>
+</html>

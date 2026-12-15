@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>dev.walkie.transcribe</string>
+	<key>CFBundleName</key>
+	<string>walkie-transcribe</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>walkie turns WhatsApp voice notes into text for your coding agent.</string>
+</dict>
+</plist>

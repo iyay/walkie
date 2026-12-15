@@ -1,0 +1,3 @@
+state/
+# wrangler keeps a cache here, with the Cloudflare account id, when it runs from walkie/.
+.wrangler/

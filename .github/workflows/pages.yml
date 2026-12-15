@@ -1,0 +1,49 @@
+# Puts the site/ folder on GitHub Pages. GitHub reads this file only in the public repo,
+# where this folder is the repo root, so site/ is the folder next to README.md. In the
+# private repo it is a plain file.
+# Pages must be switched on once in the repo settings, with GitHub Actions as the source.
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**']
+  workflow_dispatch:
+
+# The build job only reads the code. The deploy job asks for more, below.
+permissions:
+  contents: read
+
+# One publish at a time. A running publish finishes, so a half-sent site never ships.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Both jobs are skipped while the repo is private, since nothing publishes from it yet.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Pages needs these two to publish the artifact and to prove who sent it.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
