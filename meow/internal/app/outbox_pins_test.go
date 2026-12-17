@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -307,18 +308,27 @@ func TestATimedOutQueuedPinIsNotSentAgain(t *testing.T) {
 		t.Fatalf("status: %+v, want the pin queued", r)
 	}
 	s.limit = delivery.NewLimiter(60, 60, 60)
-	old := outboxSendTimeout
-	outboxSendTimeout = 10 * time.Millisecond
-	t.Cleanup(func() { outboxSendTimeout = old })
-	wa.mu.Lock()
-	wa.hang = true
-	wa.mu.Unlock()
+	// The deadline ends once the send has started, as when WhatsApp never answers. A deadline
+	// on the clock could end during the work before the send, and then nothing went out.
+	var end context.CancelFunc
+	s.sendCtx = func() (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(context.Background())
+		end = cancel
+		return ctx, cancel
+	}
+	wa.onSend = func(ctx context.Context) error {
+		end()
+		return ctx.Err()
+	}
+	// The work before the send is slow, as a slow disk sync can make it.
+	wa.onNewID = func() { time.Sleep(20 * time.Millisecond) }
 	s.sendNext(time.Now())
 	if s.out.Count(g) != 0 {
 		t.Fatal("a pin that may be up still waits and would go twice")
 	}
+	// WhatsApp answers again, so a second send would go out and show in wa.sent.
+	wa.onSend = nil
 	wa.mu.Lock()
-	wa.hang = false
 	before := len(wa.sent)
 	wa.mu.Unlock()
 	s.sendNext(time.Now().Add(time.Hour))

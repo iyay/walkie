@@ -85,6 +85,9 @@ type server struct {
 	// notKeptAt is when each group last heard "Not queued, send it again." for an unreadable
 	// groups file. The notice comes back as an echo, which must not start another one.
 	notKeptAt map[string]time.Time
+	// sendCtx gives one queued send its deadline. A field, so a test can end the deadline at the
+	// moment the send starts and not before. nil gives outboxSendTimeout from now.
+	sendCtx func() (context.Context, context.CancelFunc)
 	// outboxWake tells the outbox loop a send was queued.
 	outboxWake   chan struct{}
 	feedbackWake chan struct{}

@@ -225,7 +225,7 @@ func (s *server) sendPicked(it delivery.OutboxItem, media *wire.UploadedFile, up
 		closing := s.orders.Recorded(s.dir, n, it.Closes)
 		req := it.Req
 		req.Media = media
-		ctx, cancel := context.WithTimeout(context.Background(), outboxSendTimeout)
+		ctx, cancel := s.sendDeadline()
 		defer cancel()
 		resp = s.sendTracked(ctx, it, req, st, n, closing)
 	}
@@ -251,6 +251,15 @@ func (s *server) sendPicked(it delivery.OutboxItem, media *wire.UploadedFile, up
 		fmt.Fprintln(os.Stderr, "walkie: outbox:", err)
 	}
 	return nil
+}
+
+// sendDeadline gives one queued send the time it may take: outboxSendTimeout from now, or the
+// context a test hands out through s.sendCtx.
+func (s *server) sendDeadline() (context.Context, context.CancelFunc) {
+	if s.sendCtx != nil {
+		return s.sendCtx()
+	}
+	return context.WithTimeout(context.Background(), outboxSendTimeout)
 }
 
 // feedbackThanked runs once WhatsApp has taken a feedback thank-you. The mark goes on that

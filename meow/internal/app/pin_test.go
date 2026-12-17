@@ -31,6 +31,16 @@ type repoPinWA struct {
 	sendErr  error
 	pinErr   error
 	onSend   func(context.Context) error
+	// onNewID runs each time an id is made, which comes before the ids are saved and sent.
+	// A test can make the work before the send slow with it.
+	onNewID func()
+}
+
+func (w *repoPinWA) NewID() string {
+	if w.onNewID != nil {
+		w.onNewID()
+	}
+	return w.fakeWA.NewID()
 }
 
 func TestRepoPinPayload(t *testing.T) {
