@@ -157,17 +157,18 @@ func TestPermissionGuardStaysQuietWhenItCannotAsk(t *testing.T) {
 		watched     bool
 		setup       func(r guardRig)
 		wantSend    bool
-		// budget is the guard's whole budget; zero means 13 s. 11.5 s leaves a 1 s wait, since
-		// the wire sends whole seconds, where 13 s leaves 2 s.
+		// budget is the guard's whole budget; zero means 13 s. 12 s leaves a 1 s wait, since
+		// the wire sends whole seconds, where 13 s leaves 2 s. The extra second is slack for
+		// setup, so the wait still opens on a slow machine.
 		budget time.Duration
 	}{
 		{name: "no watcher", input: bashInput},
 		{name: "bad JSON", input: `{"session_id":`, watched: true},
 		{name: "no session id", input: `{"tool_name":"Bash"}`, watched: true},
 		{name: "another session", input: strings.Replace(bashInput, "c-9", "other", 1), watched: true},
-		{name: "send refused", input: bashInput, watched: true, setup: func(r guardRig) { r.s.limit = delivery.NewLimiter(0, 0, 0) }, budget: 11500 * time.Millisecond},
+		{name: "send refused", input: bashInput, watched: true, setup: func(r guardRig) { r.s.limit = delivery.NewLimiter(0, 0, 0) }, budget: 12 * time.Second},
 		// A big input still reaches WhatsApp; nobody answers, so the guard ends quietly.
-		{name: "no answer for a big input", input: big, watched: true, wantSend: true, budget: 11500 * time.Millisecond},
+		{name: "no answer for a big input", input: big, watched: true, wantSend: true, budget: 12 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newGuardRig(t, tc.watched)

@@ -524,7 +524,8 @@ func ownsPane(want ownership.Record, pids []int) error {
 // moment to flush and quit, and two seconds is more than that without stalling a stop.
 const stopPollWindow = 2 * time.Second
 
-// stopPollStep is the pause between two looks at the process.
+// stopPollStep is the pause between two looks at the process. It is short enough that a stop
+// is seen soon after the process ends, and long enough that the loop does not spin the CPU.
 const stopPollStep = 100 * time.Millisecond
 
 // StoppedProcess checks the launched process is gone after its pane closed. A process that
