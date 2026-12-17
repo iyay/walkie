@@ -180,10 +180,10 @@ func TestCodexCLIExitCapabilityProbeIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	if probeCodexNoDaemon(exe) {
+	if probeCodexNoDaemonWithin(exe, 200*time.Millisecond) {
 		t.Fatal("timed-out help was accepted")
 	}
-	if elapsed := time.Since(start); elapsed >= 4*time.Second {
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
 		t.Fatalf("help blocked launch for %s", elapsed)
 	}
 }

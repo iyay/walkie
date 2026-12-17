@@ -49,10 +49,10 @@ func TestOpencodeAPIEndsWhenAGrandchildHoldsThePipes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := RunOpencodeAPI(ctx, state, t.TempDir(), []string{"GET", "/api/x"}); err == nil {
+	if _, err := runOpencodeAPI(ctx, state, t.TempDir(), []string{"GET", "/api/x"}, 100*time.Millisecond); err == nil {
 		t.Fatal("the call reported success")
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > time.Second {
 		t.Fatalf("the call took %s after a 100ms context", took)
 	}
 }
@@ -85,7 +85,7 @@ func TestOpencodeAPIKeepsACompleteAnswer(t *testing.T) {
 	if err := os.WriteFile(LoginPath(state), []byte(bin+":/bin:/usr/bin"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := RunOpencodeAPI(context.Background(), state, t.TempDir(), []string{"GET", "/api/x"})
+	out, err := runOpencodeAPI(context.Background(), state, t.TempDir(), []string{"GET", "/api/x"}, 100*time.Millisecond)
 	if err != nil || out != "answer" {
 		t.Fatalf("got %q, %v", out, err)
 	}

@@ -152,9 +152,18 @@ func ErrorsIsUncertain(err error) bool {
 
 var CodexNoDaemonSupport = probeCodexNoDaemon
 
+// codexProbeTimeout is how long the help probe may run. A healthy codex prints its help at once,
+// so 3 s is far more than it needs, and a stuck one still never holds up a launch for long.
+const codexProbeTimeout = 3 * time.Second
+
 // Older CLIs keep their existing launch; never trial an unsupported flag at startup.
 func probeCodexNoDaemon(exe string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	return probeCodexNoDaemonWithin(exe, codexProbeTimeout)
+}
+
+// probeCodexNoDaemonWithin is probeCodexNoDaemon with the limit named, so a test can use a short one.
+func probeCodexNoDaemonWithin(exe string, limit time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--help")
 	cmd.WaitDelay = 100 * time.Millisecond

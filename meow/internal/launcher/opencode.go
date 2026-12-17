@@ -46,12 +46,21 @@ var OpencodeAPI = RunOpencodeAPI
 // starts, since exec looks it up on this process's PATH and never on the child's, and the login
 // PATH also goes to the child so a wrapper script finds what it needs.
 func RunOpencodeAPI(ctx context.Context, state, dir string, argv []string) (string, error) {
+	return runOpencodeAPI(ctx, state, dir, argv, opencodeWaitDelay)
+}
+
+// opencodeWaitDelay is how long a finished or killed opencode gets to let go of its pipes. The
+// launch lock is held meanwhile, so a short wait keeps it from being held by a stray child.
+const opencodeWaitDelay = 2 * time.Second
+
+// runOpencodeAPI is RunOpencodeAPI with the wait delay named, so a test can use a short one.
+func runOpencodeAPI(ctx context.Context, state, dir string, argv []string, delay time.Duration) (string, error) {
 	path := LoadLoginPath(state)
 	cmd := exec.CommandContext(ctx, opencodeProgram(path), append([]string{"api"}, argv...)...)
 	cmd.Dir = dir
 	// A child of opencode can keep the pipes open after opencode dies. The launch lock is held
 	// around this call, so the wait for those pipes has to end.
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = delay
 	cmd.Env = withoutSessionVars(os.Environ())
 	if path != "" {
 		cmd.Env = append(cmd.Env, "PATH="+path)
