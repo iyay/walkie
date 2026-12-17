@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image/jpeg"
 	"testing"
 
@@ -16,6 +17,47 @@ func TestWalkiePicturesAreJPEGs(t *testing.T) {
 	community, err := CommunityPicture("ws")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Two names on one colour share one community picture and one idle picture: each is made
+	// once for the run.
+	sibling := ""
+	for i := 0; i < 1000 && sibling == ""; i++ {
+		if name := fmt.Sprint("ws", i); CommunityColourIndex(name) == CommunityColourIndex("ws") {
+			sibling = name
+		}
+	}
+	if sibling == "" {
+		t.Fatal("no name shares the colour of ws")
+	}
+	again, err := CommunityPicture(sibling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if &community[0] != &again[0] {
+		t.Error("the community picture was made again for the same colour")
+	}
+	idle, err := IdleCommunityPicture("ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idleAgain, err := IdleCommunityPicture(sibling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if &idle[0] != &idleAgain[0] {
+		t.Error("the idle picture was made again for the same colour")
+	}
+	// What the table serves is what a fresh render gives for that colour.
+	fresh, err := logoOn(harnessrt.IconPalette[CommunityColourIndex("ws")], 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshIdle, err := DimJPEG(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(community, fresh) || !bytes.Equal(idle, freshIdle) {
+		t.Error("a served picture differs from a fresh render")
 	}
 	for name, data := range map[string][]byte{"making": MakingPicture(), "free": FreePicture(), "community": community} {
 		cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))

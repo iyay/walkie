@@ -9,6 +9,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"sync"
 )
 
 // harnessIconFiles holds the logos this build carries.
@@ -58,10 +59,33 @@ func HarnessColourIndex(group string, n int) int {
 	return int(h.Sum32() % uint32(len(IconPalette)))
 }
 
+// harnessIcons holds one icon per harness and palette colour, each made the first time it is
+// asked for. The table is fixed when the package loads and never changes after. A render costs
+// about 100 ms, and a run asks for the same few icons again and again.
+var harnessIcons = func() map[string][]func() ([]byte, bool) {
+	table := make(map[string][]func() ([]byte, bool), len(harnessIconPaths))
+	for name := range harnessIconPaths {
+		for i := range IconPalette {
+			table[name] = append(table[name], sync.OnceValues(func() ([]byte, bool) { return renderHarnessIcon(name, i) }))
+		}
+	}
+	return table
+}()
+
 // HarnessIcon returns the icon of one harness for one session group: its frosted shape in the
 // middle of a square of the session's colour, as a JPEG. It is false when this build has no
-// logo for the harness.
+// logo for the harness. Every call for the same harness and colour gets the same bytes, so a
+// caller must not change them.
 func HarnessIcon(name, group string, n int) ([]byte, bool) {
+	icons, ok := harnessIcons[name]
+	if !ok {
+		return nil, false
+	}
+	return icons[HarnessColourIndex(group, n)]()
+}
+
+// renderHarnessIcon draws one icon from the logo of the harness on palette colour i.
+func renderHarnessIcon(name string, i int) ([]byte, bool) {
 	path, ok := harnessIconPaths[name]
 	if !ok {
 		return nil, false
@@ -75,7 +99,7 @@ func HarnessIcon(name, group string, n int) ([]byte, bool) {
 		return nil, false
 	}
 	out := image.NewRGBA(image.Rect(0, 0, harnessIconSide, harnessIconSide))
-	draw.Draw(out, out.Bounds(), &image.Uniform{C: IconPalette[HarnessColourIndex(group, n)]}, image.Point{}, draw.Src)
+	draw.Draw(out, out.Bounds(), &image.Uniform{C: IconPalette[i]}, image.Point{}, draw.Src)
 	b := logo.Bounds()
 	at := image.Pt((harnessIconSide-b.Dx())/2, (harnessIconSide-b.Dy())/2)
 	draw.Draw(out, image.Rectangle{Min: at, Max: at.Add(b.Size())}, logo, b.Min, draw.Over)

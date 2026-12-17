@@ -106,9 +106,33 @@ func CommunityColourIndex(name string) int {
 	return int(h.Sum32() % uint32(len(harnessrt.IconPalette)))
 }
 
-// CommunityPicture is the glass W on the colour of one workspace.
+// communityPictures and idlePictures hold one picture per palette colour, each made the first
+// time it is asked for. The tables are fixed when the package loads and never change after. A
+// render costs about 100 ms, and many workspaces share a colour.
+var (
+	communityPictures = pictureTable(func(c color.RGBA) ([]byte, error) { return logoOn(c, 1) })
+	idlePictures      = pictureTable(func(c color.RGBA) ([]byte, error) {
+		data, err := logoOn(c, 1)
+		if err != nil {
+			return nil, err
+		}
+		return DimJPEG(data)
+	})
+)
+
+// pictureTable gives one once-only maker per palette colour.
+func pictureTable(render func(color.RGBA) ([]byte, error)) []func() ([]byte, error) {
+	table := make([]func() ([]byte, error), len(harnessrt.IconPalette))
+	for i, c := range harnessrt.IconPalette {
+		table[i] = sync.OnceValues(func() ([]byte, error) { return render(c) })
+	}
+	return table
+}
+
+// CommunityPicture is the glass W on the colour of one workspace. Workspaces on the same colour
+// get the same bytes, so a caller must not change them.
 func CommunityPicture(name string) ([]byte, error) {
-	return logoOn(harnessrt.IconPalette[CommunityColourIndex(name)], 1)
+	return communityPictures[CommunityColourIndex(name)]()
 }
 
 // idleShare is how bright an idle picture is against the live one. Half keeps the hue, so
@@ -116,13 +140,10 @@ func CommunityPicture(name string) ([]byte, error) {
 const idleShare = 0.5
 
 // IdleCommunityPicture is the community picture dimmed, so a workspace with nobody listening
-// looks switched off in the Communities list.
+// looks switched off in the Communities list. Workspaces on the same colour get the same
+// bytes, so a caller must not change them.
 func IdleCommunityPicture(name string) ([]byte, error) {
-	data, err := CommunityPicture(name)
-	if err != nil {
-		return nil, err
-	}
-	return DimJPEG(data)
+	return idlePictures[CommunityColourIndex(name)]()
 }
 
 // DimJPEG gives one JPEG at idleShare of its brightness. Community and session group pictures

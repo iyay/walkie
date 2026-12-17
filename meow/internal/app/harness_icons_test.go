@@ -43,6 +43,11 @@ func TestWorkspaceIcons(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s has no icon", name)
 			}
+			// Another group on the same colour shares the picture: it is made once for the run.
+			again, _ := harnessrt.HarnessIcon(name, "other@g.us", 3)
+			if len(again) == 0 || &data[0] != &again[0] {
+				t.Fatalf("%s icon was made again for the same colour", name)
+			}
 			img, format, err := image.Decode(bytes.NewReader(data))
 			if err != nil {
 				t.Fatalf("%s icon: %v", name, err)
