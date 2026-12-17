@@ -547,129 +547,148 @@ func TestSessionPathRecorded(t *testing.T) {
 // TestSessionResume wakes a paused session in its own group, and refuses everything that
 // could take a number, a group or a watcher it does not own.
 func TestSessionResume(t *testing.T) {
-	dir := codexTestSession(t)
-	group := readSessionFile(t, dir, 1, "group")
-	cursor := readSessionFile(t, dir, 1, "inbox-cursor")
-	ids := readSessionFile(t, dir, 1, "sent-ids")
-	stop := filepath.Join(dir, "sessions", "1", "stop")
-	if err := os.WriteFile(stop, nil, 0600); err != nil {
-		t.Fatal(err)
+	// A resume must never start a real watcher, so each scenario sets its own stand-in.
+	detach := func(t *testing.T, stand func(string, int) *exec.Cmd) {
+		t.Helper()
+		old := watching.DetachCmd
+		watching.DetachCmd = stand
+		t.Cleanup(func() { watching.DetachCmd = old })
 	}
-	started := []int{}
-	old := watching.DetachCmd
-	watching.DetachCmd = func(_ string, n int) *exec.Cmd {
-		started = append(started, n)
-		return exec.Command("true")
-	}
-	t.Cleanup(func() { watching.DetachCmd = old })
-
-	code, out, errOut := runTestCLI(t, dir, "resume", "1", "--detach")
-	if code != 0 || !strings.Contains(out, "started") {
-		t.Fatalf("resume: exit %d (out %q err %q)", code, out, errOut)
-	}
-	if len(started) != 1 || started[0] != 1 {
-		t.Fatalf("the watcher started for %v", started)
-	}
-	if _, err := os.Stat(stop); !os.IsNotExist(err) {
-		t.Fatalf("resume must clear the pause: %v", err)
-	}
-	// The session keeps its group, binding and cursor: a resume never replaces them.
-	if got := readSessionFile(t, dir, 1, "group"); got != group {
-		t.Fatalf("group became %q", got)
-	}
-	if got := readSessionFile(t, dir, 1, "inbox-cursor"); got != cursor {
-		t.Fatalf("cursor became %q", got)
-	}
-	if got := readSessionFile(t, dir, 1, "sent-ids"); got != ids {
-		t.Fatalf("sent ids became %q", got)
-	}
-
-	// A session that does not exist is refused, and nothing is created for it.
-	code, _, errOut = runTestCLI(t, dir, "resume", "2", "--detach")
-	if code != 1 || !strings.Contains(errOut, "walkie start") {
-		t.Fatalf("resume of a missing session: exit %d (%q)", code, errOut)
-	}
-	// Bad numbers and flags are refused.
-	for _, args := range [][]string{
-		{"resume", "0", "--detach"},
-		{"resume", "100"},
-		{"resume", "1", "--once"},
-		{"resume", "1", "--detach-child"},
-		{"resume", "1", "extra"},
-		{"resume", "--once"},
-		{"resume", "--detach", "1"},
-	} {
-		if code, out, _ := runTestCLI(t, dir, args...); code != 2 {
-			t.Fatalf("%v: exit %d, want 2 (out %q)", args, code, out)
+	harmless := func(string, int) *exec.Cmd { return exec.Command("true") }
+	pause := func(t *testing.T, dir string) string {
+		t.Helper()
+		stop := filepath.Join(dir, "sessions", "1", "stop")
+		if err := os.WriteFile(stop, nil, 0600); err != nil {
+			t.Fatal(err)
 		}
+		return stop
 	}
 
-	// A session that lost its group points at close, which frees its number, never at start.
-	dir4 := codexTestSession(t)
-	if err := os.Remove(filepath.Join(dir4, "sessions", "1", "group")); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, errOut := runTestCLI(t, dir4, "resume", "1", "--detach"); code != 1 || !strings.Contains(errOut, "walkie close 1") {
-		t.Fatalf("resume without a group: exit %d (%q)", code, errOut)
-	}
+	t.Run("a paused session resumes and keeps its group, cursor and sent ids", func(t *testing.T) {
+		dir := codexTestSession(t)
+		group := readSessionFile(t, dir, 1, "group")
+		cursor := readSessionFile(t, dir, 1, "inbox-cursor")
+		ids := readSessionFile(t, dir, 1, "sent-ids")
+		stop := pause(t, dir)
+		started := []int{}
+		detach(t, func(_ string, n int) *exec.Cmd {
+			started = append(started, n)
+			return exec.Command("true")
+		})
 
-	// A resume whose watcher cannot start leaves the session paused for another try.
-	dir2 := codexTestSession(t)
-	stop2 := filepath.Join(dir2, "sessions", "1", "stop")
-	if err := os.WriteFile(stop2, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	watching.DetachCmd = func(string, int) *exec.Cmd { return exec.Command(filepath.Join(dir2, "no-such-binary")) }
-	if code, _, errOut := runTestCLI(t, dir2, "resume", "1", "--detach"); code == 0 {
-		t.Fatalf("a watcher that cannot start must fail: %q", errOut)
-	}
-	if _, err := os.Stat(stop2); err != nil {
-		t.Fatalf("a failed resume must keep the pause: %v", err)
-	}
-
-	// A pause that cannot be cleared is reported: a watcher started now would stop at once.
-	dir5 := codexTestSession(t)
-	stop5 := filepath.Join(dir5, "sessions", "1", "stop")
-	if err := os.WriteFile(stop5, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root removes anywhere")
-	}
-	if err := os.Chmod(filepath.Join(dir5, "sessions", "1"), 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(filepath.Join(dir5, "sessions", "1"), 0700) })
-	if code, _, errOut := runTestCLI(t, dir5, "resume", "1", "--detach"); code != 1 || !strings.Contains(errOut, "cannot clear the pause") {
-		t.Fatalf("resume with an unclearable pause: exit %d (%q)", code, errOut)
-	}
-	if _, err := os.Stat(stop5); err != nil {
-		t.Fatalf("the pause must stay when it could not be cleared: %v", err)
-	}
-
-	// A direct watch of a paused session sends the user to resume instead.
-	dir3 := codexTestSession(t)
-	if err := os.WriteFile(filepath.Join(dir3, "sessions", "1", "stop"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	// A direct watch of a paused session with no group points at close, which frees it.
-	dir6 := codexTestSession(t)
-	if err := os.Remove(filepath.Join(dir6, "sessions", "1", "group")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir6, "sessions", "1", "stop"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, errOut := runTestCLI(t, dir6, "watch", "1"); code != 1 || !strings.Contains(errOut, "walkie close 1") {
-		t.Fatalf("watch on a paused groupless session: exit %d (%q)", code, errOut)
-	}
-
-	for _, args := range [][]string{{"watch", "1"}, {"watch", "1", "--detach"}} {
-		code, out, errOut := runTestCLI(t, dir3, args...)
-		if code != 1 || !strings.Contains(errOut, "walkie resume 1") || strings.Contains(out, "started") {
-			t.Fatalf("%v on a paused session: exit %d (out %q err %q)", args, code, out, errOut)
+		code, out, errOut := runTestCLI(t, dir, "resume", "1", "--detach")
+		if code != 0 || !strings.Contains(out, "started") {
+			t.Fatalf("resume: exit %d (out %q err %q)", code, out, errOut)
 		}
-	}
+		if len(started) != 1 || started[0] != 1 {
+			t.Fatalf("the watcher started for %v", started)
+		}
+		if _, err := os.Stat(stop); !os.IsNotExist(err) {
+			t.Fatalf("resume must clear the pause: %v", err)
+		}
+		// The session keeps its group, binding and cursor: a resume never replaces them.
+		if got := readSessionFile(t, dir, 1, "group"); got != group {
+			t.Fatalf("group became %q", got)
+		}
+		if got := readSessionFile(t, dir, 1, "inbox-cursor"); got != cursor {
+			t.Fatalf("cursor became %q", got)
+		}
+		if got := readSessionFile(t, dir, 1, "sent-ids"); got != ids {
+			t.Fatalf("sent ids became %q", got)
+		}
+	})
+
+	t.Run("a missing session and bad arguments are refused", func(t *testing.T) {
+		dir := codexTestSession(t)
+		detach(t, harmless)
+		// A session that does not exist is refused, and nothing is created for it.
+		code, _, errOut := runTestCLI(t, dir, "resume", "2", "--detach")
+		if code != 1 || !strings.Contains(errOut, "walkie start") {
+			t.Fatalf("resume of a missing session: exit %d (%q)", code, errOut)
+		}
+		// Bad numbers and flags are refused.
+		for _, args := range [][]string{
+			{"resume", "0", "--detach"},
+			{"resume", "100"},
+			{"resume", "1", "--once"},
+			{"resume", "1", "--detach-child"},
+			{"resume", "1", "extra"},
+			{"resume", "--once"},
+			{"resume", "--detach", "1"},
+		} {
+			if code, out, _ := runTestCLI(t, dir, args...); code != 2 {
+				t.Fatalf("%v: exit %d, want 2 (out %q)", args, code, out)
+			}
+		}
+	})
+
+	t.Run("a session that lost its group points at close", func(t *testing.T) {
+		// Close frees its number; start never would.
+		dir := codexTestSession(t)
+		detach(t, harmless)
+		if err := os.Remove(filepath.Join(dir, "sessions", "1", "group")); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, errOut := runTestCLI(t, dir, "resume", "1", "--detach"); code != 1 || !strings.Contains(errOut, "walkie close 1") {
+			t.Fatalf("resume without a group: exit %d (%q)", code, errOut)
+		}
+	})
+
+	t.Run("a watcher that cannot start leaves the session paused", func(t *testing.T) {
+		dir := codexTestSession(t)
+		stop := pause(t, dir)
+		detach(t, func(string, int) *exec.Cmd { return exec.Command(filepath.Join(dir, "no-such-binary")) })
+		if code, _, errOut := runTestCLI(t, dir, "resume", "1", "--detach"); code == 0 {
+			t.Fatalf("a watcher that cannot start must fail: %q", errOut)
+		}
+		if _, err := os.Stat(stop); err != nil {
+			t.Fatalf("a failed resume must keep the pause: %v", err)
+		}
+	})
+
+	t.Run("a pause that cannot be cleared is reported", func(t *testing.T) {
+		// A watcher started now would stop at once.
+		dir := codexTestSession(t)
+		stop := pause(t, dir)
+		detach(t, harmless)
+		if os.Geteuid() == 0 {
+			t.Skip("root removes anywhere")
+		}
+		if err := os.Chmod(filepath.Join(dir, "sessions", "1"), 0500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(filepath.Join(dir, "sessions", "1"), 0700) })
+		if code, _, errOut := runTestCLI(t, dir, "resume", "1", "--detach"); code != 1 || !strings.Contains(errOut, "cannot clear the pause") {
+			t.Fatalf("resume with an unclearable pause: exit %d (%q)", code, errOut)
+		}
+		if _, err := os.Stat(stop); err != nil {
+			t.Fatalf("the pause must stay when it could not be cleared: %v", err)
+		}
+	})
+
+	t.Run("a direct watch of a paused session with no group points at close", func(t *testing.T) {
+		dir := codexTestSession(t)
+		detach(t, harmless)
+		if err := os.Remove(filepath.Join(dir, "sessions", "1", "group")); err != nil {
+			t.Fatal(err)
+		}
+		pause(t, dir)
+		if code, _, errOut := runTestCLI(t, dir, "watch", "1"); code != 1 || !strings.Contains(errOut, "walkie close 1") {
+			t.Fatalf("watch on a paused groupless session: exit %d (%q)", code, errOut)
+		}
+	})
+
+	t.Run("a direct watch of a paused session points at resume", func(t *testing.T) {
+		dir := codexTestSession(t)
+		detach(t, harmless)
+		pause(t, dir)
+		for _, args := range [][]string{{"watch", "1"}, {"watch", "1", "--detach"}} {
+			code, out, errOut := runTestCLI(t, dir, args...)
+			if code != 1 || !strings.Contains(errOut, "walkie resume 1") || strings.Contains(out, "started") {
+				t.Fatalf("%v on a paused session: exit %d (out %q err %q)", args, code, out, errOut)
+			}
+		}
+	})
 }
 
 // orderLog is what a close did, in order, from two goroutines: the CLI and the daemon.
@@ -2596,10 +2615,16 @@ func TestSessionReuseSupportedHarnesses(t *testing.T) {
 				// line says.
 				program := harnessCommand(harness)
 				for _, extra := range []string{"", " -c", " -r", " --session old-i", " --session other-full-id", " --resume=other-full-id"} {
-					r := newHarnessRig(t, harness)
-					r.procs[9000402] = fakeProc{ppid: 1, command: program + extra, start: r.old.start}
-					refused(t, r, "cannot tell whether", "resume", "1")
-					noOffer(t, r, "cannot tell whether")
+					name := "no flags"
+					if extra != "" {
+						name = strings.TrimSpace(extra)
+					}
+					t.Run(name, func(t *testing.T) {
+						r := newHarnessRig(t, harness)
+						r.procs[9000402] = fakeProc{ppid: 1, command: program + extra, start: r.old.start}
+						refused(t, r, "cannot tell whether", "resume", "1")
+						noOffer(t, r, "cannot tell whether")
+					})
 				}
 			})
 
@@ -2635,9 +2660,16 @@ func TestSessionReuseSupportedHarnesses(t *testing.T) {
 					t.Skip("this harness has no fork flag")
 				}
 				for _, command := range live {
-					r := newHarnessRig(t, harness)
-					r.procs[9000403] = fakeProc{ppid: 1, command: command, start: r.old.start}
-					refused(t, r, "is still alive", "resume", "1")
+					// The name is the command line with each path cut to its last part.
+					words := strings.Fields(command)
+					for i, word := range words {
+						words[i] = filepath.Base(word)
+					}
+					t.Run(strings.Join(words, " "), func(t *testing.T) {
+						r := newHarnessRig(t, harness)
+						r.procs[9000403] = fakeProc{ppid: 1, command: command, start: r.old.start}
+						refused(t, r, "is still alive", "resume", "1")
+					})
 				}
 			})
 
