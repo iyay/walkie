@@ -451,8 +451,18 @@ func LaunchArgv(spec LaunchSpec) []string {
 // test that provisions a workspace never opens a real terminal window on the machine.
 var RealTermRun TermRun = OsTermRun
 
+// osTermWaitDelay is how long a finished or killed command gets to let go of its output pipe.
+// A leftover child can keep the pipe open, and 2 s is long enough for a slow command to flush
+// and short enough that a stuck one does not hold up the launch.
+const osTermWaitDelay = 2 * time.Second
+
 // OsTermRun runs one real command with its literal argument vector.
 func OsTermRun(ctx context.Context, argv []string, dir string) (string, error) {
+	return osTermRunWithin(ctx, argv, dir, osTermWaitDelay)
+}
+
+// osTermRunWithin is OsTermRun with the wait delay named, so a test can use a short one.
+func osTermRunWithin(ctx context.Context, argv []string, dir string, delay time.Duration) (string, error) {
 	if len(argv) == 0 {
 		return "", fmt.Errorf("no command to run")
 	}
@@ -462,7 +472,7 @@ func OsTermRun(ctx context.Context, argv []string, dir string) (string, error) {
 	}
 	// A child the command leaves behind can keep stdout open. Without a limit, Output would hang
 	// on it past the timeout.
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = delay
 	out, err := cmd.Output()
 	// ErrWaitDelay means the command exited clean and only a leftover child held the pipe.
 	if errors.Is(err, exec.ErrWaitDelay) {
@@ -510,10 +520,20 @@ func ownsPane(want ownership.Record, pids []int) error {
 	return fmt.Errorf("%w; it was left open", ErrPaneReplaced)
 }
 
+// stopPollWindow is how long a process gets to exit after its pane closed. A harness needs a
+// moment to flush and quit, and two seconds is more than that without stalling a stop.
+const stopPollWindow = 2 * time.Second
+
+// stopPollStep is the pause between two looks at the process.
+const stopPollStep = 100 * time.Millisecond
+
 // StoppedProcess checks the launched process is gone after its pane closed. A process that
-// outlives its pane is reported, never called stopped.
-func StoppedProcess(want ownership.Record) error {
-	for i := 0; i < 20; i++ {
+// outlives its pane, or is still there when ctx or the poll window ends, is reported, never
+// called stopped.
+func StoppedProcess(ctx context.Context, want ownership.Record) error {
+	ctx, cancel := context.WithTimeout(ctx, stopPollWindow)
+	defer cancel()
+	for {
 		alive, why := ownership.State(want)
 		if why != "" {
 			return fmt.Errorf("the pane closed but walkie %s", why)
@@ -521,9 +541,12 @@ func StoppedProcess(want ownership.Record) error {
 		if !alive {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the pane closed but process %d still runs", want.Pid)
+		case <-time.After(stopPollStep):
+		}
 	}
-	return fmt.Errorf("the pane closed but process %d still runs", want.Pid)
 }
 
 // TypeInto types text into one pane as literal text, then presses Enter. Each step is its own

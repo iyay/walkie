@@ -323,7 +323,7 @@ func (t *RexTerm) Stop(ctx context.Context, place workspaces.TerminalPlace, term
 	if _, err := t.Rex(ctx, place, "block", "close", "-s", place.Container, terminal); err != nil {
 		return 0, err
 	}
-	return pid, StoppedProcess(want)
+	return pid, StoppedProcess(ctx, want)
 }
 
 // rexType types literal text into a block, then Enter. rex send keeps the text exact, and --

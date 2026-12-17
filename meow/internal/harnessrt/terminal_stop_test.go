@@ -85,7 +85,10 @@ func TestStopClosesOwnPaneAndChecksExit(t *testing.T) {
 			return "", nil
 		}
 		backend, _ := terminals.BackendFor("tmux", run)
-		pid, err := backend.Stop(context.Background(), workspaces.TerminalPlace{Container: "walkie-ab12"}, "%7", launched)
+		// The pane stop gives a surviving process no more than this long to go.
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		pid, err := backend.Stop(ctx, workspaces.TerminalPlace{Container: "walkie-ab12"}, "%7", launched)
+		cancel()
 		if !closed || pid != 101 || (err != nil) != survives {
 			t.Fatalf("survives=%v: pid %d err %v closed %v", survives, pid, err, closed)
 		}

@@ -199,7 +199,7 @@ func (h *HerdrTerm) Stop(ctx context.Context, place workspaces.TerminalPlace, te
 	if _, err := h.Run(ctx, []string{"herdr", "pane", "close", terminal}, ""); err != nil {
 		return 0, err
 	}
-	return want.Pid, StoppedProcess(want)
+	return want.Pid, StoppedProcess(ctx, want)
 }
 
 // Ready says whether the launched command is still the pane's foreground process. A pane whose

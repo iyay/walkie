@@ -276,7 +276,7 @@ func (t *tmuxTerm) Stop(ctx context.Context, place workspaces.TerminalPlace, ter
 	if _, err := TmuxResult(ctx, t.run, place.Socket, "", "kill-pane", "-t", terminal); err != nil {
 		return 0, err
 	}
-	return pid, StoppedProcess(want)
+	return pid, StoppedProcess(ctx, want)
 }
 
 // Ready says whether the pane still runs the launched command. A pane back at its shell has no

@@ -62,7 +62,7 @@ func TestTerminalFixRound1(t *testing.T) {
 		old := statedir.ProcessAliveFunc
 		statedir.ProcessAliveFunc = func(int) bool { return true }
 		t.Cleanup(func() { statedir.ProcessAliveFunc = old })
-		if err := terminals.StoppedProcess(ownership.Record{Pid: 101, Start: 5}); err == nil {
+		if err := terminals.StoppedProcess(context.Background(), ownership.Record{Pid: 101, Start: 5}); err == nil {
 			t.Fatal("a process walkie cannot read was called stopped")
 		}
 	})

@@ -226,13 +226,14 @@ func TestTerminalPlaceFileIsAtomic(t *testing.T) {
 
 func TestOsTermRunWaitDelay(t *testing.T) {
 	t.Run("a child that keeps stdout open does not hold the call past its timeout", func(t *testing.T) {
+		const limit, delay = 500 * time.Millisecond, 100 * time.Millisecond
 		script := childHoldingStdout(t)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		start := time.Now()
-		out, err := OsTermRun(ctx, []string{script}, "")
-		if took := time.Since(start); took > 4*time.Second {
-			t.Fatalf("call took %v, want under 4s", took)
+		out, err := osTermRunWithin(ctx, []string{script}, "", delay)
+		if took := time.Since(start); took > limit+delay+time.Second {
+			t.Fatalf("call took %v, want under %v", took, limit+delay+time.Second)
 		}
 		if err != nil {
 			t.Fatalf("err = %v, want nil: the helper exited clean", err)

@@ -245,7 +245,7 @@ func (h *HerdrAppTerm) Stop(ctx context.Context, place workspaces.TerminalPlace,
 	if _, err := h.Run(ctx, []string{"hc", "kill", terminal}, ""); err != nil {
 		return 0, err
 	}
-	return want.Pid, StoppedProcess(want)
+	return want.Pid, StoppedProcess(ctx, want)
 }
 
 // verifiedAppPane keeps a Herdr app pane record only when the core proves this process runs in
