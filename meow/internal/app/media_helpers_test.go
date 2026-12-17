@@ -205,7 +205,7 @@ func TestPlatformMediaHelpersAreLinuxClean(t *testing.T) {
 }
 
 // slowScript starts a child that keeps stdout open and then sleeps, like a stuck helper. It
-// sleeps 9 s against a 7 s bound, so a missing WaitDelay fails by a clear 2 s.
+// sleeps 9 s, far past the bound, so a missing WaitDelay fails by a clear margin.
 func slowScript(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "stuck.sh")
@@ -218,10 +218,11 @@ func slowScript(t *testing.T) string {
 func TestTranscribeLimitAndPath(t *testing.T) {
 	t.Run("a stuck program ends within the limit plus the grace", func(t *testing.T) {
 		old := voicenote.TranscribeTimeout
-		voicenote.TranscribeTimeout = time.Second
+		const grace = 200 * time.Millisecond
+		voicenote.TranscribeTimeout = grace
 		t.Cleanup(func() { voicenote.TranscribeTimeout = old })
 		script := slowScript(t)
-		tools := platform.DefaultMediaTools()
+		tools := platform.MediaToolsWithin(grace)
 		runners := map[string]func(context.Context, string, ...string) ([]byte, error){
 			"run": tools.Run, "runBoth": tools.RunBoth,
 		}
@@ -233,7 +234,7 @@ func TestTranscribeLimitAndPath(t *testing.T) {
 			if err == nil {
 				t.Fatalf("%s: a killed program must report an error", name)
 			}
-			if took := time.Since(start); took > voicenote.TranscribeTimeout+platform.MediaWaitDelay+time.Second {
+			if took := time.Since(start); took > voicenote.TranscribeTimeout+grace+time.Second {
 				t.Fatalf("%s took %v, past the limit and the grace", name, took)
 			}
 		}

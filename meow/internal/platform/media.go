@@ -33,17 +33,23 @@ type MediaTools struct {
 
 // DefaultMediaTools is the real machine.
 func DefaultMediaTools() MediaTools {
+	return MediaToolsWithin(MediaWaitDelay)
+}
+
+// MediaToolsWithin is the real machine with its own wait delay. A test passes a short one so
+// a stuck program does not hold it for the full MediaWaitDelay.
+func MediaToolsWithin(delay time.Duration) MediaTools {
 	return MediaTools{
 		LookPath: exec.LookPath,
 		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			cmd := exec.CommandContext(ctx, name, args...)
-			cmd.WaitDelay = MediaWaitDelay
+			cmd.WaitDelay = delay
 			return cmd.Output()
 		},
 		RunBoth: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			// The speech helper writes its reason on stderr, so both streams are kept.
 			cmd := exec.CommandContext(ctx, name, args...)
-			cmd.WaitDelay = MediaWaitDelay
+			cmd.WaitDelay = delay
 			return cmd.CombinedOutput()
 		},
 		Helper: packagedHelper,
