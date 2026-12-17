@@ -17,15 +17,16 @@ To build a release archive for this machine, from the top of the repo:
 release/build.sh
 ```
 
-Run the Go tests from `meow/` in a clean environment:
+Run the Go tests from the top of the repo:
 
 ```sh
-cd meow
-env -i HOME="$HOME" PATH="$PATH" TMPDIR=/tmp go test ./...
+sh release/test.sh
 ```
 
-The clean environment matters. Some tests fail when they pick up variables from a running
-agent session. `TMPDIR=/tmp` keeps test socket paths short enough for macOS.
+It splits the slow `internal/app` tests over a few processes. Add `--race` to turn on the race
+detector. It runs the tests in a clean environment, which matters: some tests fail when they
+pick up variables from a running agent session. `TMPDIR=/tmp` keeps test socket paths short
+enough for macOS.
 
 To run every check CI runs, from the top of the repo:
 

@@ -8,7 +8,8 @@
 #   sh walkie/release/gate.test.sh
 #
 # The gate script runs with a PATH that holds only the stand-ins and links to the few system
-# tools it needs. A real go on this machine can never be picked up by mistake.
+# tools it needs. A real go on this machine can never be picked up by mistake. The one other
+# real run is test.test.sh, at the end: gate 5 only calls test.sh, so its own test sits here.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -42,6 +43,10 @@ echo "$line" >> "@T@/calls"
 if [ "$name" = gofmt ] && [ -f "@T@/gofmt-out" ]; then
   cat "@T@/gofmt-out"
 fi
+# uname tells the system the test made up: Linux or Darwin.
+if [ "$name" = uname ]; then
+  cat "@T@/uname-out"
+fi
 # "go install" leaves a stand-in tool behind, the way the real one leaves a binary.
 if [ "$name" = go ] && [ "${1:-}" = install ]; then
   tool=${2##*/}
@@ -61,7 +66,7 @@ EOF
 sed "s|@T@|$t|g" "$t/fake.sh" > "$t/fake.sh.new"
 mv "$t/fake.sh.new" "$t/fake.sh"
 
-programs="gofmt go bun jq"
+programs="gofmt go bun jq uname"
 system_tools="sh env dirname cat mkdir chmod git"
 
 put_program() {
@@ -69,11 +74,13 @@ put_program() {
   chmod +x "$bin/$1"
 }
 for p in $programs; do put_program "$p"; done
+echo Linux > "$t/uname-out"
 for s in $system_tools; do ln -s "$(command -v "$s")" "$bin/$s"; done
 
 # The made-up repos: $t/private holds walkie as a folder next to publish/, and $t/public is
-# walkie itself. Each has a copy of gate.sh and stand-ins for the test scripts of gate 8, so
-# no real test script runs either. A stand-in script writes down its call like a program.
+# walkie itself. Each has a copy of gate.sh and stand-ins for test.sh of gate 5 and the test
+# scripts of gate 8, so no real test script runs either. A stand-in script writes down its
+# call like a program.
 put_script() {
   mkdir -p "$(dirname "$1")"
   printf '#!/bin/sh\nexec sh "%s/fake.sh" %s "$@"\n' "$t" "${1##*/}" > "$1"
@@ -81,6 +88,7 @@ put_script() {
 make_layout() {
   mkdir -p "$2/release" "$2/meow"
   cp "$here/gate.sh" "$2/release/gate.sh"
+  put_script "$2/release/test.sh"
   put_script "$2/release/lint-commits.test.sh"
   git init -q "$1"
 }
@@ -107,7 +115,7 @@ forget_tools() {
 cleanup() {
   forget_tools
   for p in $programs $system_tools; do rm -f "$bin/$p"; done
-  rm -f "$calls" "$t/out" "$t/fail" "$t/gofmt-out" "$t/fake.sh" "$t/expected"
+  rm -f "$calls" "$t/out" "$t/fail" "$t/gofmt-out" "$t/uname-out" "$t/fake.sh" "$t/expected"
   # The made-up repos hold git folders, so each goes as a whole.
   rm -rf "$t/private" "$t/public"
   if [ -d "$t/.cache" ]; then rmdir "$t/.cache"; fi
@@ -142,8 +150,9 @@ run_gate() {
 
 last_call() { tail -n 1 "$calls"; }
 
-# 1. Every gate passes: all eight run, in order, each from the right folder. In the private
-# repo gate 8 also runs the five publish tests, which sit next to walkie.
+# 1. Every gate passes: all eight run, in order, each from the right folder. On Linux gate 5
+# passes --race to test.sh. In the private repo gate 8 also runs the five publish tests,
+# which sit next to walkie.
 cat > "$t/expected" <<EOF
 gofmt -l . cwd=$meow GOOS= GOBIN=$own LEAK=yes TMPDIR=$t/tmp
 go vet ./... cwd=$meow GOOS=darwin GOBIN=$own LEAK=yes TMPDIR=$t/tmp
@@ -153,7 +162,8 @@ staticcheck ./... cwd=$meow GOOS=darwin GOBIN=$own LEAK=yes TMPDIR=$t/tmp
 staticcheck ./... cwd=$meow GOOS=linux GOBIN=$own LEAK=yes TMPDIR=$t/tmp
 go install golang.org/x/vuln/cmd/govulncheck@$govulncheck_version cwd=$meow GOOS= GOBIN=$tools LEAK=yes TMPDIR=$t/tmp
 govulncheck ./... cwd=$meow GOOS= GOBIN=$own LEAK=yes TMPDIR=$t/tmp
-go test -race -timeout 15m ./... cwd=$meow GOOS= GOBIN= LEAK= TMPDIR=/tmp
+uname -s cwd=$meow GOOS= GOBIN=$own LEAK=yes TMPDIR=$t/tmp
+test.sh --race cwd=$meow GOOS= GOBIN=$own LEAK=yes TMPDIR=$t/tmp
 bun test integrations cwd=$private_walkie GOOS= GOBIN=$own LEAK=yes TMPDIR=$t/tmp
 bun test ./collector/ cwd=$private_walkie GOOS= GOBIN=$own LEAK=yes TMPDIR=$t/tmp
 lint-commits.test.sh  cwd=$private_walkie GOOS= GOBIN=$own LEAK=yes TMPDIR=$t/tmp
@@ -169,11 +179,10 @@ cmp -s "$calls" "$t/expected" || not_ok "all gates pass: the calls differ from t
 grep -q 'all eight gates passed' "$t/out" || not_ok "all gates pass: the last line does not say so"
 ok "all eight gates run in order and the run exits 0"
 
-# The Go tests saw only HOME, PATH and TMPDIR: the extra variable did not reach them. Their
-# TMPDIR is /tmp and not the caller's, because a long temp folder breaks the tests that open
-# a socket in it. The tools went to the tool folder, and the caller's own GOBIN was never made.
+# The tools went to the tool folder, and the caller's own GOBIN was never made. The clean
+# environment of the Go tests is test.sh's own job, and test.test.sh checks it.
 [ ! -e "$own" ] || not_ok "the caller's own GOBIN was written to"
-ok "the Go tests get a clean environment and the caller's GOBIN stays untouched"
+ok "the caller's GOBIN stays untouched"
 
 # A temp folder can be one every user of the machine may write, and the gate runs what it
 # finds in its tool folder. So nothing of the gate's own may land under TMPDIR.
@@ -187,6 +196,16 @@ run_gate "$t"
 [ "$status" -eq 0 ] || not_ok "second run from another folder: exit $status, want 0"
 cmp -s "$calls" "$t/expected" || not_ok "second run from another folder: the calls differ"
 ok "a run from another folder works and skips the tool install"
+
+# 2a. On a Mac gate 5 passes nothing to test.sh, so the race detector stays off.
+sed 's/^test\.sh --race /test.sh  /' "$t/expected" > "$t/expected.mac"
+echo Darwin > "$t/uname-out"
+run_gate "$t/private"
+echo Linux > "$t/uname-out"
+[ "$status" -eq 0 ] || not_ok "a Mac: exit $status, want 0"
+cmp -s "$calls" "$t/expected.mac" || not_ok "a Mac: the calls differ, test.sh must get no flag"
+rm -f "$t/expected.mac"
+ok "on Darwin gate 5 runs test.sh with no --race"
 
 # 2b. In the public repo walkie is the root and there is no publish/ or collector/: gate 7
 # skips the collector tests, gate 8 runs only the lint test, and each says what it left out.
@@ -224,7 +243,7 @@ fails_at 'staticcheck *GOOS=darwin*' ""
 fails_at 'staticcheck *GOOS=linux*' ""
 fails_at 'go install *govulncheck*' "fresh tools"
 fails_at 'govulncheck *' ""
-fails_at 'go test *' ""
+fails_at 'test.sh *' ""
 fails_at 'bun *' ""
 fails_at 'bun test ./collector/ *' ""
 fails_at 'lint-commits.test.sh *' ""
@@ -559,6 +578,10 @@ awk '/^  macos:$/ { macos = 1 } macos && /^      - run: walkie\/release\/gate\.s
 refuses "a macOS job without the gate.sh step"
 rm -f "$t/wf.yml"
 refuses "a file that does not exist"
+
+# 8. test.sh has its own test. It runs the real go and jq, so it takes a few seconds.
+sh "$here/test.test.sh" > "$t/out" 2>&1 || not_ok "test.test.sh fails"
+ok "test.test.sh passes"
 
 cleanup
 echo "all $count gate.sh checks passed"

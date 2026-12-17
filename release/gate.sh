@@ -37,7 +37,7 @@ failed() {
   exit 1
 }
 
-for program in gofmt go bun git jq; do
+for program in gofmt go bun git jq uname; do
   command -v "$program" >/dev/null 2>&1 || failed "$program is missing"
 done
 
@@ -73,12 +73,18 @@ if [ ! -x "$tools/govulncheck" ]; then
 fi
 "$tools/govulncheck" ./... || failed "govulncheck"
 
-# A live agent session leaks its own variables into the tests, and some tests then fail. So
-# the tests get only the three variables they need. Their temp folder is /tmp and not the
-# caller's: the temp folder of a Mac is so long that a test socket in it passes the length
-# the system allows.
-gate "5/8 go test -race"
-env -i HOME="$HOME" PATH="$PATH" TMPDIR=/tmp go test -race -timeout 15m ./... || failed "go test -race"
+# The Go tests run through test.sh, which gives them a clean environment itself and splits
+# the slow package over a few processes. Linux keeps the race detector. The Mac leaves it
+# out: with it a run is too slow for the macOS job, and a race in code both systems build
+# still shows on Linux. So the gate takes no flag and picks it from the system.
+gate "5/8 go tests"
+case $(uname -s) in
+  Linux) race=--race ;;
+  *) race= ;;
+esac
+# $race is empty or one word, so it stays unquoted.
+# shellcheck disable=SC2086
+sh "$walkie/release/test.sh" $race || failed "go tests"
 
 cd "$walkie"
 
