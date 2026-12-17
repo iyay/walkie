@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"walkie/internal/clienv"
 	"walkie/internal/peers"
 	"walkie/internal/statedir"
+	"walkie/internal/watching"
 	"walkie/internal/workspaces"
 )
 
@@ -112,6 +114,8 @@ func TestBoardStopHookEndsTheTurn(t *testing.T) {
 
 // Both hooks stay silent and exit 0 with the daemon down, a daemon that hangs, or bad input.
 func TestBoardHooksNeverGetInTheWay(t *testing.T) {
+	// Short on purpose: a hook that ignores it waits its full 2 s three times and fails the bound.
+	const hookWait = 100 * time.Millisecond
 	dead := func(t *testing.T) string {
 		_, _, dir := newTestServer(t)
 		d := statedir.SessionDir(dir, 1)
@@ -138,15 +142,20 @@ func TestBoardHooksNeverGetInTheWay(t *testing.T) {
 	for name, mk := range map[string]func(*testing.T) string{"daemon down": dead, "daemon hangs": hung} {
 		t.Run(name, func(t *testing.T) {
 			dir := mk(t)
+			// RunCLI builds its own Env, so the hooks run here with one that waits less.
+			var out strings.Builder
+			env := &clienv.Env{Dir: dir, Out: &out, Err: &out, HookWait: hookWait}
 			start := time.Now()
-			if code, out := prompt(t, dir, "work", t.TempDir()); code != 0 || out != "" {
-				t.Fatalf("prompt hook %d %q", code, out)
+			payload, _ := json.Marshal(map[string]string{"session_id": "claude-1", "prompt": "work", "cwd": t.TempDir()})
+			if code := watching.ChannelHint(env, bytes.NewReader(payload)); code != 0 || out.String() != "" {
+				t.Fatalf("prompt hook %d %q", code, out.String())
 			}
-			if code, _ := runWatchGuard(t, dir, `{"session_id":"claude-1"}`); code != 0 {
+			if code := watching.WatchGuard(env, strings.NewReader(`{"session_id":"claude-1"}`)); code != 0 {
 				t.Fatalf("stop hook %d", code)
 			}
-			if time.Since(start) > 8*time.Second {
-				t.Fatalf("the hooks waited %s", time.Since(start))
+			// The prompt hook asks once and the stop hook twice, each for at most hookWait.
+			if took := time.Since(start); took > 3*hookWait+time.Second {
+				t.Fatalf("the hooks waited %s", took)
 			}
 		})
 	}

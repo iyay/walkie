@@ -35,6 +35,9 @@ type Env struct {
 	// KeepChat is a close that leaves its group but keeps the chat, so a last line written there
 	// stays readable. Only the daemon's exit word sets it.
 	KeepChat bool
+	// HookWait is how long a board hook waits for the daemon. Zero means the hook's own
+	// limit; a test sets a short one so a daemon that hangs does not hold it for seconds.
+	HookWait time.Duration
 }
 
 // SessionsDir is where one folder per session number lives.

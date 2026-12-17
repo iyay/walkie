@@ -18,14 +18,19 @@ import (
 // the harness.
 const boardHookWait = 2 * time.Second
 
-// askBoard sends one board request and waits at most boardHookWait for the answer.
+// askBoard sends one board request and waits at most boardHookWait (or the Env's HookWait,
+// when it sets one) for the answer.
 func askBoard(c *clienv.Env, r wire.Request) (daemonapi.Response, error) {
-	conn, err := net.DialTimeout("unix", c.Socket(), boardHookWait)
+	wait := boardHookWait
+	if c.HookWait > 0 {
+		wait = c.HookWait
+	}
+	conn, err := net.DialTimeout("unix", c.Socket(), wait)
 	if err != nil {
 		return daemonapi.Response{}, daemonapi.ErrNoDaemon
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(boardHookWait))
+	conn.SetDeadline(time.Now().Add(wait))
 	if err := json.NewEncoder(conn).Encode(r); err != nil {
 		return daemonapi.Response{}, err
 	}
