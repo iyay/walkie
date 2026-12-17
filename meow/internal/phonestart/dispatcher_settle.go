@@ -16,13 +16,14 @@ import (
 )
 
 // SettleDispatcher decides who dispatches for this folder's workspace before anything picks,
-// keeps or replaces one. With no --dispatcher, a workspace with no live dispatcher takes the
+// keeps or replaces one. With no --dispatcher, a workspace whose dispatcher is gone takes the
 // caller itself: self comes back true, and the start binds its own session as the dispatcher
 // once the session exists, so nothing is launched and nothing is asked. A live dispatcher, a
-// record saved as none and a new workspace whose install default is none keep the caller a
-// worker. An answer names a harness to launch, as before. code is 0 to go on, or the exit code
-// the start ends with. A refusal changes nothing and prints nothing on stdout, which callers
-// read for a session number. replace is the live dispatcher session the user agreed to end, or 0.
+// paused one that still runs, a record saved as none and a new workspace whose install default
+// is none keep the caller a worker. An answer names a harness to launch, as before. code is 0
+// to go on, or the exit code the start ends with. A refusal changes nothing and prints nothing
+// on stdout, which callers read for a session number. replace is the live dispatcher session
+// the user agreed to end, or 0.
 func SettleDispatcher(c *clienv.Env, ctx context.Context, answer string, replace int, caller string, internal bool) (code int, self bool) {
 	if internal {
 		return 0, false
@@ -39,6 +40,12 @@ func SettleDispatcher(c *clienv.Env, ctx context.Context, answer string, replace
 		// A live bound dispatcher keeps its place, so this start joins as a worker.
 		if n, ok := LiveDispatcher(c, w, fresh); ok {
 			fmt.Fprintf(c.Err, "dispatcher %s is live as session #%d\n", w.Dispatcher, n)
+			return 0, false
+		}
+		// A paused or quiet dispatcher that still runs is not gone, so this start joins as a
+		// worker too. Waking it is the user's call, so the start only says how.
+		if n, ok := PausedDispatcher(c, ctx, w); ok {
+			fmt.Fprintf(c.Err, "dispatcher %s is paused as session #%d; walkie resume %d wakes it\n", w.Dispatcher, n, n)
 			return 0, false
 		}
 		if fresh {

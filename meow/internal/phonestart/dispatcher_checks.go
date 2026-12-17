@@ -1,6 +1,7 @@
 package phonestart
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -55,10 +56,30 @@ func LiveDispatcher(c *clienv.Env, w workspaces.Workspace, fresh bool) (int, boo
 		return 0, false
 	}
 	// clienv.Live checks the folder, the stop mark and the live window, the way walkie ls does. An
-	// idle stop is a pause too, so it asks.
+	// idle stop is a pause too, so it is not live. PausedDispatcher then tells a pause from a
+	// dispatcher that is gone.
 	d := c.SessionDir(n)
 	if !clienv.Live(c, n) || statedir.FileExists(filepath.Join(d, "idle")) || !statedir.IsDispatcherRole(d) {
 		return 0, false
 	}
 	return n, true
+}
+
+// PausedDispatcher says whether a dispatcher that is not live is still there: bound to a
+// session, past its launch, and still seen by the same check that stops a second dispatcher
+// launch. Such a dispatcher is only paused or quiet, and walkie resume wakes it, so a start must
+// not take its place. The terminal check runs first, so a terminal the backend lost does not
+// count. When that check fails the record stays as it was: a backend that cannot be read proves
+// nothing.
+func PausedDispatcher(c *clienv.Env, ctx context.Context, w workspaces.Workspace) (int, bool) {
+	if w.DispatcherSession <= 0 || w.DispatcherStage == "uncertain" {
+		return 0, false
+	}
+	if cur, err := wsops.StartDispatcher(c, ctx, w); err == nil {
+		w = cur
+	}
+	if w.DispatcherSession <= 0 || !wsops.DispatcherPresent(c.Dir, w) {
+		return 0, false
+	}
+	return w.DispatcherSession, true
 }

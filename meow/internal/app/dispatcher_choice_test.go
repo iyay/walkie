@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"walkie/internal/clienv"
 	"walkie/internal/installer"
 	"walkie/internal/launcher"
+	"walkie/internal/ownership"
 	"walkie/internal/parking"
 	"walkie/internal/platform"
 	"walkie/internal/statedir"
@@ -791,31 +793,87 @@ func TestResumeAllWithNoDispatcher(t *testing.T) {
 // A start in a workspace whose record names its dispatcher never asks. A live one keeps its
 // place; any other, an uncertain launch included, is taken over by the caller.
 func TestStartSkipsTheQuestionForASavedDispatcher(t *testing.T) {
+	// running gives the dispatcher a terminal the fake backend still sees.
+	running := func(w *workspaces.Workspace) { w.DispatcherStage, w.DispatcherTerminal = "registered", "term-d" }
+	// ownProcess is a harness-pid record of this test process, so it reads as a harness that runs.
+	ownProcess := func(t *testing.T) string {
+		text, ok := ownership.StartTime(os.Getpid())
+		if !ok {
+			t.Skip("cannot read the start time of this process")
+		}
+		at, ok := ownership.StartUnix(text, time.Local)
+		if !ok {
+			t.Skip("cannot parse the start time of this process")
+		}
+		return `{"pid":` + strconv.Itoa(os.Getpid()) + `,"start":` + strconv.FormatInt(at, 10) + "}\n"
+	}
+	// want is live (joins next to a live dispatcher), kept (joins next to a paused one that still
+	// runs) or taken (the caller becomes the dispatcher).
 	cases := []struct {
 		name  string
 		setup func(t *testing.T, d string, w *workspaces.Workspace)
-		live  bool
+		want  string
 	}{
-		{"bound and live", func(*testing.T, string, *workspaces.Workspace) {}, true},
+		{"bound and live", func(*testing.T, string, *workspaces.Workspace) {}, "live"},
 		{"bound but the folder is gone", func(t *testing.T, d string, _ *workspaces.Workspace) {
 			if err := os.RemoveAll(d); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
+		}, "taken"},
 		{"bound but paused", func(t *testing.T, d string, _ *workspaces.Workspace) {
 			statedir.WriteFile(filepath.Join(d, "stop"), "")
-		}, false},
+		}, "taken"},
 		{"bound but idle", func(t *testing.T, d string, _ *workspaces.Workspace) {
 			statedir.WriteFile(filepath.Join(d, "idle"), "")
-		}, false},
+		}, "taken"},
 		{"bound but stale", func(t *testing.T, d string, _ *workspaces.Workspace) {
 			statedir.WriteFile(filepath.Join(d, "seen"), strconv.FormatInt(time.Now().Add(-48*time.Hour).Unix(), 10)+"\n")
-		}, false},
+		}, "taken"},
 		{"bound to a worker", func(t *testing.T, d string, _ *workspaces.Workspace) {
 			statedir.WriteFile(filepath.Join(d, "role"), "worker\n")
-		}, false},
-		{"no bound session", func(_ *testing.T, _ string, w *workspaces.Workspace) { w.DispatcherSession = 0 }, false},
-		{"an uncertain launch", func(_ *testing.T, _ string, w *workspaces.Workspace) { w.DispatcherStage = "uncertain" }, false},
+		}, "taken"},
+		{"no bound session", func(_ *testing.T, _ string, w *workspaces.Workspace) { w.DispatcherSession = 0 }, "taken"},
+		{"an uncertain launch", func(_ *testing.T, _ string, w *workspaces.Workspace) { w.DispatcherStage = "uncertain" }, "taken"},
+		{"paused, its terminal still runs", func(t *testing.T, d string, w *workspaces.Workspace) {
+			statedir.WriteFile(filepath.Join(d, "stop"), "")
+			running(w)
+		}, "kept"},
+		{"idle, its terminal still runs", func(t *testing.T, d string, w *workspaces.Workspace) {
+			statedir.WriteFile(filepath.Join(d, "idle"), "")
+			running(w)
+		}, "kept"},
+		{"stale, its terminal still runs", func(t *testing.T, d string, w *workspaces.Workspace) {
+			statedir.WriteFile(filepath.Join(d, "seen"), strconv.FormatInt(time.Now().Add(-48*time.Hour).Unix(), 10)+"\n")
+			running(w)
+		}, "kept"},
+		{"paused, its harness still runs", func(t *testing.T, d string, w *workspaces.Workspace) {
+			statedir.WriteFile(filepath.Join(d, "stop"), "")
+			statedir.WriteFile(filepath.Join(d, "harness-pid"), ownProcess(t))
+			w.DispatcherStage = "registered"
+		}, "kept"},
+		{"paused, the process of its terminal is gone", func(t *testing.T, d string, w *workspaces.Workspace) {
+			statedir.WriteFile(filepath.Join(d, "stop"), "")
+			running(w)
+			// This process with a start time it never had reads as a process that ended.
+			w.DispatcherPID, w.DispatcherStart = os.Getpid(), 1
+		}, "taken"},
+		{"paused, the terminal check fails", func(t *testing.T, d string, w *workspaces.Workspace) {
+			statedir.WriteFile(filepath.Join(d, "stop"), "")
+			running(w)
+			old := wsops.StartDispatcher
+			wsops.StartDispatcher = func(_ *clienv.Env, _ context.Context, w workspaces.Workspace) (workspaces.Workspace, error) {
+				return w, errors.New("the backend cannot be read")
+			}
+			t.Cleanup(func() { wsops.StartDispatcher = old })
+		}, "kept"},
+		{"an uncertain launch with a terminal", func(_ *testing.T, _ string, w *workspaces.Workspace) {
+			running(w)
+			w.DispatcherStage = "uncertain"
+		}, "taken"},
+		{"a closed dispatcher whose terminal still runs", func(_ *testing.T, _ string, w *workspaces.Workspace) {
+			running(w)
+			w.DispatcherSession, w.DispatcherStage = 0, "detached"
+		}, "taken"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -835,11 +893,27 @@ func TestStartSkipsTheQuestionForASavedDispatcher(t *testing.T) {
 			if err := workspaces.SaveIn(r.dir, w); err != nil {
 				t.Fatal(err)
 			}
+			// The terminal check reads the place of the workspace, so a recorded terminal can be found.
+			if err := terminals.SavePlaceIn(r.dir, workspaces.TerminalPlace{Workspace: w.ID, Root: w.Root, Backend: "terminal", Container: "fake-1"}); err != nil {
+				t.Fatal(err)
+			}
 			code, out, errOut := runTestCLI(t, r.dir, "start")
-			if tc.live {
+			switch tc.want {
+			case "live":
 				// The rest of the start is the one a start with --dispatcher OMP runs.
 				if code != 0 || strings.TrimSpace(out) != "1" || !strings.Contains(errOut, "dispatcher OMP is live as session #5") || !strings.Contains(errOut, "joined workspace") {
 					t.Fatalf("start: exit %d %q %q, want a join with the live line", code, out, errOut)
+				}
+				return
+			case "kept":
+				if code != 0 || strings.TrimSpace(out) != "1" || !strings.Contains(errOut, "dispatcher OMP is paused as session #5; walkie resume 5 wakes it") || !strings.Contains(errOut, "joined workspace") {
+					t.Fatalf("start: exit %d %q %q, want a join with the paused line", code, out, errOut)
+				}
+				if statedir.IsDispatcherRole(filepath.Join(r.dir, "sessions", "1")) || len(r.rec.launched) != 0 {
+					t.Fatalf("session 1 took the role or a dispatcher was launched: %+v", r.rec.launched)
+				}
+				if saved, err := workspaces.LoadIn(r.dir, r.w.ID); err != nil || saved.DispatcherSession != 5 || saved.Dispatcher != "OMP" {
+					t.Fatalf("record %+v %v, want session 5 still the OMP dispatcher", saved, err)
 				}
 				return
 			}
