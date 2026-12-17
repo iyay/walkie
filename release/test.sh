@@ -1,0 +1,186 @@
+#!/bin/sh
+# Runs every Go test of meow. The tests of internal/app are most of the time, so they are
+# split over a few processes of one compiled test binary. Every other package runs first,
+# alone, with plain go test.
+#
+# Usage:
+#   sh walkie/release/test.sh [--race]
+#
+# --race turns on the race detector for every build and every run below.
+#
+# walkie lives in two places: as the folder walkie/ of the private repo, and as the root of
+# the public repo. The script finds its folders from its own path, so it runs the same in
+# both. It needs go and jq, the same programs gate.sh needs.
+#
+# It prints one ok or FAIL line per package, and the output of each failed test. It exits 0
+# only when every package passed and every test of internal/app has a result. The JSON of
+# every run is kept in a temp folder, and its path is printed when the run fails.
+set -eu
+
+# The app package, as the go command names it.
+app=walkie/internal/app
+
+# The most processes the app tests run in. More would fight over the disk and the CPUs
+# without a gain, and the race detector uses a lot of memory in each one.
+max_shards=4
+
+# The time one test binary may run. A shard that hangs ends here with a stack, and fails.
+shard_timeout=15m
+
+usage() {
+  echo "usage: sh release/test.sh [--race]" >&2
+  exit 2
+}
+
+race=
+case $# in
+  0) ;;
+  1)
+    [ "$1" = --race ] || usage
+    race=-race
+    ;;
+  *) usage ;;
+esac
+
+walkie=$(cd "$(dirname "$0")/.." && pwd -P)
+meow=$walkie/meow
+
+for program in go jq; do
+  command -v "$program" >/dev/null 2>&1 || { echo "test.sh: $program is missing" >&2; exit 1; }
+done
+: "${HOME:?is not set, so the tests have no home folder}"
+
+# A live agent session leaks its own variables into the tests, and some tests then fail. So
+# every go command gets only the three variables the tests need. Their temp folder is /tmp
+# and not the caller's: the temp folder of a Mac is so long that a test socket in it passes
+# the length the system allows.
+clean() { env -i HOME="$HOME" PATH="$PATH" TMPDIR=/tmp "$@"; }
+
+# The folder is the script's own. A failed run keeps it, so the JSON can be read.
+work=$(mktemp -d "${TMPDIR:-/tmp}/walkie-test.XXXXXX")
+
+cd "$meow"
+
+# The shard count is the number of CPUs, with a cap.
+shards=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+case $shards in
+  '' | *[!0-9]* | 0) shards=1 ;;
+esac
+if [ "$shards" -gt "$max_shards" ]; then shards=$max_shards; fi
+
+# 1. Every other package, first and alone, so it never competes with the shards for CPU.
+# -count=1 because the app shards are never cached either, and a land wants a fresh run.
+others=$(clean go list ./... | awk -v app="$app" '$0 != app')
+other_status=0
+if [ -n "$others" ]; then
+  # shellcheck disable=SC2086
+  clean go test -json -count=1 $race -timeout 15m $others > "$work/other.json" || other_status=$?
+fi
+
+# 2. The app is compiled once. Its test names are the list the shards must cover, so a
+# benchmark, which never runs without -test.bench, is left out.
+: > "$work/app.names"
+build_status=0
+# shellcheck disable=SC2086
+clean go test -c $race -o "$work/app.test" ./internal/app/ || build_status=$?
+if [ "$build_status" -eq 0 ] && [ -x "$work/app.test" ]; then
+  (cd internal/app && clean "$work/app.test" -test.list .) | grep '^Test' > "$work/app.names" || true
+fi
+
+# 3. The names are dealt round-robin, so the long tests that sit together in one file land
+# in different shards.
+awk -v n="$shards" -v dir="$work" '
+  { i = (NR - 1) % n; names[i] = names[i] (names[i] == "" ? "" : "|") $0 }
+  END { for (i = 0; i < n; i++) if (names[i] != "") print "^(" names[i] ")$" > (dir "/shard-" i ".pattern") }
+' "$work/app.names"
+
+# 4. The shards run at the same time, each from the package folder, the way go test runs a
+# test binary. -test.v=test2json makes a passing test print an event too, so a test that
+# never ran can be told from one that passed. test2json also reads the stderr of the binary.
+started=$(date +%s)
+for pattern in "$work"/shard-*.pattern; do
+  [ -f "$pattern" ] || continue
+  id=${pattern##*/}
+  id=${id%.pattern}
+  (
+    status=0
+    cd "$meow/internal/app"
+    clean go tool test2json -t -p "$app" "$work/app.test" -test.v=test2json -test.paniconexit0 \
+      -test.timeout="$shard_timeout" -test.run "$(cat "$pattern")" > "$work/$id.json" 2> "$work/$id.err" || status=$?
+    echo "$status" > "$work/$id.status"
+  ) &
+done
+wait
+wall=$(($(date +%s) - started))
+
+# 5. One read of all the JSON. A package fails when it has no result, a failed result, a
+# failed test (a panic fails a test and leaves no result of its own), or, for the app, a test
+# name with no pass, fail or skip event. Its failed tests print their output;
+# a package that failed with no failed test prints its own output, like a compile error.
+# halt_error ends the run with status 1 after every line is printed.
+# shellcheck disable=SC2016
+report='
+def finished: .Action == "pass" or .Action == "fail" or .Action == "skip";
+def text($p; $test): [ $p[] | select(.Action == "output" and .Test == $test) | .Output ] | join("");
+def trim: sub("\n+$"; "");
+
+($names | split("\n") | map(select(. != ""))) as $want
+| map(select(.Package != null)) as $events
+| ([ $events[] | select(.Package == $app and .Test != null and finished) | .Test ] | unique) as $seen
+| ($want - $seen) as $missing
+| [ $events | group_by(.Package)[]
+    | . as $p
+    | $p[0].Package as $pkg
+    | [ $p[] | select(.Test == null and finished) ] as $res
+    | ([ $p[] | select(.Test != null and .Action == "fail") | .Test ] | unique) as $bad
+    | (if $pkg == $app then $missing else [] end) as $lost
+    | (($res | length) == 0 or ($res | any(.Action == "fail")) or ($bad | length) > 0 or ($lost | length) > 0) as $failed
+    | (if $pkg == $app then $wall else ($res | map(.Elapsed // 0) | max // 0 | . * 10 | round / 10) end) as $secs
+    | { failed: $failed,
+        text: (
+          if $failed then
+            ([ "FAIL \($pkg)  \($secs)s" ]
+             + (if ($bad | length) > 0 then [ $bad | map(text($p; .) | trim) | .[] ]
+                else [ text($p; null) | trim ] end)
+             + [ $lost[] | "FAIL \($pkg): no pass, fail or skip event for \(.)" ])
+            | map(select(. != "")) | join("\n")
+          elif ($res | all(.Action == "skip")) then "?    \($pkg)  [no test files]"
+          else "ok   \($pkg)  \($secs)s" end) } ]
+| (.[] | .text), (if any(.[]; .failed) then ("" | halt_error(1)) else empty end)
+'
+failed=0
+jq -rs --rawfile names "$work/app.names" --arg app "$app" --argjson wall "$wall" "$report" "$work"/*.json || failed=1
+
+# The exit status of each process says what the JSON cannot: a shard can end badly while
+# every event it sent says pass.
+if [ "$other_status" -ne 0 ]; then
+  echo "FAIL go test of the other packages exited with status $other_status"
+  failed=1
+fi
+if [ "$build_status" -ne 0 ]; then
+  echo "FAIL $app did not compile (go test -c exited with status $build_status)"
+  failed=1
+fi
+for status_file in "$work"/shard-*.status; do
+  [ -f "$status_file" ] || continue
+  shard_status=$(cat "$status_file")
+  if [ "$shard_status" -ne 0 ]; then
+    id=${status_file##*/}
+    id=${id%.status}
+    echo "FAIL $app: $id exited with status $shard_status"
+    failed=1
+  fi
+done
+for err_file in "$work"/shard-*.err; do
+  [ -s "$err_file" ] || continue
+  echo "FAIL $app: ${err_file##*/} holds"
+  cat "$err_file"
+  failed=1
+done
+
+if [ "$failed" -ne 0 ]; then
+  echo "test.sh: FAILED, the JSON of every run is in $work" >&2
+  exit 1
+fi
+# The folder is this script's own and a passing run has no use for it.
+rm -rf "$work"

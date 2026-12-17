@@ -1,0 +1,258 @@
+#!/bin/sh
+# Tests release/test.sh on a small made-up Go module, so no real suite runs. The module is
+# named walkie and has two packages: internal/app, which test.sh splits over shards, and
+# internal/other, which it runs with plain go test. Each case changes one file of the module,
+# runs a copy of test.sh from another folder, and checks the exit status and the output.
+#
+# Usage:
+#   sh walkie/release/test.test.sh
+#
+# This one uses the real go and jq of the machine, because the script's job is to drive them.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+
+# The real path, so it reads the same as the paths the script prints.
+t=$(cd "$(mktemp -d)" && pwd -P)
+app=$t/walkie/meow/internal/app
+other=$t/walkie/meow/internal/other
+mkdir -p "$t/walkie/release" "$app" "$other" "$t/tmp"
+# With no script to copy, every case below fails on the exit status. That is the red run.
+cp "$here/test.sh" "$t/walkie/release/test.sh" 2>/dev/null || true
+
+printf 'module walkie\n\ngo 1.21\n' > "$t/walkie/meow/go.mod"
+
+# Every test of the module calls note_run. The log tells which process ran which test, and
+# whether the test binary was built with -race.
+for pkg in app other; do
+  dir=$t/walkie/meow/internal/$pkg
+  cat > "$dir/note_test.go" <<EOF
+package $pkg
+
+import (
+	"fmt"
+	"os"
+	"testing"
+)
+
+func noteRun(t *testing.T) {
+	t.Helper()
+	f, err := os.OpenFile("run-log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %d race=%v\n", t.Name(), os.Getpid(), raceOn)
+}
+
+func TestEnvIsClean(t *testing.T) {
+	noteRun(t)
+	if os.Getenv("GATE_TEST_LEAK") != "" {
+		t.Fatal("a variable of the caller reached the test")
+	}
+	if os.Getenv("TMPDIR") != "/tmp" {
+		t.Fatalf("TMPDIR is %q, want /tmp", os.Getenv("TMPDIR"))
+	}
+}
+EOF
+  printf '//go:build race\n\npackage %s\n\nconst raceOn = true\n' "$pkg" > "$dir/race_on_test.go"
+  printf '//go:build !race\n\npackage %s\n\nconst raceOn = false\n' "$pkg" > "$dir/race_off_test.go"
+done
+
+cat > "$other/other_test.go" <<'EOF'
+package other
+
+import "testing"
+
+func TestOther(t *testing.T) { noteRun(t) }
+EOF
+
+# Six tests, so every shard gets one at least when there are up to four. The benchmark never
+# runs without -test.bench: it must not count as a test that has no result.
+cat > "$app/app_test.go" <<'EOF'
+package app
+
+import "testing"
+
+func TestAlpha(t *testing.T)   { noteRun(t) }
+func TestBravo(t *testing.T)   { noteRun(t) }
+func TestCharlie(t *testing.T) { noteRun(t) }
+func TestDelta(t *testing.T)   { noteRun(t) }
+func TestEcho(t *testing.T)    { noteRun(t) }
+
+func BenchmarkNothing(b *testing.B) {}
+EOF
+
+cleanup() {
+  # The module holds go files and logs, so the folder goes as a whole.
+  rm -rf "$t"
+}
+
+count=0
+ok() {
+  count=$((count + 1))
+  echo "ok $count - $1"
+}
+not_ok() {
+  echo "not ok - $1" >&2
+  echo "--- test.sh output" >&2
+  cat "$t/out" >&2 || true
+  echo "the test folder is left at $t" >&2
+  exit 1
+}
+
+# run_script starts the copy of test.sh from a folder that is not its own, with a variable
+# of the caller that must not reach the tests. Its temp files go under $t/tmp.
+run_script() {
+  rm -f "$app/run-log" "$other/run-log"
+  set +e
+  (cd "$t" && TMPDIR="$t/tmp" GATE_TEST_LEAK=yes sh "$t/walkie/release/test.sh" "$@") > "$t/out" 2>&1
+  status=$?
+  set -e
+}
+
+# kept_dir prints the folder the script says holds the JSON, and fails when it says none.
+kept_dir() {
+  dir=$(sed -n 's/.*the JSON of every run is in //p' "$t/out" | head -n 1)
+  [ -n "$dir" ] || not_ok "$1: no line names the folder of the JSON"
+  [ -d "$dir" ] || not_ok "$1: $dir is not a folder"
+  ls "$dir"/*.json > /dev/null 2>&1 || not_ok "$1: $dir holds no JSON"
+  case "$dir" in
+    "$t"/tmp/*) ;;
+    *) not_ok "$1: $dir is not under the caller's TMPDIR" ;;
+  esac
+}
+
+# 1. Every test passes. Each app test runs once, in as many processes as the machine has
+# CPUs up to four, and the run leaves no folder behind.
+cpus=$(getconf _NPROCESSORS_ONLN)
+want_procs=$cpus
+if [ "$want_procs" -gt 4 ]; then want_procs=4; fi
+run_script
+[ "$status" -eq 0 ] || not_ok "all pass: exit $status, want 0"
+grep -q '^ok .*walkie/internal/app' "$t/out" || not_ok "all pass: no ok line for the app"
+grep -q '^ok .*walkie/internal/other' "$t/out" || not_ok "all pass: no ok line for the other package"
+ok "when every test passes the script exits 0 and prints one ok line per package"
+
+want_names='TestAlpha
+TestBravo
+TestCharlie
+TestDelta
+TestEcho
+TestEnvIsClean'
+got_names=$(cut -d' ' -f1 "$app/run-log" | sort)
+[ "$got_names" = "$want_names" ] || not_ok "each app test must run once, got: $got_names"
+got_procs=$(cut -d' ' -f2 "$app/run-log" | sort -u | wc -l)
+[ "$((got_procs))" -eq "$want_procs" ] || not_ok "the app tests ran in $((got_procs)) processes, want $want_procs"
+ok "the shards run each app test exactly once, in one process per CPU up to four"
+
+[ "$(cut -d' ' -f1 "$other/run-log" | sort | tr '\n' ' ')" = "TestEnvIsClean TestOther " ] || not_ok "the other package did not run its two tests"
+[ -z "$(ls -A "$t/tmp")" ] || not_ok "the run left files under TMPDIR: $(ls -A "$t/tmp")"
+ok "the tests get only HOME, PATH and TMPDIR=/tmp, and a passing run leaves no files behind"
+
+[ "$(grep -c 'race=false' "$app/run-log")" -eq 6 ] || not_ok "no --race: an app test ran with the race detector"
+ok "without --race no test binary has the race detector"
+
+# 2. --race reaches the build of the app binary and the run of the other package.
+run_script --race
+[ "$status" -eq 0 ] || not_ok "--race all pass: exit $status, want 0"
+[ "$(grep -c 'race=true' "$app/run-log")" -eq 6 ] || not_ok "--race: an app test ran without the race detector"
+[ "$(grep -c 'race=true' "$other/run-log")" -eq 2 ] || not_ok "--race: the other package ran without the race detector"
+ok "--race reaches the app binary and the other package"
+
+# 3. A failing test in the other package fails the run, and its output is printed.
+cat > "$other/broken_test.go" <<'EOF'
+package other
+
+import "testing"
+
+func TestBroken(t *testing.T) { t.Fatal("other package broke") }
+EOF
+run_script
+rm -f "$other/broken_test.go"
+[ "$status" -ne 0 ] || not_ok "a failing test in the other package still exits 0"
+grep -q 'other package broke' "$t/out" || not_ok "the output of the failed test is not printed"
+grep -q '^FAIL .*walkie/internal/other' "$t/out" || not_ok "no FAIL line for the other package"
+kept_dir "other package fails"
+ok "a failing test in the other package fails the run, prints its output and the JSON folder"
+
+# 4. A failing test in a shard does the same.
+cat > "$app/broken_test.go" <<'EOF'
+package app
+
+import "testing"
+
+func TestBroken(t *testing.T) { t.Fatal("a shard broke") }
+EOF
+run_script
+rm -f "$app/broken_test.go"
+[ "$status" -ne 0 ] || not_ok "a failing test in a shard still exits 0"
+grep -q 'a shard broke' "$t/out" || not_ok "the output of the failed shard test is not printed"
+grep -q '^FAIL .*walkie/internal/app' "$t/out" || not_ok "no FAIL line for the app"
+kept_dir "a shard fails"
+ok "a failing test in a shard fails the run, prints its output and the JSON folder"
+
+# 5. A test with no pass, fail or skip event fails the run. Here the process of its shard
+# ends with status 0 before it runs anything, so only the missing result gives it away.
+cat > "$app/vanish_test.go" <<'EOF'
+package app
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	for _, a := range os.Args {
+		if strings.Contains(a, "TestVanishes") {
+			os.Exit(0)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func TestVanishes(t *testing.T) {}
+EOF
+run_script
+rm -f "$app/vanish_test.go"
+[ "$status" -ne 0 ] || not_ok "a shard that ended early with status 0 still passes"
+grep -q 'TestVanishes' "$t/out" || not_ok "the output does not name the test with no result"
+kept_dir "a test has no result"
+ok "an app test with no result event fails the run and is named"
+
+# 6. A test that calls os.Exit(0) must not pass in silence either.
+cat > "$app/exits_test.go" <<'EOF'
+package app
+
+import (
+	"os"
+	"testing"
+)
+
+func TestLeaves(t *testing.T) { os.Exit(0) }
+EOF
+run_script
+rm -f "$app/exits_test.go"
+[ "$status" -ne 0 ] || not_ok "a test that calls os.Exit(0) still passes"
+grep -q 'TestLeaves' "$t/out" || not_ok "the output does not name the test that called os.Exit(0)"
+ok "a test that calls os.Exit(0) fails the run and is named"
+
+# 7. A test file that does not compile fails the run, and the compiler's words are printed.
+printf 'package app\n\nfunc (\n' > "$app/syntax_test.go"
+run_script
+rm -f "$app/syntax_test.go"
+[ "$status" -ne 0 ] || not_ok "a compile error still exits 0"
+grep -q 'syntax_test.go' "$t/out" || not_ok "the output does not show the compile error"
+grep -q '^FAIL .*walkie/internal/app' "$t/out" || not_ok "no FAIL line for the app that did not compile"
+ok "a compile error in the app fails the run and is printed"
+
+# 8. A flag the script does not know is refused before any test runs.
+run_script --bogus
+[ "$status" -eq 2 ] || not_ok "an unknown flag: exit $status, want 2"
+grep -q 'usage' "$t/out" || not_ok "an unknown flag gets no usage line"
+[ ! -e "$app/run-log" ] || not_ok "an unknown flag still ran tests"
+ok "an unknown flag is refused with a usage line"
+
+cleanup
+echo "all $count test.sh checks passed"
