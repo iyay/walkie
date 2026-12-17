@@ -791,7 +791,8 @@ func TestResumeAllWithNoDispatcher(t *testing.T) {
 }
 
 // A start in a workspace whose record names its dispatcher never asks. A live one keeps its
-// place; any other, an uncertain launch included, is taken over by the caller.
+// place, and so does a paused or quiet one that still runs. Any other, an uncertain launch
+// included, is taken over by the caller.
 func TestStartSkipsTheQuestionForASavedDispatcher(t *testing.T) {
 	// running gives the dispatcher a terminal the fake backend still sees.
 	running := func(w *workspaces.Workspace) { w.DispatcherStage, w.DispatcherTerminal = "registered", "term-d" }
@@ -848,6 +849,16 @@ func TestStartSkipsTheQuestionForASavedDispatcher(t *testing.T) {
 		}, "kept"},
 		{"paused, its harness still runs", func(t *testing.T, d string, w *workspaces.Workspace) {
 			statedir.WriteFile(filepath.Join(d, "stop"), "")
+			statedir.WriteFile(filepath.Join(d, "harness-pid"), ownProcess(t))
+			w.DispatcherStage = "registered"
+		}, "kept"},
+		{"idle, its harness still runs", func(t *testing.T, d string, w *workspaces.Workspace) {
+			statedir.WriteFile(filepath.Join(d, "idle"), "")
+			statedir.WriteFile(filepath.Join(d, "harness-pid"), ownProcess(t))
+			w.DispatcherStage = "registered"
+		}, "kept"},
+		{"stale, its harness still runs", func(t *testing.T, d string, w *workspaces.Workspace) {
+			statedir.WriteFile(filepath.Join(d, "seen"), strconv.FormatInt(time.Now().Add(-48*time.Hour).Unix(), 10)+"\n")
 			statedir.WriteFile(filepath.Join(d, "harness-pid"), ownProcess(t))
 			w.DispatcherStage = "registered"
 		}, "kept"},
