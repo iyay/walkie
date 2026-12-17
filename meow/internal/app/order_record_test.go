@@ -200,7 +200,8 @@ func TestOrderRecordDropsOrdersOlderThanOneHourWhenItWrites(t *testing.T) {
 func TestOrderRecordStaysUnderItsSizeCap(t *testing.T) {
 	s, dir, group1, _ := orderRecordRig(t)
 	now := time.Now()
-	big := strings.Repeat("a", 64<<10)
+	// Two of these fit under the cap and a third does not, so the file has to drop its oldest.
+	big := strings.Repeat("a", 480<<10)
 	var fill []delivery.DeliveredEntry
 	for i := 0; len(fill)*len(big) < 2*delivery.OrderRecordCap; i++ {
 		fill = append(fill, delivery.DeliveredEntry{ID: fmt.Sprintf("F%d", i), Chat: group1, Text: big, Time: now.Add(-time.Minute)})
@@ -218,9 +219,9 @@ func TestOrderRecordStaysUnderItsSizeCap(t *testing.T) {
 	if _, ok := delivery.DeliveredOrder(dir, 1, "O1", time.Now()); !ok {
 		t.Fatal("newest order lost")
 	}
-	// Many orders, each under the cap, keep the file under it after every write, and keep the
-	// newest two.
-	for i := 0; i < 2*delivery.OrderRecordCap/len(big); i++ {
+	// Orders each under the cap keep the file under it after every write, and keep the newest
+	// two. Two records fit, so one more than that fills the file and pushes the oldest out.
+	for i := 0; i < delivery.OrderRecordCap/len(big)+1; i++ {
 		s.onMessage(wire.InMsg{Chat: group1, ID: fmt.Sprintf("B%d", i), Text: big})
 		if fi, err := os.Stat(delivery.OrderRecordPath(dir, 1)); err != nil || fi.Size() > delivery.OrderRecordCap {
 			t.Fatalf("after order %d: record file %v %v, want at most %d bytes", i, fi, err, delivery.OrderRecordCap)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -202,10 +203,28 @@ func TestQueuedFileFailsAfterItsTextWentOut(t *testing.T) {
 func TestFileWithTextNeedsRoomForBoth(t *testing.T) {
 	s, _, dir, group := sendTestSession(t)
 	s.limit = delivery.NewLimiter(0, 0, 0)
+	// The filler goes straight into the group's outbox folder, as queued sends would leave it.
+	// A real send costs a synced write each, which is slow for 199 of them.
+	folder, err := s.out.GroupDir(group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < delivery.OutboxCap-1; i++ {
-		if r := s.handle(wire.Request{Cmd: "send", To: group, Text: "x"}); r.Status != "queued" {
-			t.Fatalf("filler %d: %+v", i, r)
+		it := delivery.OutboxItem{Seq: i + 1, ID: fmt.Sprintf("F%d", i), Kind: delivery.OutboxText, Queued: time.Now(),
+			Req: wire.Request{Cmd: "send", To: group, Text: "x"}}
+		data, err := json.Marshal(it)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(folder, delivery.ItemName(it)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := s.out.Count(group); n != delivery.OutboxCap-1 {
+		t.Fatalf("%d filler items waiting, want %d", n, delivery.OutboxCap-1)
 	}
 	doc := filepath.Join(dir, "note.md")
 	os.WriteFile(doc, []byte("x"), 0o600)

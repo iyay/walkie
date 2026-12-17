@@ -112,8 +112,9 @@ func TestHoldRegressionPackageLimitsKeepOrdinaryRecordsBounded(t *testing.T) {
 	liveSession(t, dir, 1, g)
 	serveTest(t, s, dir)
 	s.onMessage(wire.InMsg{Chat: g, ID: "hold", Text: "/hold"})
+	// Three messages of 40 KB make a package of about 120 KB, past MaxRecordBytes (64 KiB).
 	for _, id := range []string{"a", "b", "c"} {
-		s.onMessage(wire.InMsg{Chat: g, ID: id, Text: strings.Repeat("line\n", 70000), Forwarded: true})
+		s.onMessage(wire.InMsg{Chat: g, ID: id, Text: strings.Repeat("line\n", 8000), Forwarded: true})
 	}
 	s.onMessage(wire.InMsg{Chat: g, ID: "send", Text: "/send"})
 	a := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed}}
