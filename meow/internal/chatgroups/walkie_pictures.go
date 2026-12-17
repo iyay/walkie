@@ -108,7 +108,7 @@ func CommunityColourIndex(name string) int {
 
 // communityPictures and idlePictures hold one picture per palette colour, each made the first
 // time it is asked for. The tables are fixed when the package loads and never change after. A
-// render costs about 100 ms, and many workspaces share a colour.
+// render is slow, most of all in race test runs, and many workspaces share a colour.
 var (
 	communityPictures = pictureTable(func(c color.RGBA) ([]byte, error) { return logoOn(c, 1) })
 	idlePictures      = pictureTable(func(c color.RGBA) ([]byte, error) {

@@ -60,8 +60,8 @@ func HarnessColourIndex(group string, n int) int {
 }
 
 // harnessIcons holds one icon per harness and palette colour, each made the first time it is
-// asked for. The table is fixed when the package loads and never changes after. A render costs
-// about 100 ms, and a run asks for the same few icons again and again.
+// asked for. The table is fixed when the package loads and never changes after. A render is slow,
+// most of all in race test runs, and a run asks for the same few icons again and again.
 var harnessIcons = func() map[string][]func() ([]byte, bool) {
 	table := make(map[string][]func() ([]byte, bool), len(harnessIconPaths))
 	for name := range harnessIconPaths {
