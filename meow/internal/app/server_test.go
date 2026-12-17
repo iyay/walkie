@@ -1435,10 +1435,13 @@ func TestMarkUnreadReadStateStaysRead(t *testing.T) {
 	w.unread = false
 	w.stateMu.Unlock()
 	close(w.readDone)
+	// The server has no timer that marks again. Once the posts that still run are done, a late
+	// write would already be in applied, so one look is enough.
+	s.posts.Wait()
 	select {
 	case got := <-w.applied:
 		t.Fatalf("unread restored after the phone read the reply: %q", got)
-	case <-time.After(3 * time.Second):
+	default:
 	}
 	w.stateMu.Lock()
 	read := !w.unread

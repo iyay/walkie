@@ -46,7 +46,11 @@ func TestTelemetrySendKeepsDayUnlessReceiptSettlesIt(t *testing.T) {
 	}
 	cases := map[string]struct {
 		handler http.HandlerFunc
-		kept    bool
+		// hold builds a handler that stays until release closes, for a server that never answers.
+		hold func(release <-chan struct{}) http.HandlerFunc
+		// wait is how long the daemon may use for the send; zero means one second.
+		wait time.Duration
+		kept bool
 	}{
 		"matching receipt": {handler: func(w http.ResponseWriter, r *http.Request) { echo(w, r, func(map[string]any) {}) }},
 		"duplicate receipt": {handler: func(w http.ResponseWriter, r *http.Request) {
@@ -72,18 +76,33 @@ func TestTelemetrySendKeepsDayUnlessReceiptSettlesIt(t *testing.T) {
 		"redirect to another host": {kept: true, handler: func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "https://example.com/elsewhere", http.StatusFound)
 		}},
-		"timeout": {kept: true, handler: func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case <-r.Context().Done():
-			case <-time.After(3 * time.Second):
+		"timeout": {kept: true, wait: 200 * time.Millisecond, hold: func(release <-chan struct{}) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				// The handler never reads the body, so the server cannot see the client leave.
+				// The test frees it when it ends, so closing the server does not wait.
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
 			}
 		}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			s, store, now := telemetrySendRig(t, map[string]string{})
-			s.telemetryHTTP = feedbackTestClient(t, c.handler)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			handler := c.handler
+			release := make(chan struct{})
+			if c.hold != nil {
+				handler = c.hold(release)
+			}
+			s.telemetryHTTP = feedbackTestClient(t, handler)
+			// Cleanups run last in, first out: this one frees the handler before the server closes.
+			t.Cleanup(func() { close(release) })
+			wait := c.wait
+			if wait == 0 {
+				wait = time.Second
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), wait)
 			defer cancel()
 			s.telemetrySendDue(ctx, now)
 			if got := telemetryPendingDays(t, store, now); (got == 1) != c.kept {

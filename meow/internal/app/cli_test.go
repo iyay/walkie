@@ -465,15 +465,18 @@ func TestSignalContextOnlyForWatchAndStart(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("the signal never reached the test process")
 			}
+			if !tc.cancel {
+				// The command gets its parent back as it is. The parent here is never cancelled,
+				// so its Done channel is nil and no signal can end it.
+				if ctx.Done() != nil {
+					t.Fatalf("%s got a context that a signal can cancel", tc.name)
+				}
+				return
+			}
 			select {
 			case <-ctx.Done():
-				if !tc.cancel {
-					t.Fatalf("%s got a context that a signal cancels", tc.name)
-				}
 			case <-time.After(time.Second):
-				if tc.cancel {
-					t.Fatalf("%s context was not cancelled by %s", tc.name, tc.sig)
-				}
+				t.Fatalf("%s context was not cancelled by %s", tc.name, tc.sig)
 			}
 		})
 	}

@@ -53,8 +53,15 @@ func newGuardRig(t *testing.T, watched bool) guardRig {
 // reply, unless reply is empty. It returns what the guard printed.
 func (r guardRig) run(t *testing.T, input, reply string) string {
 	t.Helper()
+	return r.runWithin(t, input, reply, 13*time.Second)
+}
+
+// runWithin is run with the guard's whole budget named. The guard keeps 10 s of it for its own
+// work and waits for an answer with the rest, in whole seconds.
+func (r guardRig) runWithin(t *testing.T, input, reply string, budget time.Duration) string {
+	t.Helper()
 	old := permission.PermBudget
-	permission.PermBudget = 13 * time.Second
+	permission.PermBudget = budget
 	t.Cleanup(func() { permission.PermBudget = old })
 	if reply != "" {
 		go func() {
@@ -150,25 +157,32 @@ func TestPermissionGuardStaysQuietWhenItCannotAsk(t *testing.T) {
 		watched     bool
 		setup       func(r guardRig)
 		wantSend    bool
+		// budget is the guard's whole budget; zero means 13 s. 11.5 s leaves a 1 s wait, since
+		// the wire sends whole seconds, where 13 s leaves 2 s.
+		budget time.Duration
 	}{
 		{name: "no watcher", input: bashInput},
 		{name: "bad JSON", input: `{"session_id":`, watched: true},
 		{name: "no session id", input: `{"tool_name":"Bash"}`, watched: true},
 		{name: "another session", input: strings.Replace(bashInput, "c-9", "other", 1), watched: true},
-		{name: "send refused", input: bashInput, watched: true, setup: func(r guardRig) { r.s.limit = delivery.NewLimiter(0, 0, 0) }},
+		{name: "send refused", input: bashInput, watched: true, setup: func(r guardRig) { r.s.limit = delivery.NewLimiter(0, 0, 0) }, budget: 11500 * time.Millisecond},
 		// A big input still reaches WhatsApp; nobody answers, so the guard ends quietly.
-		{name: "no answer for a big input", input: big, watched: true, wantSend: true},
+		{name: "no answer for a big input", input: big, watched: true, wantSend: true, budget: 11500 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newGuardRig(t, tc.watched)
 			if tc.setup != nil {
 				tc.setup(r)
 			}
+			budget := tc.budget
+			if budget == 0 {
+				budget = 13 * time.Second
+			}
 			start := time.Now()
-			if out := r.run(t, tc.input, ""); out != "" {
+			if out := r.runWithin(t, tc.input, "", budget); out != "" {
 				t.Fatalf("guard printed %q, want nothing", out)
 			}
-			if time.Since(start) > 13*time.Second {
+			if time.Since(start) > budget {
 				t.Fatalf("the guard ran past its budget: %v", time.Since(start))
 			}
 			if got := strings.Contains(r.sent(), "A tool waits for your permission."); got != tc.wantSend {
