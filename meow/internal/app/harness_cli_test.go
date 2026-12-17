@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -229,53 +228,4 @@ func TestCLIAdaptersOpenCodeFollowsTheBoundSession(t *testing.T) {
 	if !ok || a.Session != "ses_new" {
 		t.Fatalf("adapter %#v, want the OpenCode adapter bound to ses_new", a)
 	}
-}
-
-// childHoldingStdout writes a script that prints "done", starts a sleeper that keeps stdout open,
-// and exits clean. The sleeper is killed when the test ends so nothing is left running.
-func childHoldingStdout(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "child.pid")
-	script := filepath.Join(dir, "helper.sh")
-	body := "#!/bin/sh\necho done\nsleep 10 &\necho $! > " + pidFile + "\nexit 0\n"
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		raw, err := os.ReadFile(pidFile)
-		if err != nil {
-			return
-		}
-		var pid int
-		if _, err := fmt.Sscanf(string(raw), "%d", &pid); err == nil && pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
-	return script
-}
-
-func TestRunCommandEnvWaitDelay(t *testing.T) {
-	t.Run("a child that keeps stdout open does not hold the call past its timeout", func(t *testing.T) {
-		script := childHoldingStdout(t)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		start := time.Now()
-		out, err := harnessrt.RunCommandEnv(ctx, nil, script)
-		if took := time.Since(start); took > 4*time.Second {
-			t.Fatalf("call took %v, want under 4s", took)
-		}
-		if err != nil {
-			t.Fatalf("err = %v, want nil: the helper exited clean", err)
-		}
-		if strings.TrimSpace(out) != "done" {
-			t.Fatalf("out = %q, want done", out)
-		}
-	})
-	t.Run("a helper with no child returns its output", func(t *testing.T) {
-		out, err := harnessrt.RunCommandEnv(context.Background(), nil, "sh", "-c", "echo plain")
-		if err != nil || strings.TrimSpace(out) != "plain" {
-			t.Fatalf("out = %q, err = %v, want plain and nil", out, err)
-		}
-	})
 }

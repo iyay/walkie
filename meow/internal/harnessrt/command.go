@@ -29,9 +29,19 @@ func RefusalLine(out string) string {
 	return ""
 }
 
+// commandWaitDelay is how long a finished or killed harness command gets to let go of its
+// output pipe. A child the helper leaves behind can keep the pipe open, and 2 s is long enough
+// for a slow helper to flush and short enough that a stuck one does not hold up the reply.
+const commandWaitDelay = 2 * time.Second
+
 // RunCommandEnv is RunHarnessCommand with the child's environment named; nil keeps this
 // process's own.
 func RunCommandEnv(ctx context.Context, env []string, args ...string) (string, error) {
+	return runCommandEnv(ctx, env, commandWaitDelay, args...)
+}
+
+// runCommandEnv is RunCommandEnv with the wait delay named, so a test can use a short one.
+func runCommandEnv(ctx context.Context, env []string, delay time.Duration, args ...string) (string, error) {
 	if len(args) == 0 {
 		return "", errors.New("no harness command")
 	}
@@ -39,7 +49,7 @@ func RunCommandEnv(ctx context.Context, env []string, args ...string) (string, e
 	cmd.Env = env
 	// A child the helper leaves behind can keep the output pipe open. Without a limit, Wait
 	// would hang on that pipe long after the timeout.
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = delay
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
