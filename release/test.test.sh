@@ -20,9 +20,10 @@ mkdir -p "$t/walkie/release" "$app" "$other" "$t/tmp"
 # With no script to copy, every case below fails on the exit status. That is the red run.
 cp "$here/test.sh" "$t/walkie/release/test.sh" 2>/dev/null || true
 # The copy's allowlist also names one made-up slow test, so a case can check that a slow test
-# the list names passes, while the same name in another package does not.
+# the list names passes, while the same name in another package does not. Two spaces and a tab
+# sit between its package and name, as a hand-typed line can have, and it must still match.
 if [ -f "$t/walkie/release/test.sh" ]; then
-  awk -v q="'" '{ print } $0 == "slow_allowlist=" q { print "walkie/internal/app TestAllowed" }' \
+  awk -v q="'" '{ print } $0 == "slow_allowlist=" q { print "walkie/internal/app  \tTestAllowed" }' \
     "$here/test.sh" > "$t/walkie/release/test.sh.new"
   mv "$t/walkie/release/test.sh.new" "$t/walkie/release/test.sh"
 fi

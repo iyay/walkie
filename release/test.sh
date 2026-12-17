@@ -59,6 +59,10 @@ walkie/internal/app TestUpdateCommandRefreshesTheIntegrations
 walkie/internal/app TestSpeechHelperHasAFixedIdentity
 # Waits 3 s, so a late second unread mark (the old bug marked again after 2 s) would show.
 walkie/internal/app TestMarkUnreadReadStateStaysRead
+# Sends 200 messages, the outbox cap, so each is saved to disk, to check the next is refused.
+walkie/internal/app TestQueuedSendRefusedWhenTheQueueIsFull
+# Saves 200 items to the outbox on disk, its cap, to check the next one is refused.
+walkie/internal/delivery TestOutboxRefusesThe201stItem
 '
 
 usage() {
@@ -210,7 +214,7 @@ jq -rs --rawfile names "$work/app.names" --arg app "$app" --argjson wall "$wall"
 # so only passing tests are read.
 # shellcheck disable=SC2016
 slow_report='
-($allow | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != "" and (startswith("#") | not)))) as $allowed
+($allow | split("\n") | map(gsub("^\\s+|\\s+$"; "") | gsub("\\s+"; " ")) | map(select(. != "" and (startswith("#") | not)))) as $allowed
 | [ .[] | select(.Package != null and .Test != null) ] | group_by(.Package)[]
 | ([ .[].Test ] | unique) as $names
 | .[] | select(.Action == "pass" and (.Elapsed // 0) > $limit)

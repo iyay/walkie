@@ -266,24 +266,28 @@ func TestBetaReleaseExportsAroundTheUpload(t *testing.T) {
 }
 
 // A failed dry run stops the release before the build. A failed export after the upload
-// keeps the upload, exits non-zero and prints the command to run again.
+// keeps the upload, exits non-zero and prints the command to run again. Each case builds its
+// own release rig, so each is a subtest that stays under the 2 s limit of test.sh.
 func TestBetaReleaseStopsOnAFailedExport(t *testing.T) {
-	r := newReleaseRig(t)
-	r.publish(true)
-	r.env = []string{"WALKIE_FAKE_DRY_FAILS=1"}
-	said, ran, err := r.run("--upload")
-	if err == nil || strings.Contains(ran, "build ") || strings.Contains(ran, "rclone") {
-		t.Fatalf("a failed dry run went on: %v\n%s\n%s", err, said, ran)
-	}
-
-	r = newReleaseRig(t)
-	r.publish(true)
-	r.env = []string{"WALKIE_FAKE_EXPORT_FAILS=1"}
-	said, ran, err = r.run("--upload")
-	again := "publish/export.sh " + betaVersion.FindString(said) + " --commit " + r.head()
-	if err == nil || !strings.Contains(ran, "rclone copyto") || !strings.Contains(said, again) {
-		t.Fatalf("want an error, the upload kept and %q:\n%v\n%s\n%s", again, err, said, ran)
-	}
+	t.Run("dry run fails", func(t *testing.T) {
+		r := newReleaseRig(t)
+		r.publish(true)
+		r.env = []string{"WALKIE_FAKE_DRY_FAILS=1"}
+		said, ran, err := r.run("--upload")
+		if err == nil || strings.Contains(ran, "build ") || strings.Contains(ran, "rclone") {
+			t.Fatalf("a failed dry run went on: %v\n%s\n%s", err, said, ran)
+		}
+	})
+	t.Run("export after the upload fails", func(t *testing.T) {
+		r := newReleaseRig(t)
+		r.publish(true)
+		r.env = []string{"WALKIE_FAKE_EXPORT_FAILS=1"}
+		said, ran, err := r.run("--upload")
+		again := "publish/export.sh " + betaVersion.FindString(said) + " --commit " + r.head()
+		if err == nil || !strings.Contains(ran, "rclone copyto") || !strings.Contains(said, again) {
+			t.Fatalf("want an error, the upload kept and %q:\n%v\n%s\n%s", again, err, said, ran)
+		}
+	})
 }
 
 // No export call happens with WALKIE_PUBLISH=0, before the first export, in a repo with no
