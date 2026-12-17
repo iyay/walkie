@@ -261,7 +261,48 @@ grep -q 'boom in init' "$t/out" || not_ok "the output of the dead app binary is 
 grep -q '^FAIL .*walkie/internal/app' "$t/out" || not_ok "no FAIL line for the app whose list could not be read"
 ok "an app test binary that cannot list its tests fails the run and shows its output"
 
-# 9. A package list that cannot be read must not skip the other packages in silence. The
+# 9. A TestMain that returns before m.Run exits 0 and lists no test, so a run would pass with
+# no app test run at all. That must fail, and the line must say the list was empty.
+cat > "$app/empty_test.go" <<'EOF2'
+package app
+
+import "testing"
+
+func TestMain(m *testing.M) {}
+
+func TestSilent(t *testing.T) {}
+EOF2
+run_script
+rm -f "$app/empty_test.go"
+[ "$status" -ne 0 ] || not_ok "an app binary that lists no test still exits 0"
+grep -q '^FAIL walkie/internal/app: .*lists no test' "$t/out" || not_ok "no FAIL line says the app lists no test"
+kept_dir "an empty test list"
+ok "an app test binary that lists no test fails the run with a clear line"
+
+# 10. A TestMain that calls log.Fatal before m.Run ends the binary with status 1 when it
+# lists its tests, and the run fails with that status named.
+cat > "$app/fatal_test.go" <<'EOF2'
+package app
+
+import (
+	"log"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	log.Fatal("setup failed")
+}
+
+func TestNever(t *testing.T) {}
+EOF2
+run_script
+rm -f "$app/fatal_test.go"
+[ "$status" -ne 0 ] || not_ok "an app binary that calls log.Fatal in TestMain still exits 0"
+grep -q 'setup failed' "$t/out" || not_ok "the log.Fatal text of the dead app binary is not printed"
+grep -q '^FAIL walkie/internal/app: the test binary exited with status 1 when it listed its tests' "$t/out" || not_ok "no FAIL line names the status of the dead app binary"
+ok "an app TestMain that calls log.Fatal fails the run with its status and its text"
+
+# 11. A package list that cannot be read must not skip the other packages in silence. The
 # broken test shows they would fail if they ran.
 mkdir -p "$t/walkie/meow/internal/third"
 printf 'package third\n' > "$t/walkie/meow/internal/third/a.go"
@@ -278,9 +319,10 @@ rm -f "$other/broken_test.go"
 rm -rf "$t/walkie/meow/internal/third"
 [ "$status" -ne 0 ] || not_ok "a package list that fails still exits 0"
 grep -q 'found packages' "$t/out" || not_ok "the error of go list is not printed"
+grep -q '^FAIL go list ./... exited' "$t/out" || not_ok "no FAIL line says go list failed"
 ok "a package list that cannot be read fails the run and shows the error"
 
-# 10. A compile error in a package that is not the app prints the compiler's words.
+# 12. A compile error in a package that is not the app prints the compiler's words.
 printf 'package other\n\nvar x int = "not an int"\n' > "$other/typo_test.go"
 run_script
 rm -f "$other/typo_test.go"
@@ -288,7 +330,7 @@ rm -f "$other/typo_test.go"
 grep -q 'cannot use' "$t/out" || not_ok "the compiler text of the other package is not printed"
 ok "a compile error in the other package prints the compiler text"
 
-# 11. A failed run keeps the JSON and the name lists, but not the big test binary.
+# 13. A failed run keeps the JSON and the name lists, but not the big test binary.
 printf 'package app\n\nimport "testing"\n\nfunc TestBroken(t *testing.T) { t.Fatal("a shard broke") }\n' > "$app/broken_test.go"
 run_script
 rm -f "$app/broken_test.go"
@@ -297,7 +339,7 @@ kept_dir "a failed run keeps files"
 [ -e "$dir/app.names" ] || not_ok "the failed run dropped the name list"
 ok "a failed run keeps the JSON and the name lists, and not the test binary"
 
-# 12. A flag the script does not know is refused before any test runs.
+# 14. A flag the script does not know is refused before any test runs.
 run_script --bogus
 [ "$status" -eq 2 ] || not_ok "an unknown flag: exit $status, want 2"
 grep -q 'usage' "$t/out" || not_ok "an unknown flag gets no usage line"

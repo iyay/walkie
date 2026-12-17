@@ -184,6 +184,13 @@ if [ "$names_status" -ne 0 ]; then
   cat "$work/app.list" "$work/app.list.err"
   failed=1
 fi
+# A TestMain that returns before m.Run exits 0 and lists nothing, so no shard exists and no
+# app line is printed. A package with tests that lists none has failed.
+if [ "$build_status" -eq 0 ] && [ "$names_status" -eq 0 ] && [ ! -s "$work/app.names" ]; then
+  echo "FAIL $app: the test binary lists no test, so no app test ran"
+  cat "$work/app.list" "$work/app.list.err"
+  failed=1
+fi
 for status_file in "$work"/shard-*.status; do
   [ -f "$status_file" ] || continue
   shard_status=$(cat "$status_file")
