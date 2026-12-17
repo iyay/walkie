@@ -247,7 +247,57 @@ grep -q 'syntax_test.go' "$t/out" || not_ok "the output does not show the compil
 grep -q '^FAIL .*walkie/internal/app' "$t/out" || not_ok "no FAIL line for the app that did not compile"
 ok "a compile error in the app fails the run and is printed"
 
-# 8. A flag the script does not know is refused before any test runs.
+# 8. A test binary that dies before it lists its tests runs no app test, so the run fails
+# and shows what the binary printed.
+cat > "$app/init_test.go" <<'EOF2'
+package app
+
+func init() { panic("boom in init") }
+EOF2
+run_script
+rm -f "$app/init_test.go"
+[ "$status" -ne 0 ] || not_ok "an app binary that panics in init still exits 0"
+grep -q 'boom in init' "$t/out" || not_ok "the output of the dead app binary is not printed"
+grep -q '^FAIL .*walkie/internal/app' "$t/out" || not_ok "no FAIL line for the app whose list could not be read"
+ok "an app test binary that cannot list its tests fails the run and shows its output"
+
+# 9. A package list that cannot be read must not skip the other packages in silence. The
+# broken test shows they would fail if they ran.
+mkdir -p "$t/walkie/meow/internal/third"
+printf 'package third\n' > "$t/walkie/meow/internal/third/a.go"
+printf 'package fourth\n' > "$t/walkie/meow/internal/third/b.go"
+cat > "$other/broken_test.go" <<'EOF2'
+package other
+
+import "testing"
+
+func TestBroken(t *testing.T) { t.Fatal("other package broke") }
+EOF2
+run_script
+rm -f "$other/broken_test.go"
+rm -rf "$t/walkie/meow/internal/third"
+[ "$status" -ne 0 ] || not_ok "a package list that fails still exits 0"
+grep -q 'found packages' "$t/out" || not_ok "the error of go list is not printed"
+ok "a package list that cannot be read fails the run and shows the error"
+
+# 10. A compile error in a package that is not the app prints the compiler's words.
+printf 'package other\n\nvar x int = "not an int"\n' > "$other/typo_test.go"
+run_script
+rm -f "$other/typo_test.go"
+[ "$status" -ne 0 ] || not_ok "a compile error in the other package still exits 0"
+grep -q 'cannot use' "$t/out" || not_ok "the compiler text of the other package is not printed"
+ok "a compile error in the other package prints the compiler text"
+
+# 11. A failed run keeps the JSON and the name lists, but not the big test binary.
+printf 'package app\n\nimport "testing"\n\nfunc TestBroken(t *testing.T) { t.Fatal("a shard broke") }\n' > "$app/broken_test.go"
+run_script
+rm -f "$app/broken_test.go"
+kept_dir "a failed run keeps files"
+[ ! -e "$dir/app.test" ] || not_ok "the failed run kept the test binary"
+[ -e "$dir/app.names" ] || not_ok "the failed run dropped the name list"
+ok "a failed run keeps the JSON and the name lists, and not the test binary"
+
+# 12. A flag the script does not know is refused before any test runs.
 run_script --bogus
 [ "$status" -eq 2 ] || not_ok "an unknown flag: exit $status, want 2"
 grep -q 'usage' "$t/out" || not_ok "an unknown flag gets no usage line"

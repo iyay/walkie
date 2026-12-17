@@ -70,7 +70,13 @@ if [ "$shards" -gt "$max_shards" ]; then shards=$max_shards; fi
 
 # 1. Every other package, first and alone, so it never competes with the shards for CPU.
 # -count=1 because the app shards are never cached either, and a land wants a fresh run.
-others=$(clean go list ./... | awk -v app="$app" '$0 != app')
+# The list goes to a file first, so a go list that fails cannot be taken for a short list.
+list_status=0
+clean go list ./... > "$work/packages.txt" 2> "$work/packages.err" || list_status=$?
+others=
+if [ "$list_status" -eq 0 ]; then
+  others=$(awk -v app="$app" '$0 != app' "$work/packages.txt")
+fi
 other_status=0
 if [ -n "$others" ]; then
   # shellcheck disable=SC2086
@@ -78,13 +84,16 @@ if [ -n "$others" ]; then
 fi
 
 # 2. The app is compiled once. Its test names are the list the shards must cover, so a
-# benchmark, which never runs without -test.bench, is left out.
+# benchmark, which never runs without -test.bench, is left out. A binary that dies before it
+# prints its list, such as one with a panic in init, runs no test, so its status is kept.
 : > "$work/app.names"
 build_status=0
+names_status=0
 # shellcheck disable=SC2086
 clean go test -c $race -o "$work/app.test" ./internal/app/ || build_status=$?
 if [ "$build_status" -eq 0 ] && [ -x "$work/app.test" ]; then
-  (cd internal/app && clean "$work/app.test" -test.list .) | grep '^Test' > "$work/app.names" || true
+  (cd internal/app && clean "$work/app.test" -test.list .) > "$work/app.list" 2> "$work/app.list.err" || names_status=$?
+  grep '^Test' "$work/app.list" > "$work/app.names" || true
 fi
 
 # 3. The names are dealt round-robin, so the long tests that sit together in one file land
@@ -116,7 +125,8 @@ wall=$(($(date +%s) - started))
 # 5. One read of all the JSON. A package fails when it has no result, a failed result, a
 # failed test (a panic fails a test and leaves no result of its own), or, for the app, a test
 # name with no pass, fail or skip event. Its failed tests print their output;
-# a package that failed with no failed test prints its own output, like a compile error.
+# a package that failed with no failed test prints its own output, and the output of its
+# build when the build failed, like a compile error.
 # halt_error ends the run with status 1 after every line is printed.
 # shellcheck disable=SC2016
 report='
@@ -125,6 +135,7 @@ def text($p; $test): [ $p[] | select(.Action == "output" and .Test == $test) | .
 def trim: sub("\n+$"; "");
 
 ($names | split("\n") | map(select(. != ""))) as $want
+| [ .[] | select(.Action == "build-output") ] as $builds
 | map(select(.Package != null)) as $events
 | ([ $events[] | select(.Package == $app and .Test != null and finished) | .Test ] | unique) as $seen
 | ($want - $seen) as $missing
@@ -142,6 +153,8 @@ def trim: sub("\n+$"; "");
             ([ "FAIL \($pkg)  \($secs)s" ]
              + (if ($bad | length) > 0 then [ $bad | map(text($p; .) | trim) | .[] ]
                 else [ text($p; null) | trim ] end)
+             + ([ $res[] | .FailedBuild // empty ] | unique
+                | map(. as $fb | [ $builds[] | select(.ImportPath == $fb) | .Output ] | join("") | trim))
              + [ $lost[] | "FAIL \($pkg): no pass, fail or skip event for \(.)" ])
             | map(select(. != "")) | join("\n")
           elif ($res | all(.Action == "skip")) then "?    \($pkg)  [no test files]"
@@ -153,12 +166,22 @@ jq -rs --rawfile names "$work/app.names" --arg app "$app" --argjson wall "$wall"
 
 # The exit status of each process says what the JSON cannot: a shard can end badly while
 # every event it sent says pass.
+if [ "$list_status" -ne 0 ]; then
+  echo "FAIL go list ./... exited with status $list_status, so no other package ran"
+  cat "$work/packages.err"
+  failed=1
+fi
 if [ "$other_status" -ne 0 ]; then
   echo "FAIL go test of the other packages exited with status $other_status"
   failed=1
 fi
 if [ "$build_status" -ne 0 ]; then
   echo "FAIL $app did not compile (go test -c exited with status $build_status)"
+  failed=1
+fi
+if [ "$names_status" -ne 0 ]; then
+  echo "FAIL $app: the test binary exited with status $names_status when it listed its tests"
+  cat "$work/app.list" "$work/app.list.err"
   failed=1
 fi
 for status_file in "$work"/shard-*.status; do
@@ -179,6 +202,8 @@ for err_file in "$work"/shard-*.err; do
 done
 
 if [ "$failed" -ne 0 ]; then
+  # The test binary is the one big file. Only it goes, the JSON and the lists stay to be read.
+  rm -f "$work/app.test"
   echo "test.sh: FAILED, the JSON of every run is in $work" >&2
   exit 1
 fi
