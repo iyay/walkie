@@ -19,6 +19,13 @@ other=$t/walkie/meow/internal/other
 mkdir -p "$t/walkie/release" "$app" "$other" "$t/tmp"
 # With no script to copy, every case below fails on the exit status. That is the red run.
 cp "$here/test.sh" "$t/walkie/release/test.sh" 2>/dev/null || true
+# The copy's allowlist also names one made-up slow test, so a case can check that a slow test
+# the list names passes, while the same name in another package does not.
+if [ -f "$t/walkie/release/test.sh" ]; then
+  awk -v q="'" '{ print } $0 == "slow_allowlist=" q { print "walkie/internal/app TestAllowed" }' \
+    "$here/test.sh" > "$t/walkie/release/test.sh.new"
+  mv "$t/walkie/release/test.sh.new" "$t/walkie/release/test.sh"
+fi
 
 printf 'module walkie\n\ngo 1.21\n' > "$t/walkie/meow/go.mod"
 
@@ -371,6 +378,92 @@ run_script
 rm -f "$app/signals_test.go"
 [ "$status" -eq 0 ] || not_ok "signals: exit $status, want 0, so a shard started with SIGINT or SIGQUIT ignored (run this file in the foreground, a background job hands those signals down ignored)"
 ok "every shard starts with SIGINT and SIGQUIT at their default handling"
+
+# 16. Only a passing leaf test over 2 s fails the run. A parent is slow when its subtests add
+# up past 2 s, and that is fine while each of them is fast. A slow test the allowlist names
+# passes too.
+cat > "$app/slow_ok_test.go" <<'EOF2'
+package app
+
+import (
+	"testing"
+	"time"
+)
+
+// Just over the 2 s limit of test.sh.
+const slowSleep = 2100 * time.Millisecond
+
+func TestSlowParent(t *testing.T) {
+	for _, name := range []string{"first", "second"} {
+		t.Run(name, func(t *testing.T) { time.Sleep(slowSleep / 2) })
+	}
+}
+
+func TestAllowed(t *testing.T) { time.Sleep(slowSleep) }
+EOF2
+run_script
+[ "$status" -eq 0 ] || not_ok "a slow parent of fast subtests and an allowed slow test: exit $status, want 0"
+! grep -q 'slow test:' "$t/out" || not_ok "a slow parent or an allowed slow test was called slow"
+ok "a slow parent of fast subtests and a slow test the allowlist names pass"
+
+# 17. A slow leaf with no subtests, a slow subtest, and a slow test whose name the allowlist
+# holds only for another package each fail the run, with one line that names it.
+cat > "$app/slow_bad_test.go" <<'EOF2'
+package app
+
+import (
+	"testing"
+	"time"
+)
+
+func TestSlowLeaf(t *testing.T) { time.Sleep(slowSleep) }
+
+func TestSlowSub(t *testing.T) {
+	t.Run("inner", func(t *testing.T) { time.Sleep(slowSleep) })
+}
+EOF2
+cat > "$other/slow_test.go" <<'EOF2'
+package other
+
+import (
+	"testing"
+	"time"
+)
+
+func TestAllowed(t *testing.T) { time.Sleep(2100 * time.Millisecond) }
+EOF2
+run_script
+rm -f "$app/slow_bad_test.go" "$other/slow_test.go"
+[ "$status" -ne 0 ] || not_ok "slow leaf tests still exit 0"
+for name in 'walkie/internal/app TestSlowLeaf' 'walkie/internal/app TestSlowSub/inner' 'walkie/internal/other TestAllowed'; do
+  grep -q "^slow test: $name [0-9.]*s\$" "$t/out" || not_ok "no slow test line for $name"
+done
+for name in 'walkie/internal/app TestAllowed' 'walkie/internal/app TestSlowParent' 'walkie/internal/app TestSlowSub'; do
+  ! grep -q "^slow test: $name " "$t/out" || not_ok "$name was called slow"
+done
+kept_dir "slow leaf tests"
+ok "a slow leaf, a slow subtest and an allowed name in another package fail the run and are named"
+
+# 18. A slow test that fails is a failure, and is not called slow as well.
+cat > "$app/slow_fail_test.go" <<'EOF2'
+package app
+
+import (
+	"testing"
+	"time"
+)
+
+func TestSlowFail(t *testing.T) {
+	time.Sleep(slowSleep)
+	t.Fatal("slow and broken")
+}
+EOF2
+run_script
+rm -f "$app/slow_fail_test.go" "$app/slow_ok_test.go"
+[ "$status" -ne 0 ] || not_ok "a slow failing test still exits 0"
+grep -q 'slow and broken' "$t/out" || not_ok "the output of the slow failing test is not printed"
+! grep -q 'slow test:' "$t/out" || not_ok "a failing test was also called slow"
+ok "a slow test that fails is reported as a failure, not as slow"
 
 cleanup
 echo "all $count test.sh checks passed"

@@ -13,7 +13,8 @@
 # both. It needs go and jq, the same programs gate.sh needs.
 #
 # It prints one ok or FAIL line per package, and the output of each failed test. It exits 0
-# only when every package passed and every test of internal/app has a result. The JSON of
+# only when every package passed, every test of internal/app has a result, and no passing
+# leaf test ran over 2 s unless the allowlist below names it. The JSON of
 # every run is kept in a temp folder, and its path is printed when the run fails.
 set -eu
 
@@ -26,6 +27,39 @@ max_shards=4
 
 # The time one test binary may run. A shard that hangs ends here with a stack, and fails.
 shard_timeout=15m
+
+# A passing leaf test that runs longer than this many seconds fails the run. One slow test
+# hides well in a big package, and every slow one makes each run of the suite slower.
+slow_limit=2
+
+# The tests that do heavy work on purpose, so the limit above skips them. One line each, the
+# package and the leaf name exactly as go test prints them, under a line that says why.
+slow_allowlist='
+# Reads every doc of the repo to check that none holds personal data.
+walkie/internal/cmdline TestDocsHoldNoPersonalData
+# Builds the release archives with real go builds.
+walkie/internal/releases TestReleasePackaging
+# Builds a release binary with and without the telemetry endpoint.
+walkie/internal/releases TestReleaseBuildsTheTelemetryEndpointOnlyWhenSet
+# Builds a release binary with both feedback values.
+walkie/internal/releases TestReleaseBuildsFeedbackOnlyWhenBothValuesAreSet/both
+# Builds a release binary with only the feedback endpoint.
+walkie/internal/releases TestReleaseBuildsFeedbackOnlyWhenBothValuesAreSet/endpoint_only
+# Builds a release binary with only the feedback token.
+walkie/internal/releases TestReleaseBuildsFeedbackOnlyWhenBothValuesAreSet/token_only
+# Builds a release binary with no feedback value.
+walkie/internal/releases TestReleaseBuildsFeedbackOnlyWhenBothValuesAreSet/neither
+# Many writers save the delivery state at once, to catch a race.
+walkie/internal/chatgroups TestStateWritersRaceSafely/delivery.Store.Save
+# Many writers save the group creation state at once, to catch a race.
+walkie/internal/chatgroups TestStateWritersRaceSafely/CreationStore.Save
+# Runs the test binary four times as a stand-in walkie.
+walkie/internal/app TestUpdateCommandRefreshesTheIntegrations
+# Builds the speech helper twice with swiftc and signs it with codesign, on macOS only.
+walkie/internal/app TestSpeechHelperHasAFixedIdentity
+# Waits 3 s, so a late second unread mark (the old bug marked again after 2 s) would show.
+walkie/internal/app TestMarkUnreadReadStateStaysRead
+'
 
 usage() {
   echo "usage: sh release/test.sh [--race]" >&2
@@ -169,6 +203,28 @@ def trim: sub("\n+$"; "");
 '
 failed=0
 jq -rs --rawfile names "$work/app.names" --arg app "$app" --argjson wall "$wall" "$report" "$work"/*.json || failed=1
+
+# 6. A passing leaf test over the limit fails the run, unless the allowlist names it. A leaf
+# is a test whose name no other test name of its package extends with /, so a parent that is
+# slow only because its subtests add up is left alone. A failed test is a failure already,
+# so only passing tests are read.
+# shellcheck disable=SC2016
+slow_report='
+($allow | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != "" and (startswith("#") | not)))) as $allowed
+| [ .[] | select(.Package != null and .Test != null) ] | group_by(.Package)[]
+| ([ .[].Test ] | unique) as $names
+| .[] | select(.Action == "pass" and (.Elapsed // 0) > $limit)
+| select(.Test as $n | $names | any(startswith($n + "/")) | not)
+| "\(.Package) \(.Test)" as $key
+| select(any($allowed[]; . == $key) | not)
+| "slow test: \($key) \(.Elapsed)s"
+'
+slow=$(jq -rs --arg allow "$slow_allowlist" --argjson limit "$slow_limit" "$slow_report" "$work"/*.json) || failed=1
+if [ -n "$slow" ]; then
+  printf '%s\n' "$slow"
+  echo "FAIL a passing test ran over ${slow_limit}s: make it faster, or add it with its reason to slow_allowlist in release/test.sh"
+  failed=1
+fi
 
 # The exit status of each process says what the JSON cannot: a shard can end badly while
 # every event it sent says pass.
