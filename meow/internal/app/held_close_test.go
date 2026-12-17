@@ -241,8 +241,7 @@ func TestTurnEndRefusesAnotherProcess(t *testing.T) {
 	if after, _ := orderbook.ReadTurnEnd(dir, 1); after != before {
 		t.Fatalf("turn end record changed to %+v", after)
 	}
-	time.Sleep(50 * time.Millisecond)
-	if r := reactionsSoon(t, wa, 4); len(r) != 3 {
+	if r := quietReactions(t, wa, 3); len(r) != 3 {
 		t.Fatalf("reactions %q, want no ✅", r)
 	}
 }

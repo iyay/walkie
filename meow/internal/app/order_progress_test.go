@@ -1327,9 +1327,15 @@ func TestSettleLeavesASharedMarkAloneAndClosesAnOwnMark(t *testing.T) {
 	group := ownGroup(t, s)
 	liveSession(t, dir, 1, group)
 	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}, {Kind: "REACTION", ID: "R1", Target: "T1"}})
-	reactionsSoon(t, wa, 2)
+	// Only the newest order gets a thinking emoji, so one reaction goes out, not two.
+	if got := quietReactions(t, wa, 1); len(got) != 1 {
+		t.Fatalf("reactions %q, want only the order's thinking emoji", got)
+	}
 	s.moveThinking(1, group, "M1")
-	reactionsSoon(t, wa, 5)
+	// The move takes the emoji off O1 and puts it on M1: two more, three in all.
+	if got := quietReactions(t, wa, 3); len(got) != 3 {
+		t.Fatalf("reactions %q, want the first emoji and the move", got)
+	}
 	clearReactions(wa)
 	s.settleReactions(1)
 	if got := quietReactions(t, wa, 0); len(got) != 0 {

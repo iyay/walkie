@@ -249,9 +249,11 @@ func TestTypedResumeCountsTheSeenStampResumeWrites(t *testing.T) {
 	}
 	statedir.WriteFile(filepath.Join(d, "seen"), "1000\n")
 	before := queue.SeenStamp(d)
-	oldWait, oldPoll := queue.DeliverWatchWait, queue.DeliverMarkPoll
-	queue.DeliverWatchWait, queue.DeliverMarkPoll = 100*time.Millisecond, time.Millisecond
-	t.Cleanup(func() { queue.DeliverWatchWait, queue.DeliverMarkPoll = oldWait, oldPoll })
+	oldWait, oldPoll, oldSettle := queue.DeliverWatchWait, queue.DeliverMarkPoll, queue.DeliverSettle
+	queue.DeliverWatchWait, queue.DeliverMarkPoll, queue.DeliverSettle = 100*time.Millisecond, time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() {
+		queue.DeliverWatchWait, queue.DeliverMarkPoll, queue.DeliverSettle = oldWait, oldPoll, oldSettle
+	})
 	time.Sleep(5 * time.Millisecond)
 	statedir.WriteFile(filepath.Join(d, "seen"), "1001\n")
 	if got := queue.TypedResumeOutcome(s.dir, 1, false, before); !strings.Contains(got, "watched again") {

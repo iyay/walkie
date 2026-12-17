@@ -567,6 +567,10 @@ func TestWakeRealWaiter(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer other()
+		// The held watch lock is what the wake waits on, so it waits only this long for it.
+		oldLock := clienv.ResumeLockWait
+		clienv.ResumeLockWait = 50 * time.Millisecond
+		t.Cleanup(func() { clienv.ResumeLockWait = oldLock })
 		r.wakeThroughShell(t, "rm -f stop idle")
 		r.s.runWake(1)
 		if _, err := os.Stat(r.path("stop")); err == nil {
