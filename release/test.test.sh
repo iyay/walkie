@@ -346,5 +346,31 @@ grep -q 'usage' "$t/out" || not_ok "an unknown flag gets no usage line"
 [ ! -e "$app/run-log" ] || not_ok "an unknown flag still ran tests"
 ok "an unknown flag is refused with a usage line"
 
+# 15. A test binary must start the way go test starts it: SIGINT and SIGQUIT are at their
+# default handling. A shell that runs a background job, or test2json run on a command, leaves
+# them ignored, and then a test that checks how its child dies by SIGINT fails.
+cat > "$app/signals_test.go" <<'EOF2'
+package app
+
+import (
+	"os/signal"
+	"syscall"
+	"testing"
+)
+
+func TestSignalsAreDefault(t *testing.T) {
+	if signal.Ignored(syscall.SIGINT) {
+		t.Fatal("SIGINT is ignored in the test binary")
+	}
+	if signal.Ignored(syscall.SIGQUIT) {
+		t.Fatal("SIGQUIT is ignored in the test binary")
+	}
+}
+EOF2
+run_script
+rm -f "$app/signals_test.go"
+[ "$status" -eq 0 ] || not_ok "signals: exit $status, want 0, so a shard started with SIGINT or SIGQUIT ignored (run this file in the foreground, a background job hands those signals down ignored)"
+ok "every shard starts with SIGINT and SIGQUIT at their default handling"
+
 cleanup
 echo "all $count test.sh checks passed"

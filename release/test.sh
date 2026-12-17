@@ -105,21 +105,27 @@ awk -v n="$shards" -v dir="$work" '
 
 # 4. The shards run at the same time, each from the package folder, the way go test runs a
 # test binary. -test.v=test2json makes a passing test print an event too, so a test that
-# never ran can be told from one that passed. test2json also reads the stderr of the binary.
+# never ran can be told from one that passed. The binary writes its own stdout and stderr into
+# test2json, and its exit status goes to the status file of the shard.
+# xargs starts the shards and not a shell job with &: a shell starts a background job with
+# SIGINT and SIGQUIT ignored, and the test binary and its children would keep that. go test
+# starts them with default handling, and some tests check it. test2json is not given the
+# binary to run for the same reason: it ignores those signals before it starts a command.
+# Paths go in as arguments of sh -c, so no path is read as shell text.
 started=$(date +%s)
-for pattern in "$work"/shard-*.pattern; do
-  [ -f "$pattern" ] || continue
+xargs_status=0
+find "$work" -name 'shard-*.pattern' -print0 | xargs -0 -P "$shards" -I @shard@ sh -c '
+  pattern=$1
   id=${pattern##*/}
   id=${id%.pattern}
-  (
-    status=0
-    cd "$meow/internal/app"
-    clean go tool test2json -t -p "$app" "$work/app.test" -test.v=test2json -test.paniconexit0 \
-      -test.timeout="$shard_timeout" -test.run "$(cat "$pattern")" > "$work/$id.json" 2> "$work/$id.err" || status=$?
-    echo "$status" > "$work/$id.status"
-  ) &
-done
-wait
+  dir=${pattern%/*}
+  cd "$5"
+  {
+    env -i HOME="$HOME" PATH="$PATH" TMPDIR=/tmp "$2" -test.v=test2json -test.paniconexit0 \
+      -test.timeout="$4" -test.run "$(cat "$pattern")"
+    echo $? > "$dir/$id.status"
+  } 2>&1 | env -i HOME="$HOME" PATH="$PATH" TMPDIR=/tmp go tool test2json -t -p "$3" > "$dir/$id.json" 2> "$dir/$id.err"
+' sh @shard@ "$work/app.test" "$app" "$shard_timeout" "$meow/internal/app" || xargs_status=$?
 wall=$(($(date +%s) - started))
 
 # 5. One read of all the JSON. A package fails when it has no result, a failed result, a
@@ -189,6 +195,10 @@ fi
 if [ "$build_status" -eq 0 ] && [ "$names_status" -eq 0 ] && [ ! -s "$work/app.names" ]; then
   echo "FAIL $app: the test binary lists no test, so no app test ran"
   cat "$work/app.list" "$work/app.list.err"
+  failed=1
+fi
+if [ "$xargs_status" -ne 0 ]; then
+  echo "FAIL $app: xargs exited with status $xargs_status when it started the shards"
   failed=1
 fi
 for status_file in "$work"/shard-*.status; do
