@@ -36,10 +36,13 @@ var (
 const screenTail = 40
 
 // screenLine is one captured line: its text without faint or suggestion runs, its full text,
-// and whether a prompt sign on it was drawn grey.
+// whether a prompt sign on it was drawn grey, and its text with grey runs left out too.
 type screenLine struct {
 	Text, Full string
 	greyPrompt bool
+	// Claude Code draws its prompt suggestion in grey in some terminals, so its prompt is
+	// read from this text.
+	noGrey string
 }
 
 func ParseScreenLine(raw string) screenLine {
@@ -51,13 +54,16 @@ func ParseScreenLine(raw string) screenLine {
 		}
 		return strings.Repeat(" ", min(n, 200))
 	})
-	var text, full strings.Builder
+	var text, full, noGrey strings.Builder
 	var st sgrState
 	greyPrompt := false
 	add := func(seg string) {
 		full.WriteString(seg)
 		if !st.faint && !st.suggestion {
 			text.WriteString(seg)
+			if !st.grey {
+				noGrey.WriteString(seg)
+			}
 		}
 		if st.grey && strings.Contains(seg, "❯") {
 			greyPrompt = true
@@ -73,7 +79,7 @@ func ParseScreenLine(raw string) screenLine {
 	clean := func(s string) string {
 		return strings.TrimRight(strings.ReplaceAll(otherCode.ReplaceAllString(s, ""), "\u00a0", " "), " ")
 	}
-	return screenLine{Text: clean(text.String()), Full: clean(full.String()), greyPrompt: greyPrompt}
+	return screenLine{Text: clean(text.String()), Full: clean(full.String()), greyPrompt: greyPrompt, noGrey: clean(noGrey.String())}
 }
 
 // suggestionColours are the true colours ("r;g;b") a harness draws its own prompt suggestion
@@ -132,9 +138,15 @@ func applySGR(params string, st sgrState) sgrState {
 func isRule(l screenLine) bool { return strings.HasPrefix(strings.TrimSpace(l.Full), "─") }
 
 // afterPrompt is the text after the prompt sign, without faint or suggestion runs. Such text
-// there is a suggestion the agent drew, not something the user typed.
-func afterPrompt(l screenLine) string {
-	_, rest, _ := strings.Cut(l.Text, "❯")
+// there is a suggestion the agent drew, not something the user typed. Claude Code may draw its
+// suggestion grey, so for it grey runs are left out too. A grey sign then leaves no text here,
+// and ScreenIdle still calls that prompt busy, since a grey sign means a turn runs.
+func afterPrompt(l screenLine, harness string) string {
+	text := l.Text
+	if harness == "Claude Code" {
+		text = l.noGrey
+	}
+	_, rest, _ := strings.Cut(text, "❯")
 	return strings.TrimSpace(rest)
 }
 
@@ -206,7 +218,7 @@ func ScreenIdle(harness, vt string) (bool, string) {
 	}
 	rule := func(i int) bool { return i >= 0 && i < len(lines) && isRule(lines[i]) }
 	p := lines[prompt]
-	if afterPrompt(p) != "" {
+	if afterPrompt(p, harness) != "" {
 		return false, "text after the prompt"
 	}
 	switch harness {
