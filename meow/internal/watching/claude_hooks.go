@@ -119,14 +119,14 @@ func stopBlock(c *clienv.Env, n int, active bool) string {
 }
 
 // ChannelHint is the Claude Code UserPromptSubmit hook. That event also fires when a background
-// task notification starts a turn. Such a prompt did not come from the user, so it says where
-// the user last wrote. It speaks only for such a prompt on a session that is on WhatsApp. When
-// the user typed in the terminal after the newest WhatsApp item, it says the terminal is the
-// channel; otherwise it gives the WhatsApp hint, the full text now and then and a short line on
-// the turns between (channelHintText). A prompt the user typed prints nothing and keeps its time
-// (noteTypedPrompt). A running watcher does not matter: the notification says nothing about where
-// the user is. Any doubt about the input prints nothing, because a broken hint must never get
-// in the way of a turn.
+// task notification starts a turn. Such a prompt did not come from the user, so it says where the
+// user last wrote. It speaks only for such a prompt on a session that is on WhatsApp. When the
+// user typed in this conversation's terminal after the newest WhatsApp item, it says the terminal
+// is the channel; otherwise it gives the WhatsApp hint, the full text now and then and a short
+// line on the turns between (channelHintText). A prompt the user typed prints nothing and keeps
+// its time and conversation (noteTypedPrompt). A running watcher does not matter: the notification
+// says nothing about where the user is. Any doubt about the input prints nothing, because a broken
+// hint must never get in the way of a turn.
 func ChannelHint(c *clienv.Env, in io.Reader) int {
 	data, err := wire.ReadHookInput(in)
 	if err != nil {
@@ -177,8 +177,9 @@ func ChannelHint(c *clienv.Env, in io.Reader) int {
 // stamp format last-item uses, and the conversation it was typed in, on one line.
 const TerminalPromptFile = "terminal-prompt"
 
-// noteTypedPrompt keeps the time of a prompt typed in session n's terminal, so a later
-// notification turn knows the terminal is the channel. /walkie alone, or with start, up or
+// noteTypedPrompt keeps the time of a prompt typed in session n's terminal, and the
+// conversation it was typed in, so a later notification turn of that conversation knows the
+// terminal is the channel. /walkie alone, or with start, up or
 // resume, makes WhatsApp the channel, so it drops the time instead. A time that cannot be
 // written leaves the one before; one that cannot be dropped keeps the terminal line until a new
 // WhatsApp item comes in. Neither may stop the turn.
