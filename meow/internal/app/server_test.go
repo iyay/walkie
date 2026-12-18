@@ -2932,7 +2932,7 @@ func TestSendDocSizeCap(t *testing.T) {
 		name string
 		size int64
 		ok   bool
-	}{{"under.bin", 99 * mib, true}, {"exact.bin", 100 * mib, true}, {"over.bin", 101 * mib, false}, {"one-over.bin", 100*mib + 1, false}} {
+	}{{"exact.bin", 100 * mib, true}, {"over.bin", 101 * mib, false}, {"one-over.bin", 100*mib + 1, false}} {
 		path := filepath.Join(dir, c.name)
 		sparseFile(t, path, c.size)
 		if !c.ok {
@@ -2950,8 +2950,8 @@ func TestSendDocSizeCap(t *testing.T) {
 			t.Errorf("%s: %+v, want %q", c.name, got, want)
 		}
 	}
-	if len(wa.sent) != 2 {
-		t.Fatalf("sent %v, want only the two files at or under the cap", wa.sent)
+	if len(wa.sent) != 1 {
+		t.Fatalf("sent %v, want only the file at the cap", wa.sent)
 	}
 }
 

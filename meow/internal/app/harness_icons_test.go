@@ -64,9 +64,11 @@ func TestWorkspaceIcons(t *testing.T) {
 			}
 			// The shape is light gray glass. A bright pixel with a strong colour would be the
 			// logo's own paint, like the orange of the old Claude Code mark.
+			// Every 4th pixel is enough to see the shape and any paint, and a full scan of all
+			// five icons ran over the 2 s test limit on a busy CI runner.
 			light := false
-			for y := 0; y < 640; y++ {
-				for x := 0; x < 640; x++ {
+			for y := 0; y < 640; y += 4 {
+				for x := 0; x < 640; x += 4 {
 					r, g, b, _ := img.At(x, y).RGBA()
 					lo, hi := min(int(r>>8), int(g>>8), int(b>>8)), max(int(r>>8), int(g>>8), int(b>>8))
 					if lo > 200 && hi-lo < 25 {
