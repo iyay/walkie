@@ -29,8 +29,9 @@ max_shards=4
 # The time one test binary may run. A shard that hangs ends here with a stack, and fails.
 shard_timeout=15m
 
-# A passing leaf test that runs longer than this many seconds fails the run. One slow test
-# hides well in a big package, and every slow one makes each run of the suite slower.
+# A passing leaf test that runs longer than this many seconds, and again when it runs alone,
+# fails the run. One slow test hides well in a big package, and every slow one makes each
+# run of the suite slower.
 slow_limit=2
 
 # The tests that do heavy work on purpose, so the limit above skips them. One line each, the
@@ -213,7 +214,7 @@ def trim: sub("\n+$"; "");
 failed=0
 jq -rs --rawfile names "$work/app.names" --arg app "$app" --argjson wall "$wall" "$report" "$work"/*.json || failed=1
 
-# 6. A passing leaf test over the limit fails the run, unless the allowlist names it. A leaf
+# 6. A passing leaf test over the limit is slow, unless the allowlist names it. A leaf
 # is a test whose name no other test name of its package extends with /, so a parent that is
 # slow only because its subtests add up is left alone. A failed test is a failure already,
 # so only passing tests are read. Each line holds the package, the name, the time and the
@@ -256,7 +257,7 @@ if [ -n "$slow" ]; then
     alone=$(jq -rRn --arg pkg "$pkg" --arg name "$name" \
       '[ inputs | fromjson? | select(.Package == $pkg and .Test == $name and .Action == "pass") | .Elapsed ] | .[0] // empty' "$out") || alone=
     if [ -n "$alone" ] && jq -en --argjson alone "$alone" --argjson limit "$slow_limit" '$alone <= $limit' > /dev/null; then
-      echo "slow under load: $pkg $name ${first}s, alone ${alone}s"
+      printf 'slow under load: %s %s %ss, alone %ss\n' "$pkg" "$name" "$first" "$alone"
     else
       still_slow="${still_slow}slow test: $pkg $name ${first}s
 "
@@ -267,7 +268,7 @@ EOF
 fi
 if [ -n "$still_slow" ]; then
   printf '%s' "$still_slow"
-  echo "FAIL a passing test ran over ${slow_limit}s, and again when it ran alone: make it faster, or add it with its reason to slow_allowlist in release/test.sh"
+  echo "FAIL a passing test ran over ${slow_limit}s, and its run alone was slow too, failed or could not be timed: make it faster, or add it with its reason to slow_allowlist in release/test.sh"
   failed=1
 fi
 
