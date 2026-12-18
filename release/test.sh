@@ -14,8 +14,9 @@
 #
 # It prints one ok or FAIL line per package, and the output of each failed test. It exits 0
 # only when every package passed, every test of internal/app has a result, and no passing
-# leaf test ran over 2 s unless the allowlist below names it. The JSON of
-# every run is kept in a temp folder, and its path is printed when the run fails.
+# leaf test ran over 2 s unless the allowlist below names it or it ran within 2 s when run
+# again alone. The JSON of every run is kept in a temp folder, and its path is printed when
+# the run fails.
 set -eu
 
 # The app package, as the go command names it.
@@ -215,7 +216,8 @@ jq -rs --rawfile names "$work/app.names" --arg app "$app" --argjson wall "$wall"
 # 6. A passing leaf test over the limit fails the run, unless the allowlist names it. A leaf
 # is a test whose name no other test name of its package extends with /, so a parent that is
 # slow only because its subtests add up is left alone. A failed test is a failure already,
-# so only passing tests are read.
+# so only passing tests are read. Each line holds the package, the name, the time and the
+# -run pattern that matches only that name, split by tabs: a test name never holds a tab.
 # shellcheck disable=SC2016
 slow_report='
 ($allow | split("\n") | map(gsub("^\\s+|\\s+$"; "") | gsub("\\s+"; " ")) | map(select(. != "" and (startswith("#") | not)))) as $allowed
@@ -225,12 +227,47 @@ slow_report='
 | select(.Test as $n | $names | any(startswith($n + "/")) | not)
 | "\(.Package) \(.Test)" as $key
 | select(any($allowed[]; . == $key) | not)
-| "slow test: \($key) \(.Elapsed)s"
+| (.Test | split("/") | map("^" + gsub("(?<c>[\\\\.+*?()|\\[\\]{}^$])"; "\\\(.c)") + "$") | join("/")) as $pattern
+| [ .Package, .Test, (.Elapsed | tostring), $pattern ] | join("\t")
 '
 slow=$(jq -rs --arg allow "$slow_allowlist" --argjson limit "$slow_limit" "$slow_report" "$work"/*.json) || failed=1
+
+# 7. A busy machine makes fast tests slow, most of all with four shards and the race detector
+# on a CI runner. So each slow test runs once more, alone, now that the shards are done. It
+# passes only when that run passes within the limit; a run that fails, or that cannot be
+# timed, keeps it slow. An app test runs in the binary the shards ran, the way they ran it.
+# The JSON of these runs sits in its own folder, out of the reads above.
+tab=$(printf '\t')
+still_slow=
 if [ -n "$slow" ]; then
-  printf '%s\n' "$slow"
-  echo "FAIL a passing test ran over ${slow_limit}s: make it faster, or add it with its reason to slow_allowlist in release/test.sh"
+  mkdir "$work/alone"
+  i=0
+  while IFS=$tab read -r pkg name first pattern; do
+    i=$((i + 1))
+    out=$work/alone/$i.json
+    if [ "$pkg" = "$app" ]; then
+      (cd internal/app && { clean "$work/app.test" -test.v=test2json -test.paniconexit0 \
+        -test.timeout="$shard_timeout" -test.run "$pattern" 2>&1; } |
+        clean go tool test2json -t -p "$app") < /dev/null > "$out" 2>&1 || true
+    else
+      # shellcheck disable=SC2086
+      clean go test -json -count=1 $race -timeout 15m -run "$pattern" "$pkg" < /dev/null > "$out" 2>&1 || true
+    fi
+    alone=$(jq -rRn --arg pkg "$pkg" --arg name "$name" \
+      '[ inputs | fromjson? | select(.Package == $pkg and .Test == $name and .Action == "pass") | .Elapsed ] | .[0] // empty' "$out") || alone=
+    if [ -n "$alone" ] && jq -en --argjson alone "$alone" --argjson limit "$slow_limit" '$alone <= $limit' > /dev/null; then
+      echo "slow under load: $pkg $name ${first}s, alone ${alone}s"
+    else
+      still_slow="${still_slow}slow test: $pkg $name ${first}s
+"
+    fi
+  done <<EOF
+$slow
+EOF
+fi
+if [ -n "$still_slow" ]; then
+  printf '%s' "$still_slow"
+  echo "FAIL a passing test ran over ${slow_limit}s, and again when it ran alone: make it faster, or add it with its reason to slow_allowlist in release/test.sh"
   failed=1
 fi
 
