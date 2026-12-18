@@ -16,6 +16,12 @@ import (
 // Every harness has a built-in launch command, so a test that provisions a workspace would
 // otherwise drive the real Herdr, tmux or Terminal app of the machine running it.
 func TestMain(m *testing.M) {
+	// A shell inside Rex, tmux or Herdr carries the variables walkie reads to find its pane.
+	// Left in place, a test would think it runs in that pane and drive or ask about it. A test
+	// that wants a pane sets its own with paneEnv.
+	for _, k := range []string{"TMUX", "TMUX_PANE", "HERDR_ENV", "HERDR_PANE_ID", "HC_TERMINAL_ID", "REX_BLOCK", "REX_SESSION", "REX_SERVER"} {
+		os.Unsetenv(k)
+	}
 	terminals.RealTermRun = func(context.Context, []string, string) (string, error) {
 		return "", errors.New("no real terminal in tests")
 	}
