@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"walkie/internal/clienv"
 	"walkie/internal/harnesskit"
@@ -142,11 +144,12 @@ func ChannelHint(c *clienv.Env, in io.Reader) int {
 	peers.BoardPrompt(c, hook.SessionID, hook.Prompt, hook.Cwd)
 	n := clienv.BoundSession(c, hook.SessionID)
 	if !strings.Contains(hook.Prompt, "<task-notification>") {
-		// The user is at the terminal, so the next notification turn gets the full reminder
-		// again. A record that cannot be removed only delays it: the count brings it back.
+		// The user is at the terminal. The record goes, so the WhatsApp reminder that comes once
+		// a new item is in is the full text. A record that cannot be removed only delays that:
+		// the count brings it back.
 		if n != 0 {
 			_ = os.Remove(filepath.Join(c.SessionDir(n), ChannelHintFile))
-			noteTypedPrompt(c, n, hook.Prompt)
+			noteTypedPrompt(c, n, hook.SessionID, hook.Prompt)
 		}
 		return 0
 	}
@@ -156,7 +159,7 @@ func ChannelHint(c *clienv.Env, in io.Reader) int {
 	// The terminal line leaves the count alone: it is short, and the next WhatsApp hint after a
 	// new item still follows the count.
 	text := fmt.Sprintf(ChannelHintTerminalText, n)
-	if !typedAfterNewestItem(c, n) {
+	if !typedAfterNewestItem(c, n, hook.SessionID) {
 		text = channelHintText(c, n, hook.SessionID)
 	}
 	out, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{
@@ -171,32 +174,43 @@ func ChannelHint(c *clienv.Env, in io.Reader) int {
 }
 
 // TerminalPromptFile holds when the user last typed a prompt in the session's terminal, in the
-// stamp format last-item uses.
+// stamp format last-item uses, and the conversation it was typed in, on one line.
 const TerminalPromptFile = "terminal-prompt"
 
-// noteTypedPrompt keeps the time of a prompt the user typed in session n's terminal, so a later
+// noteTypedPrompt keeps the time of a prompt typed in session n's terminal, so a later
 // notification turn knows the terminal is the channel. /walkie alone, or with start, up or
-// resume, makes WhatsApp the channel, so it drops the time instead. A time that cannot be kept
-// or dropped is let go: the hint then works as it did before this stamp.
-func noteTypedPrompt(c *clienv.Env, n int, prompt string) {
+// resume, makes WhatsApp the channel, so it drops the time instead. A time that cannot be
+// written leaves the one before; one that cannot be dropped keeps the terminal line until a new
+// WhatsApp item comes in. Neither may stop the turn.
+func noteTypedPrompt(c *clienv.Env, n int, conversation, prompt string) {
+	path := filepath.Join(c.SessionDir(n), TerminalPromptFile)
 	words := strings.Fields(prompt)
 	if len(words) > 0 && words[0] == "/walkie" && (len(words) == 1 || words[1] == "start" || words[1] == "up" || words[1] == "resume") {
-		_ = os.Remove(filepath.Join(c.SessionDir(n), TerminalPromptFile))
+		_ = os.Remove(path)
 		return
 	}
-	TouchStamp(c, n, TerminalPromptFile)
+	secs := strconv.FormatFloat(float64(clienv.RetryNow().UnixMilli())/1000, 'f', -1, 64)
+	_ = statedir.WriteFile(path, secs+" "+conversation+"\n")
 }
 
-// typedAfterNewestItem says whether the user typed in session n's terminal after the newest
-// WhatsApp item reached the session. With no item yet, any typed prompt is newer. A stamp that
-// cannot be read counts as missing, so a broken terminal stamp keeps the WhatsApp hint.
-func typedAfterNewestItem(c *clienv.Env, n int) bool {
-	typed, ok := clienv.ReadStamp(c, n, TerminalPromptFile)
-	if !ok {
+// typedAfterNewestItem says whether the user typed in session n's terminal, in this
+// conversation, after the newest WhatsApp item reached the session. With no item yet, any typed
+// prompt is newer. walkie types some prompts itself, like the handoff ask before a takeover,
+// and a takeover or a resume binds another conversation, so a time another conversation wrote
+// counts as missing. So does one that cannot be read or lies in the future: the WhatsApp hint
+// then stays.
+func typedAfterNewestItem(c *clienv.Env, n int, conversation string) bool {
+	fields := strings.Fields(statedir.SessionFile(c.SessionDir(n), TerminalPromptFile))
+	if len(fields) != 2 || fields[1] != conversation {
+		return false
+	}
+	secs, err := strconv.ParseFloat(fields[0], 64)
+	// NaN fails the first test and infinity the second.
+	if err != nil || !(secs > 0) || secs > float64(clienv.RetryNow().UnixMilli())/1000 {
 		return false
 	}
 	item, ok := clienv.ReadStamp(c, n, "last-item")
-	return !ok || typed.After(item)
+	return !ok || time.UnixMilli(int64(math.Round(secs*1000))).After(item)
 }
 
 // ChannelHintFile holds, for one session, the conversation the full channel reminder last

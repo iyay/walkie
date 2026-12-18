@@ -135,11 +135,15 @@ func typeAt(t *testing.T, dir, prompt string, at time.Time) {
 	}
 }
 
-// noticeHint runs the prompt hook on a notification turn of session 3 and gives the hint it
-// printed, or nothing.
-func noticeHint(t *testing.T, dir string) string {
+// noticeHint runs the prompt hook on a notification turn of the given conversation and gives
+// the hint it printed, or nothing.
+func noticeHint(t *testing.T, dir, conversation string) string {
 	t.Helper()
-	code, out := runChannelHint(t, dir, hintNotice)
+	payload, err := json.Marshal(map[string]string{"session_id": conversation, "prompt": "<task-notification>watcher done</task-notification>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := runChannelHint(t, dir, string(payload))
 	if code != 0 {
 		t.Fatalf("notification: exit %d, output %q", code, out)
 	}
@@ -165,6 +169,9 @@ func TestChannelHintSaysTerminalAfterATypedPrompt(t *testing.T) {
 	earlier, later := now.Add(-2*time.Minute), now.Add(-time.Minute)
 	full := fmt.Sprintf(watching.ChannelHintText, 3)
 	item := func(c *cli, at time.Time) { clienv.WriteStamp(&c.Env, 3, "last-item", at) }
+	// The conversation the last notification turn comes from; a row that binds another one
+	// changes it.
+	var conversation string
 	for _, tc := range []struct {
 		name  string
 		steps func(t *testing.T, c *cli, dir string)
@@ -180,10 +187,29 @@ func TestChannelHintSaysTerminalAfterATypedPrompt(t *testing.T) {
 		{"a typed prompt after the item, on two turns in a row", func(t *testing.T, c *cli, dir string) {
 			item(c, earlier)
 			typeAt(t, dir, "please look at the build", later)
-			if got := noticeHint(t, dir); got != hintTerm {
+			if got := noticeHint(t, dir, "claude-abc"); got != hintTerm {
 				t.Fatalf("first notification: %q, want the terminal line", got)
 			}
 		}, hintTerm},
+		{"terminal turns leave the reminder count alone", func(t *testing.T, c *cli, dir string) {
+			item(c, earlier)
+			typeAt(t, dir, "please look at the build", later)
+			for turn := 1; turn <= 2; turn++ {
+				if got := noticeHint(t, dir, "claude-abc"); got != hintTerm {
+					t.Fatalf("terminal turn %d: %q, want the terminal line", turn, got)
+				}
+			}
+			item(c, now)
+		}, full},
+		{"a typed prompt before a takeover binds another conversation", func(t *testing.T, c *cli, dir string) {
+			item(c, earlier)
+			// walkie types this ask into the old agent's pane, so it reaches the hook like a typed prompt.
+			typeAt(t, dir, "walkie: another agent is taking over walkie session #3. Write a handoff. Then stop and wait.", later)
+			if err := statedir.WriteFile(filepath.Join(c.SessionDir(3), "harness-id"), "claude-new\n"); err != nil {
+				t.Fatal(err)
+			}
+			conversation = "claude-new"
+		}, full},
 		{"no typed prompt", func(t *testing.T, c *cli, dir string) { item(c, earlier) }, full},
 		{"/walkie after a typed prompt", func(t *testing.T, c *cli, dir string) {
 			typeAt(t, dir, "please look at the build", earlier)
@@ -219,8 +245,9 @@ func TestChannelHintSaysTerminalAfterATypedPrompt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, dir := guardFixture(t, 3, "claude-abc")
+			conversation = "claude-abc"
 			tc.steps(t, c, dir)
-			if got := noticeHint(t, dir); got != tc.want {
+			if got := noticeHint(t, dir, conversation); got != tc.want {
 				t.Fatalf("notification: %q, want %q", got, tc.want)
 			}
 		})
