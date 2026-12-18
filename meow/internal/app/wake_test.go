@@ -499,8 +499,10 @@ func TestWakeDeliversResumeToTheOwnersIdlePane(t *testing.T) {
 					reads++
 					if tc.resumedByHand && reads == 2 {
 						// The user resumed it in the terminal: the pause is gone and a watcher locks.
+						// It lands in the last read before the deadline, as on a slow machine.
 						os.Remove(stop)
 						holdLock(t, filepath.Join(f.d, "watch.lock"))
+						time.Sleep(deliverDeadline)
 					}
 					return shown, nil
 				case len(argv) > 2 && argv[1] == "-u" && argv[2] == "send-keys":

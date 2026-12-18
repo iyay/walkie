@@ -72,6 +72,10 @@ func (s *server) deliverResume(n int, d, harness string) (reply string, handled 
 		}
 		cancel()
 		if time.Now().After(deadline) {
+			// The user may have resumed it by hand during the last read.
+			if !queue.StillPaused(c, n) {
+				return "", true
+			}
 			return fmt.Sprintf("Session #%d stayed busy for 10 minutes; type %s in its own terminal.", n, command), true
 		}
 		if !toldBusy {
