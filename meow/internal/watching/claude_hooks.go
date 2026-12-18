@@ -117,13 +117,14 @@ func stopBlock(c *clienv.Env, n int, active bool) string {
 }
 
 // ChannelHint is the Claude Code UserPromptSubmit hook. That event also fires when a background
-// task notification starts a turn. Such a prompt did not come from the user, so the WhatsApp
-// channel of the session most likely still holds. The hint text itself names the cases where
-// the terminal wins. It speaks only for such a prompt on a session that is on WhatsApp, with
-// the full text now and then and a short line on the turns between (channelHintText). A
-// prompt the user typed means the terminal is the channel. A running watcher does not matter:
-// the notification says nothing about where the user is. Any doubt about the input prints
-// nothing, because a broken hint must never get in the way of a turn.
+// task notification starts a turn. Such a prompt did not come from the user, so it says where
+// the user last wrote. It speaks only for such a prompt on a session that is on WhatsApp. When
+// the user typed in the terminal after the newest WhatsApp item, it says the terminal is the
+// channel; otherwise it gives the WhatsApp hint, the full text now and then and a short line on
+// the turns between (channelHintText). A prompt the user typed prints nothing and keeps its time
+// (noteTypedPrompt). A running watcher does not matter: the notification says nothing about where
+// the user is. Any doubt about the input prints nothing, because a broken hint must never get
+// in the way of a turn.
 func ChannelHint(c *clienv.Env, in io.Reader) int {
 	data, err := wire.ReadHookInput(in)
 	if err != nil {
@@ -145,21 +146,57 @@ func ChannelHint(c *clienv.Env, in io.Reader) int {
 		// again. A record that cannot be removed only delays it: the count brings it back.
 		if n != 0 {
 			_ = os.Remove(filepath.Join(c.SessionDir(n), ChannelHintFile))
+			noteTypedPrompt(c, n, hook.Prompt)
 		}
 		return 0
 	}
 	if n == 0 || !OnWhatsApp(c, n) {
 		return 0
 	}
+	// The terminal line leaves the count alone: it is short, and the next WhatsApp hint after a
+	// new item still follows the count.
+	text := fmt.Sprintf(ChannelHintTerminalText, n)
+	if !typedAfterNewestItem(c, n) {
+		text = channelHintText(c, n, hook.SessionID)
+	}
 	out, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{
 		"hookEventName":     "UserPromptSubmit",
-		"additionalContext": channelHintText(c, n, hook.SessionID),
+		"additionalContext": text,
 	}})
 	if err != nil {
 		return 0
 	}
 	fmt.Fprintf(c.Out, "%s\n", out)
 	return 0
+}
+
+// TerminalPromptFile holds when the user last typed a prompt in the session's terminal, in the
+// stamp format last-item uses.
+const TerminalPromptFile = "terminal-prompt"
+
+// noteTypedPrompt keeps the time of a prompt the user typed in session n's terminal, so a later
+// notification turn knows the terminal is the channel. /walkie alone, or with start, up or
+// resume, makes WhatsApp the channel, so it drops the time instead. A time that cannot be kept
+// or dropped is let go: the hint then works as it did before this stamp.
+func noteTypedPrompt(c *clienv.Env, n int, prompt string) {
+	words := strings.Fields(prompt)
+	if len(words) > 0 && words[0] == "/walkie" && (len(words) == 1 || words[1] == "start" || words[1] == "up" || words[1] == "resume") {
+		_ = os.Remove(filepath.Join(c.SessionDir(n), TerminalPromptFile))
+		return
+	}
+	TouchStamp(c, n, TerminalPromptFile)
+}
+
+// typedAfterNewestItem says whether the user typed in session n's terminal after the newest
+// WhatsApp item reached the session. With no item yet, any typed prompt is newer. A stamp that
+// cannot be read counts as missing, so a broken terminal stamp keeps the WhatsApp hint.
+func typedAfterNewestItem(c *clienv.Env, n int) bool {
+	typed, ok := clienv.ReadStamp(c, n, TerminalPromptFile)
+	if !ok {
+		return false
+	}
+	item, ok := clienv.ReadStamp(c, n, "last-item")
+	return !ok || typed.After(item)
 }
 
 // ChannelHintFile holds, for one session, the conversation the full channel reminder last

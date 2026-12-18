@@ -6,15 +6,17 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"walkie/internal/clienv"
 	"walkie/internal/statedir"
 	"walkie/internal/watching"
 )
 
 const (
 	hintNotice = `{"session_id":"claude-abc","prompt":"<task-notification>watcher done</task-notification>"}`
-	hintTyped  = `{"session_id":"claude-abc","prompt":"please look at the build"}`
 	hintShort  = "WhatsApp session #3 is still the channel: answer with walkie send, one short line in the terminal."
+	hintTerm   = "WhatsApp session #3: the user typed in the terminal after the newest WhatsApp item; answer in the terminal, not with walkie send."
 )
 
 // expectChannelHint runs the prompt hook once on a notification turn of session 3 and checks
@@ -44,7 +46,8 @@ func channelHintRecord(c *cli) string {
 
 // The full reminder goes out now and then, and one short line on the notification turns
 // between, so the long text does not pile up in the agent's context. A typed prompt means the
-// user is at the terminal, so the next notification turn gets the full text again.
+// user is at the terminal, so once a new WhatsApp item comes in, the next notification turn
+// gets the full text again.
 func TestChannelHintGivesTheFullTextNowAndThen(t *testing.T) {
 	t.Run("ten short lines come between two full texts", func(t *testing.T) {
 		_, dir := guardFixture(t, 3, "claude-abc")
@@ -57,13 +60,12 @@ func TestChannelHintGivesTheFullTextNowAndThen(t *testing.T) {
 		c, dir := guardFixture(t, 3, "claude-abc")
 		expectChannelHint(t, dir, true, "first notification")
 		expectChannelHint(t, dir, false, "second notification")
-		if code, out := runChannelHint(t, dir, hintTyped); code != 0 || out != "" {
-			t.Fatalf("typed prompt: exit %d, output %q; want exit 0 and nothing", code, out)
-		}
+		typeAt(t, dir, "please look at the build", time.Now().Add(-2*time.Minute))
 		if _, err := os.Stat(channelHintRecord(c)); !os.IsNotExist(err) {
 			t.Fatalf("the typed prompt left the record: %v", err)
 		}
-		expectChannelHint(t, dir, true, "notification after the typed prompt")
+		clienv.WriteStamp(&c.Env, 3, "last-item", time.Now().Add(-time.Minute))
+		expectChannelHint(t, dir, true, "notification after the typed prompt and a newer item")
 	})
 }
 
@@ -115,4 +117,112 @@ func TestChannelHintGivesTheFullTextOnADoubtfulRecord(t *testing.T) {
 			expectChannelHint(t, dir, true, fmt.Sprintf("turn %d", turn))
 		}
 	})
+}
+
+// typeAt runs the prompt hook on a prompt the user typed in session 3's terminal, with the
+// clock at the given moment, so a test can put the typed prompt before or after an item.
+func typeAt(t *testing.T, dir, prompt string, at time.Time) {
+	t.Helper()
+	old := clienv.RetryNow
+	clienv.RetryNow = func() time.Time { return at }
+	defer func() { clienv.RetryNow = old }()
+	payload, err := json.Marshal(map[string]string{"session_id": "claude-abc", "prompt": prompt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runChannelHint(t, dir, string(payload)); code != 0 || out != "" {
+		t.Fatalf("typed %q: exit %d, output %q; want exit 0 and nothing", prompt, code, out)
+	}
+}
+
+// noticeHint runs the prompt hook on a notification turn of session 3 and gives the hint it
+// printed, or nothing.
+func noticeHint(t *testing.T, dir string) string {
+	t.Helper()
+	code, out := runChannelHint(t, dir, hintNotice)
+	if code != 0 {
+		t.Fatalf("notification: exit %d, output %q", code, out)
+	}
+	if out == "" {
+		return ""
+	}
+	var got struct {
+		Hook struct {
+			Context string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("notification output %q: %v", out, err)
+	}
+	return got.Hook.Context
+}
+
+// The user answers where they last wrote. A prompt typed in the terminal after the newest
+// WhatsApp item makes the terminal the channel; a newer item, or a /walkie command that puts the
+// session on WhatsApp, makes WhatsApp the channel again.
+func TestChannelHintSaysTerminalAfterATypedPrompt(t *testing.T) {
+	now := time.Now()
+	earlier, later := now.Add(-2*time.Minute), now.Add(-time.Minute)
+	full := fmt.Sprintf(watching.ChannelHintText, 3)
+	item := func(c *cli, at time.Time) { clienv.WriteStamp(&c.Env, 3, "last-item", at) }
+	for _, tc := range []struct {
+		name  string
+		steps func(t *testing.T, c *cli, dir string)
+		want  string
+	}{
+		{"a typed prompt and no item yet", func(t *testing.T, c *cli, dir string) {
+			typeAt(t, dir, "please look at the build", later)
+		}, hintTerm},
+		{"an item after the typed prompt", func(t *testing.T, c *cli, dir string) {
+			typeAt(t, dir, "please look at the build", earlier)
+			item(c, later)
+		}, full},
+		{"a typed prompt after the item, on two turns in a row", func(t *testing.T, c *cli, dir string) {
+			item(c, earlier)
+			typeAt(t, dir, "please look at the build", later)
+			if got := noticeHint(t, dir); got != hintTerm {
+				t.Fatalf("first notification: %q, want the terminal line", got)
+			}
+		}, hintTerm},
+		{"no typed prompt", func(t *testing.T, c *cli, dir string) { item(c, earlier) }, full},
+		{"/walkie after a typed prompt", func(t *testing.T, c *cli, dir string) {
+			typeAt(t, dir, "please look at the build", earlier)
+			typeAt(t, dir, "/walkie", later)
+		}, full},
+		{"/walkie start after a typed prompt", func(t *testing.T, c *cli, dir string) {
+			typeAt(t, dir, "please look at the build", earlier)
+			typeAt(t, dir, "/walkie start", later)
+		}, full},
+		{"/walkie up after a typed prompt", func(t *testing.T, c *cli, dir string) {
+			typeAt(t, dir, "please look at the build", earlier)
+			typeAt(t, dir, "/walkie up", later)
+		}, full},
+		{"/walkie resume after a typed prompt", func(t *testing.T, c *cli, dir string) {
+			typeAt(t, dir, "please look at the build", earlier)
+			typeAt(t, dir, "/walkie resume 3", later)
+		}, full},
+		{"/walkie status after a typed prompt", func(t *testing.T, c *cli, dir string) {
+			item(c, earlier)
+			typeAt(t, dir, "/walkie status", later)
+		}, hintTerm},
+		{"a terminal stamp that cannot be read", func(t *testing.T, c *cli, dir string) {
+			if err := statedir.WriteFile(filepath.Join(c.SessionDir(3), "terminal-prompt"), "soon\n"); err != nil {
+				t.Fatal(err)
+			}
+		}, full},
+		{"a session that is not on WhatsApp", func(t *testing.T, c *cli, dir string) {
+			typeAt(t, dir, "please look at the build", later)
+			if err := statedir.WriteFile(filepath.Join(c.SessionDir(3), "stop"), ""); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, dir := guardFixture(t, 3, "claude-abc")
+			tc.steps(t, c, dir)
+			if got := noticeHint(t, dir); got != tc.want {
+				t.Fatalf("notification: %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

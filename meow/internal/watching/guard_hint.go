@@ -168,6 +168,12 @@ const ChannelHintText = "WhatsApp session #%d is the channel. Answer the user on
 	"watcher stopped and you moved the channel to the terminal, answer in the terminal; and when the user " +
 	"typed in the terminal after the newest WhatsApp item, other than /walkie start, answer in the terminal."
 
+// ChannelHintTerminalText is what a notification turn gets when the user typed in the terminal
+// after the newest WhatsApp item. The user reads the answer where they last wrote, so the
+// terminal stays the channel until a new WhatsApp item comes in.
+const ChannelHintTerminalText = "WhatsApp session #%d: the user typed in the terminal after the newest WhatsApp item; " +
+	"answer in the terminal, not with walkie send."
+
 // ChannelHintShortText is the one line a notification turn gets between two full reminders. It
 // keeps the rule itself, so a turn whose context lost the full text still knows where to answer.
 const ChannelHintShortText = "WhatsApp session #%d is still the channel: answer with walkie send, one short line in the terminal."
