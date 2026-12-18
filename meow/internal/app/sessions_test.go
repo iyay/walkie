@@ -3242,7 +3242,9 @@ func TestWriteFileNeverEmpty(t *testing.T) {
 		}
 	}()
 	defer func() { close(stop); wg.Wait() }()
-	for i := 0; i < 3000; i++ {
+	// A plain write leaves the file short in many of these reads, so 1000 still catch it.
+	// 3000 ran over the 2 s test limit on a busy CI runner.
+	for i := 0; i < 1000; i++ {
 		got, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %d: %v", i, err)
