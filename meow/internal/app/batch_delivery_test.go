@@ -59,7 +59,10 @@ func TestBatchVoiceAndRetryPreservePreparedPackage(t *testing.T) {
 			if fail {
 				fake.runErr = errors.New("transcriber failed")
 			}
-			_, _, dir, item := watchTestSession(t, "")
+			srv, _, dir, item := watchTestSession(t, "")
+			// A busy daemon takes a moment to put back the items a watch did not confirm. The retry
+			// below must still find them, so the give-back is slowed here on purpose.
+			srv.beforeRelease = func() { time.Sleep(50 * time.Millisecond) }
 			voice := filepath.Join(dir, "media", "voice.opus")
 			if err := os.MkdirAll(filepath.Dir(voice), 0700); err != nil {
 				t.Fatal(err)

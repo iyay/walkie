@@ -265,6 +265,10 @@ func watchOnceWith(t *testing.T, dir string, n int, a harnesskit.Adapter) (bool,
 	if len(items) == 0 {
 		return false, 0, nil
 	}
+	// The real watcher marks its batch as held before it delivers, so closing the wait gives the
+	// items back to the queue at once. Without it a second watch in the same test can peek first
+	// and find nothing.
+	w.Holding = true
 	o, delivered, err := watching.DeliverItems(&c.Env, context.Background(), n, items, a)
 	return err == nil && !o.HasUnconfirmed(), delivered, err
 }
