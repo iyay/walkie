@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"walkie/internal/lifecycle"
+	"walkie/internal/orderbook"
 	"walkie/internal/wire"
 
 	"walkie/internal/statedir"
@@ -127,6 +128,16 @@ func TestExitInTheAnnouncementRefusesAndDropsTheConfirm(t *testing.T) {
 		{"the dispatcher screen works", func(t *testing.T, s *server, dir string, ws workspaces.Workspace, r exitWordRig) func() {
 			r.newCatch.screen = claudeScreen([]string{"✽ Bootstrapping… (11s · ↓ 589 tokens)"}, reset+grey+"❯ "+reset)
 			return func() { r.newCatch.screen = "" }
+		}, []string{"exit: the agent's terminal is not ready (the prompt is grey, so a turn runs). Send /exit again when it is."}},
+		{"the dispatcher has an open order and its screen works", func(t *testing.T, s *server, dir string, ws workspaces.Workspace, r exitWordRig) func() {
+			if err := orderbook.WriteOrders(dir, 2, []orderbook.OpenOrder{{ID: "O1"}}); err != nil {
+				t.Fatal(err)
+			}
+			r.newCatch.screen = claudeScreen([]string{"✽ Bootstrapping… (11s · ↓ 589 tokens)"}, reset+grey+"❯ "+reset)
+			return func() {
+				clearOpenOrders(t, dir, 2)
+				r.newCatch.screen = ""
+			}
 		}, []string{"exit: the agent's terminal is not ready (the prompt is grey, so a turn runs). Send /exit again when it is."}},
 		{"a worker works", func(t *testing.T, s *server, dir string, ws workspaces.Workspace, r exitWordRig) func() {
 			old := terminals.PaneWorkOf

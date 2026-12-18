@@ -112,9 +112,11 @@ func TestAnnouncementExitCheckRefusesABusyDispatcher(t *testing.T) {
 	if err := orderbook.WriteOrders(dir, 3, []orderbook.OpenOrder{{ID: "O1"}}); err != nil {
 		t.Fatal(err)
 	}
+	// An open order with a screen walkie cannot check says so, not that the agent works.
 	plan, refusal = AnnouncementExitCheck(dir, &orders, q, 3, ws)
-	if refusal != BusyNote("exit") || plan != (ExitPlan{}) {
-		t.Fatalf("a busy dispatcher: plan %+v, refusal %q", plan, refusal)
+	want := "exit: 1 order is still open, and walkie cannot see whether the agent is idle (walkie does not end Codex from WhatsApp). Send /exit again once the agent closed its orders."
+	if refusal != want || plan != (ExitPlan{}) {
+		t.Fatalf("a dispatcher with an open order: plan %+v, refusal %q, want %q", plan, refusal, want)
 	}
 	if !strings.HasPrefix(BusyNote("close"), "close: ") {
 		t.Fatalf("BusyNote names no word: %q", BusyNote("close"))

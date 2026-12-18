@@ -106,6 +106,10 @@ func TestScreenIdleReadsStyledScreens(t *testing.T) {
 			claudeScreen(claudeDone, "❯ "+grey+"lanjut"+reset+" typed"), false},
 		{"Claude Code: a grey prompt with a grey run after it", "Claude Code",
 			claudeScreen(claudeDone, reset+grey+"❯ lanjut"+reset), false},
+		{"Claude Code: a grey run, then white typed text", "Claude Code",
+			claudeScreen(claudeDone, "❯\u00a0"+reset+grey+"lanjut"+esc+"37m typed"+reset), false},
+		{"Claude Code: a grey run, then bright white typed text", "Claude Code",
+			claudeScreen(claudeDone, "❯\u00a0"+reset+grey+"lanjut"+esc+"97m typed"+reset), false},
 		{"omp live: the words in grey 38;5;8 are typed text", "OMP", ompLive("❯ " + grey + "ya beresin" + esc + "39m"), false},
 		{"rex draws spaces as cursor moves in a background wait", "Claude Code",
 			claudeScreen([]string{"✻" + esc + "1CWaiting" + esc + "1Cfor" + esc + "1C1" + esc + "1Cbackground" + esc + "1Cagent"}, "❯\u00a0"+reset), false},
@@ -243,7 +247,7 @@ func TestPaneScreenIdleReadsWithStyling(t *testing.T) {
 	}{
 		{name: "tmux", pane: PaneRecord{Backend: "tmux", Pane: "%5"}, out: idle, want: true, argv: "tmux -u capture-pane -e -p -t %5"},
 		{name: "rex", pane: PaneRecord{Backend: "rex", Pane: "block:b1", Session: "session:s1", Socket: "unix:///tmp/rex.sock", Program: "/bin/rex"}, out: idle, want: true, argv: "capture -s session:s1 -b block:b1 --format=vt"},
-		{name: "a failed read", pane: PaneRecord{Backend: "tmux", Pane: "%5"}, err: errors.New("no pane"), argv: "capture-pane"},
+		{name: "a failed read", pane: PaneRecord{Backend: "tmux", Pane: "%5"}, err: errors.New("no pane\nexit status 1"), argv: "capture-pane"},
 		{name: "herdr is never read", pane: PaneRecord{Backend: "herdr", Pane: "p1"}, out: idle},
 	}
 	for _, tc := range cases {
@@ -256,6 +260,10 @@ func TestPaneScreenIdleReadsWithStyling(t *testing.T) {
 			got, why := PaneScreenIdle(context.Background(), run, tc.pane, "Claude Code")
 			if got != tc.want {
 				t.Fatalf("PaneScreenIdle = %v (%s), want %v (calls %q)", got, why, tc.want, calls)
+			}
+			// The reason goes into a WhatsApp note, so it must stay one line.
+			if strings.Contains(why, "\n") {
+				t.Fatalf("reason %q spans more than one line", why)
 			}
 			if tc.argv != "" && (len(calls) != 1 || !strings.Contains(calls[0], tc.argv)) {
 				t.Fatalf("calls %q, want one holding %q", calls, tc.argv)

@@ -110,8 +110,8 @@ func applySGR(params string, st sgrState) sgrState {
 		case "39":
 			st.grey, st.suggestion = false, false
 		case "30", "31", "32", "33", "34", "35", "36", "37", "91", "92", "93", "94", "95", "96", "97":
-			// Any other text colour ends a suggestion run, so typed text after it counts.
-			st.suggestion = false
+			// Any other text colour ends a grey or suggestion run, so typed text after it counts.
+			st.grey, st.suggestion = false, false
 		case "38":
 			// 38;5;n picks a colour from the table, 38;2;r;g;b a true colour. Only table
 			// colour 8 is the grey Claude Code draws a busy prompt in.
@@ -305,7 +305,7 @@ func PaneScreenIdle(ctx context.Context, run TermRun, pane PaneRecord, harness s
 	}
 	vt, err := PaneCapture(ctx, run, pane)
 	if err != nil {
-		return false, "the screen could not be read: " + err.Error()
+		return false, "the screen could not be read: " + brief.Line(err.Error())
 	}
 	return ScreenIdle(harness, vt)
 }

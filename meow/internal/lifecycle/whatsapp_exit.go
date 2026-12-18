@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -100,6 +101,17 @@ func BusyNote(word string) string {
 // walkie saw there, since a draft or a suggestion is not the agent at work.
 func ScreenNote(word, why string) string {
 	return word + ": the agent's terminal is not ready (" + why + "). Send /" + word + " again when it is."
+}
+
+// UnseenNote refuses an exit or close word that k open orders hold while walkie cannot see
+// whether the agent is idle, so a second word cannot end the session either. why says what
+// keeps walkie from seeing it.
+func UnseenNote(word string, k int, why string) string {
+	orders := "1 order is"
+	if k > 1 {
+		orders = strconv.Itoa(k) + " orders are"
+	}
+	return word + ": " + orders + " still open, and walkie cannot see whether the agent is idle (" + why + "). Send /" + word + " again once the agent closed its orders."
 }
 
 // ExitPlan is what an exit will do with the harness, decided before the close.
