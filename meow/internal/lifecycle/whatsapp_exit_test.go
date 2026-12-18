@@ -89,8 +89,8 @@ func TestPlanExitKeepsTheAgentWhenItCannotProve(t *testing.T) {
 	} {
 		_, d := exitSessionDir(t, tc.files)
 		plan, busy := PlanExit(d)
-		if busy || plan.End || plan.Idle || plan.Why != tc.why {
-			t.Fatalf("%s: plan %+v, busy %v; want why %q", tc.name, plan, busy, tc.why)
+		if busy != "" || plan.End || plan.Idle || plan.Why != tc.why {
+			t.Fatalf("%s: plan %+v, busy %q; want why %q", tc.name, plan, busy, tc.why)
 		}
 		if plan.Before() != plan.Finish() || !strings.Contains(plan.Finish(), "keeps running") {
 			t.Fatalf("%s: before %q, finish %q", tc.name, plan.Before(), plan.Finish())

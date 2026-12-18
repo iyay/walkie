@@ -22,8 +22,8 @@ func AnnouncementExitCheck(dir string, orders *orderbook.OrderBook, q *queue.Que
 		return ExitPlan{}, BusyNote("exit")
 	}
 	plan, busy := PlanExit(statedir.SessionDir(dir, n))
-	if busy {
-		return ExitPlan{}, BusyNote("exit")
+	if busy != "" {
+		return ExitPlan{}, ScreenNote("exit", busy)
 	}
 	var out bytes.Buffer
 	c := &clienv.Env{Dir: dir, Out: &out, Err: &out}

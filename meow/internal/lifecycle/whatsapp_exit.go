@@ -90,9 +90,16 @@ func LastPrinted(text string) string {
 // be read, so walkie can see they are idle. Others keep running and the user ends them.
 var exitEnds = map[string]bool{"Claude Code": true, "OMP": true, "pi": true}
 
-// BusyNote refuses an exit or close word while the agent works, naming the word to send again.
+// BusyNote refuses an exit or close word while work waits for the agent, naming the word to send
+// again.
 func BusyNote(word string) string {
 	return word + ": the agent is still working. Send /" + word + " again when it is done."
+}
+
+// ScreenNote refuses an exit or close word while the agent's screen is not idle. It names what
+// walkie saw there, since a draft or a suggestion is not the agent at work.
+func ScreenNote(word, why string) string {
+	return word + ": the agent's terminal is not ready (" + why + "). Send /" + word + " again when it is."
 }
 
 // ExitPlan is what an exit will do with the harness, decided before the close.
@@ -109,41 +116,46 @@ type ExitPlan struct {
 }
 
 // PlanExit reads the session before its folder goes: which harness it is, how to resume it, and
-// whether its process may be ended. busy says the agent's screen shows work or a draft.
-func PlanExit(d string) (ExitPlan, bool) {
+// whether its process may be ended. busy is why the agent's screen is not idle, such as a
+// running turn or a draft, and empty when it is idle or cannot be read.
+func PlanExit(d string) (plan ExitPlan, busy string) {
 	harness := installer.CanonicalHarness(strings.TrimSpace(statedir.SessionFile(d, "harness")))
 	program := strings.ToLower(harness)
 	if programs := ownership.HarnessPrograms[harness]; len(programs) > 0 {
 		program = programs[0]
 	}
-	plan := ExitPlan{harness: harness, Resume: harnesskit.ResumeFor(program, strings.TrimSpace(statedir.SessionFile(d, "harness-id")))}
+	plan = ExitPlan{harness: harness, Resume: harnesskit.ResumeFor(program, strings.TrimSpace(statedir.SessionFile(d, "harness-id")))}
 	if !exitEnds[harness] {
 		plan.Why = "walkie does not end " + harness + " from WhatsApp"
-		return plan, false
+		return plan, ""
 	}
 	if _, native, err := harnessrt.SavedNativeApp(d); err != nil || native {
 		plan.Why = "it runs in its desktop app"
-		return plan, false
+		return plan, ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	pane, owned := terminals.PaneOwned(ctx, terminals.RealTermRun, d)
 	if !owned || !terminals.PaneReadable(pane) {
 		plan.Why = "walkie cannot read its terminal"
-		return plan, false
+		return plan, ""
 	}
 	// A draft or a running turn would be lost, so the whole exit waits.
-	if idle, _ := terminals.PaneScreenIdle(ctx, terminals.RealTermRun, pane, harness); !idle {
-		return plan, true
+	if idle, why := terminals.PaneScreenIdle(ctx, terminals.RealTermRun, pane, harness); !idle {
+		if why == "" {
+			// The callers read an empty reason as idle, and the exit would go on while the agent works.
+			why = "the screen is not idle"
+		}
+		return plan, why
 	}
 	plan.Idle = true
 	rec, ok := ownership.SessionHarnessPID(d)
 	if !ok || !sameProcess(rec) {
 		plan.Why = "walkie cannot prove which process it is"
-		return plan, false
+		return plan, ""
 	}
 	plan.rec, plan.End = rec, true
-	return plan, false
+	return plan, ""
 }
 
 // sameProcess says whether the recorded pid still is the process that started at that time. A

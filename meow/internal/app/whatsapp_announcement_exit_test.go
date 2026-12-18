@@ -127,7 +127,7 @@ func TestExitInTheAnnouncementRefusesAndDropsTheConfirm(t *testing.T) {
 		{"the dispatcher screen works", func(t *testing.T, s *server, dir string, ws workspaces.Workspace, r exitWordRig) func() {
 			r.newCatch.screen = claudeScreen([]string{"✽ Bootstrapping… (11s · ↓ 589 tokens)"}, reset+grey+"❯ "+reset)
 			return func() { r.newCatch.screen = "" }
-		}, []string{lifecycle.BusyNote("exit")}},
+		}, []string{"exit: the agent's terminal is not ready (the prompt is grey, so a turn runs). Send /exit again when it is."}},
 		{"a worker works", func(t *testing.T, s *server, dir string, ws workspaces.Workspace, r exitWordRig) func() {
 			old := terminals.PaneWorkOf
 			workerAtWork(t)

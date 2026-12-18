@@ -55,10 +55,15 @@ func (r exitWordRig) said(text string) bool {
 }
 
 func TestExitClosesAnIdleSessionAndEndsItsAgent(t *testing.T) {
-	for _, word := range []string{"exit", "/exit", "Keluar", "EXIT"} {
-		t.Run(word, func(t *testing.T) {
+	for _, tc := range []struct{ name, word, screen string }{
+		{"exit", "exit", ""}, {"/exit", "/exit", ""}, {"Keluar", "Keluar", ""}, {"EXIT", "EXIT", ""},
+		// On 2026-12-18 an idle Claude Code pane in rex drew its suggestion grey. It holds nothing.
+		{"exit under a grey suggestion", "exit", claudeScreen(claudeDone, "❯\u00a0"+reset+grey+"nyalain lagi vm admin"+reset)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			r := newExitWordRig(t)
-			r.send(word)
+			r.screen = tc.screen
+			r.send(tc.word)
 			if r.sessionKept(t) {
 				t.Fatalf("the session stayed; sent %q", r.wa.sentLines())
 			}
@@ -86,10 +91,11 @@ func TestExitRefusesAndChangesNothing(t *testing.T) {
 		says  string
 	}{
 		{"open work", func(r exitWordRig) { r.send("fix the tests") }, "exit: the agent is still working. Send /exit again when it is done."},
-		{"a draft on screen", func(r exitWordRig) { r.screen = claudeScreen(claudeDone, "❯ half a thought") }, "exit: the agent is still working."},
+		{"a draft on screen", func(r exitWordRig) { r.screen = claudeScreen(claudeDone, "❯ half a thought") },
+			"exit: the agent's terminal is not ready (text after the prompt). Send /exit again when it is."},
 		{"a running turn", func(r exitWordRig) {
 			r.screen = claudeScreen([]string{"✽ Bootstrapping… (11s · ↓ 589 tokens)"}, reset+grey+"❯ "+reset)
-		}, "exit: the agent is still working."},
+		}, "exit: the agent's terminal is not ready (the prompt is grey, so a turn runs). Send /exit again when it is."},
 		{"an active hold", func(r exitWordRig) { r.send("hold") }, "Send or cancel the held messages before changing the session."},
 		// An idle agent with an empty queue is held only by orders nobody closed, so the answer
 		// names that and how to end the session anyway.
@@ -98,20 +104,20 @@ func TestExitRefusesAndChangesNothing(t *testing.T) {
 		{"an open order and a running turn", func(r exitWordRig) {
 			r.openOrders(1)
 			r.screen = claudeScreen([]string{"✽ Bootstrapping… (11s · ↓ 589 tokens)"}, reset+grey+"❯ "+reset)
-		}, "exit: the agent is still working. Send /exit again when it is done."},
+		}, "exit: the agent's terminal is not ready (the prompt is grey, so a turn runs). Send /exit again when it is."},
 		{"an open order and a queued item", func(r exitWordRig) {
 			r.openOrders(1)
 			r.send("fix the tests")
 		}, "exit: the agent is still working. Send /exit again when it is done."},
-		// walkie cannot see whether such an agent is idle, so it keeps the old answer.
+		// walkie cannot see whether such an agent is idle, so the answer says that and why.
 		{"an open order and a pane walkie cannot read", func(r exitWordRig) {
 			r.openOrders(1)
 			statedir.WriteFile(filepath.Join(r.dir, "sessions", "1", "pane"), `{"backend":"herdr","pane":"p1"}`+"\n")
-		}, "exit: the agent is still working. Send /exit again when it is done."},
+		}, "exit: 1 order is still open, and walkie cannot see whether the agent is idle (walkie cannot read its terminal). Send /exit again once the agent closed its orders."},
 		{"an open order and a harness walkie does not end", func(r exitWordRig) {
 			r.openOrders(1)
 			statedir.WriteFile(filepath.Join(r.dir, "sessions", "1", "harness"), "Codex\n")
-		}, "exit: the agent is still working. Send /exit again when it is done."},
+		}, "exit: 1 order is still open, and walkie cannot see whether the agent is idle (walkie does not end Codex from WhatsApp). Send /exit again once the agent closed its orders."},
 		// A group a workspace names but no session holds hears how to get a session there.
 		{"a workspace group with no session", func(r exitWordRig) {
 			os.Remove(filepath.Join(r.dir, "sessions", "1", "group"))
@@ -219,7 +225,7 @@ func TestASecondWordEndsASessionHeldOnlyByOpenOrders(t *testing.T) {
 			between: func(r exitWordRig, _ func(time.Duration)) {
 				r.screen = claudeScreen([]string{"✽ Bootstrapping… (11s · ↓ 589 tokens)"}, reset+grey+"❯ "+reset)
 			},
-			says: "exit: the agent is still working. Send /exit again when it is done."},
+			says: "exit: the agent's terminal is not ready (the prompt is grey, so a turn runs). Send /exit again when it is."},
 		{name: "exit, then an item is queued, then exit", first: "exit", second: "exit",
 			between: func(r exitWordRig, _ func(time.Duration)) { r.send("fix the tests") },
 			says:    "exit: the agent is still working. Send /exit again when it is done."},
@@ -702,6 +708,8 @@ func TestCloseRefusesAndChangesNothing(t *testing.T) {
 		says  string
 	}{
 		{"open work", func(r exitWordRig) { r.send("fix the tests") }, "close: the agent is still working. Send /close again when it is done."},
+		{"a draft on screen", func(r exitWordRig) { r.screen = claudeScreen(claudeDone, "❯ half a thought") },
+			"close: the agent's terminal is not ready (text after the prompt). Send /close again when it is."},
 		{"an active hold", func(r exitWordRig) { r.send("hold") }, "Send or cancel the held messages before changing the session."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

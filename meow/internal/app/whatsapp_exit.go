@@ -30,11 +30,22 @@ import (
 // heldNote answers an exit or close word that only open orders hold: the agent is idle, but k
 // orders it answered were never closed. It says how to end the session anyway.
 func heldNote(word string, k int) string {
-	orders := "1 order is"
+	return word + ": " + ordersOpen(k) + " still open, so the session is kept. Send /" + word + " again within 2 minutes to end it anyway."
+}
+
+// unseenNote answers an exit or close word that k open orders hold while walkie cannot see
+// whether the agent is idle, so a second word cannot end the session either. why says what
+// keeps walkie from seeing it.
+func unseenNote(word string, k int, why string) string {
+	return word + ": " + ordersOpen(k) + " still open, and walkie cannot see whether the agent is idle (" + why + "). Send /" + word + " again once the agent closed its orders."
+}
+
+// ordersOpen counts k orders for a note: "1 order is" or "2 orders are".
+func ordersOpen(k int) string {
 	if k > 1 {
-		orders = strconv.Itoa(k) + " orders are"
+		return strconv.Itoa(k) + " orders are"
 	}
-	return word + ": " + orders + " still open, so the session is kept. Send /" + word + " again within 2 minutes to end it anyway."
+	return "1 order is"
 }
 
 // sessionExitNow is the clock the held exit reads. A var, so a test can move it.
@@ -149,7 +160,7 @@ func (s *server) stopFromGroup(n int, m wire.InMsg) bool {
 // pauseFromGroup pauses session n the way walkie stop does, so /resume in the group wakes it.
 // A turn still running on screen means the stop was meant for the agent, so it is passed on.
 func (s *server) pauseFromGroup(n int, m wire.InMsg) {
-	if _, busy := lifecycle.PlanExit(statedir.SessionDir(s.dir, n)); busy {
+	if _, busy := lifecycle.PlanExit(statedir.SessionDir(s.dir, n)); busy != "" {
 		s.passOn(m)
 		return
 	}
@@ -203,8 +214,8 @@ func (s *server) exitSession(n int, group, word string) {
 		return
 	}
 	plan, busy := lifecycle.PlanExit(d)
-	if busy {
-		s.groupNote(group, lifecycle.BusyNote(word))
+	if busy != "" {
+		s.groupNote(group, lifecycle.ScreenNote(word, busy))
 		return
 	}
 	// Orders the agent answered but never closed hold the session. Only when its screen shows
@@ -212,7 +223,7 @@ func (s *server) exitSession(n int, group, word string) {
 	if open := s.orders.Open(s.dir, n); len(open) > 0 {
 		switch {
 		case !plan.Idle:
-			s.groupNote(group, lifecycle.BusyNote(word))
+			s.groupNote(group, unseenNote(word, len(open), plan.Why))
 			return
 		case !second:
 			s.holdExit(n, word)
