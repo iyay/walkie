@@ -20,8 +20,9 @@ The extension runs for the main agent only. Subagents are ignored.
   approval sends one `walkie send <n> --ask` to WhatsApp. omp lets no extension answer the
   prompt, so you still answer it in the terminal.
 - **Moves questions to WhatsApp.** While the session is watched, the `ask` tool is refused
-  with walkie's reason (`walkie ask-guard`), so the question goes to the group. On any doubt
-  the question is let through.
+  with walkie's reason (`walkie ask-guard`), so the question goes to the group. An agent
+  walkie opened that has not joined its group yet is refused too, and told to join first. On
+  any doubt the question is let through.
 
 The restart rules live in one function, `decideEnding`, in `walkie.ts`.
 

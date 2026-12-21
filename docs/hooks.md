@@ -12,13 +12,13 @@ What `walkie install` writes for Claude Code, Codex, omp, pi and OpenCode. The p
 
 The session asks on WhatsApp while WhatsApp is the channel (the side you last wrote from), and while the terminal is the channel the agent asks there in plain text.
 
-`walkie-ask-guard.sh` refuses the harness's own question tool while the session's watcher runs: `PreToolUse` with matcher `AskUserQuestion` (Claude Code) or `^request_user_input$` (Codex). The omp extension checks omp's `ask` tool the same way.
+`walkie-ask-guard.sh` refuses the harness's own question tool while the session's watcher runs, and from an agent walkie opened that has not joined its group yet: `PreToolUse` with matcher `AskUserQuestion` (Claude Code) or `^request_user_input$` (Codex). The omp extension checks omp's `ask` tool the same way.
 
 ## Keep the watcher running
 
 | Claude Code command (script) | Event | What it does |
 |---|---|---|
-| `walkie watch-guard` (`walkie-watch-guard.sh`) | `"Stop"` | While the session should be watched and no watcher runs, blocks the turn once and tells the agent to start one. While the agent has unclosed orders or reactions, blocks once per item and tells it to send its last message with `--done` or `--ask`, which quotes the order. |
+| `walkie watch-guard` (`walkie-watch-guard.sh`) | `"Stop"` | While the session should be watched and no watcher runs, blocks the turn once and tells the agent to start one. While the agent has unclosed orders or reactions, blocks once per item and tells it to send its last message with `--done` or `--ask`, which quotes the order. While an agent walkie opened has not joined its group, blocks once a turn and tells it to finish its start. |
 | `walkie watch-guard` (same script) | `PreToolUse` | Never blocks. Reminds the agent to run `walkie up` again, only while the session should be watched, no watcher runs and you were handed a batch of replies. |
 | `walkie resume-hint` (`walkie-resume-hint.sh`) | `"SessionStart"`, matcher `resume\|clear\|fork` | Tells a resumed session to start its watcher. After `/new`, `/clear` or a fork it moves the WhatsApp session to the new conversation (a fork only when Claude Code's own files show it continues the old one). |
 | `walkie channel-hint` (`walkie-channel-hint.sh`) | `"UserPromptSubmit"` | A finished background job makes Claude Code send a prompt you did not type. This tells the agent to answer on WhatsApp when the session has a group, is not paused or idle, and the daemon is on. |
