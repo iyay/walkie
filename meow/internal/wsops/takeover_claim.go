@@ -25,6 +25,10 @@ const takeoverClaimLife = 10 * time.Minute
 
 const takeoverClaimsDir = "takeover-claims"
 
+// TakeoverEnv carries the claim's token to the agent walkie opens. WALKIE_LAUNCH cannot: other
+// code reads that one as a worker's token.
+const TakeoverEnv = "WALKIE_TAKEOVER"
+
 // TakeoverClaim is one saved claim. Model and Effort are what the new agent was asked to start
 // with; empty means the harness's own default.
 type TakeoverClaim struct {
@@ -75,18 +79,13 @@ func SaveTakeoverClaim(state string, claim TakeoverClaim) error {
 	return statedir.WriteFileSynced(path, data)
 }
 
-// UseTakeoverClaim spends the claim for token. A claim that is unknown, used, too old or for a
-// session that has another owner now is refused with its own reason and left as it was.
-func UseTakeoverClaim(state, token string, now time.Time) (TakeoverClaim, error) {
+// goodTakeoverClaim reads the claim for token and changes nothing. A claim that is unknown,
+// used, too old or for a session that has another owner now is refused with its own reason.
+func goodTakeoverClaim(state, token string, now time.Time) (TakeoverClaim, error) {
 	path, err := takeoverClaimPath(state, token)
 	if err != nil {
 		return TakeoverClaim{}, err
 	}
-	unlock, err := lockTakeoverClaims(state)
-	if err != nil {
-		return TakeoverClaim{}, err
-	}
-	defer unlock()
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return TakeoverClaim{}, errors.New("no takeover claim has this token")
@@ -105,6 +104,35 @@ func UseTakeoverClaim(state, token string, now time.Time) (TakeoverClaim, error)
 		return TakeoverClaim{}, errors.New("this takeover claim expired; ask for the takeover again")
 	case strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(state, claim.Session), "harness-id")) != claim.HarnessID:
 		return TakeoverClaim{}, fmt.Errorf("session #%d belongs to another agent now", claim.Session)
+	}
+	return claim, nil
+}
+
+// TakeoverPending says whether a start could still use the claim for token. A spent claim says
+// no even when the start failed after that, so the agent can tell the user what went wrong. It
+// takes no lock, since a hook must not wait and a claim is saved in one step: a read never
+// sees half of one.
+func TakeoverPending(state, token string, now time.Time) bool {
+	_, err := goodTakeoverClaim(state, token, now)
+	return err == nil
+}
+
+// UseTakeoverClaim spends the claim for token. A claim that fails a check is refused with the
+// reason and stays as it was.
+func UseTakeoverClaim(state, token string, now time.Time) (TakeoverClaim, error) {
+	// The token is checked before the lock, so a bad one makes no folder.
+	path, err := takeoverClaimPath(state, token)
+	if err != nil {
+		return TakeoverClaim{}, err
+	}
+	unlock, err := lockTakeoverClaims(state)
+	if err != nil {
+		return TakeoverClaim{}, err
+	}
+	defer unlock()
+	claim, err := goodTakeoverClaim(state, token, now)
+	if err != nil {
+		return TakeoverClaim{}, err
 	}
 	claim.Used = true
 	out, err := json.Marshal(claim)

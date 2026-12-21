@@ -3,6 +3,7 @@ package phonestart
 import (
 	"os"
 	"strings"
+	"time"
 
 	"walkie/internal/chatgroups"
 	"walkie/internal/clienv"
@@ -10,6 +11,7 @@ import (
 	"walkie/internal/statedir"
 	"walkie/internal/terminals"
 	"walkie/internal/workspaces"
+	"walkie/internal/wsops"
 )
 
 // InternalStart says whether walkie itself launched this start for its workspace, so it
@@ -72,12 +74,16 @@ const NotJoinedReason = "walkie opened you for a WhatsApp group and you have not
 	"If that start is already running, just end the turn. If it fails, say here in plain text what it printed."
 
 // NotJoined says this process is an agent walkie opened that has not joined its group yet, so
-// a question in its terminal would wait unseen. The workspace record has to prove it: the
-// launch token is on the worker list as started, and no session took it. An entry that ever
-// had a session stays registered, so an agent whose session was closed, or whose start failed
-// after it took a number, is left alone: it has to tell the user what went wrong. Any doubt
-// says no, because a wrong yes would keep a question from the user.
+// a question in its terminal would wait unseen. An agent opened to replace another one proves
+// it with a takeover claim that still waits. For any other the workspace record has to prove
+// it: the launch token is on the worker list as started, and no session took it. An entry that
+// ever had a session stays registered, so an agent whose session was closed, or whose start
+// failed after it took a number, is left alone: it has to tell the user what went wrong. Any
+// doubt says no, because a wrong yes would keep a question from the user.
 func NotJoined(c *clienv.Env) bool {
+	if wsops.TakeoverPending(c.Dir, strings.TrimSpace(os.Getenv(wsops.TakeoverEnv)), time.Now()) {
+		return true
+	}
 	if statedir.CanonicalRole(os.Getenv("WALKIE_ROLE")) != "worker" {
 		return false
 	}

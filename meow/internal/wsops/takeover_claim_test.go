@@ -69,6 +69,9 @@ func TestTakeoverClaim(t *testing.T) {
 		{name: "a session that lost its harness id", token: tkToken, change: func(t *testing.T, state string) {
 			os.Remove(filepath.Join(statedir.SessionDir(state, 4), "harness-id"))
 		}, want: "another agent"},
+		{name: "a claim nobody can read", token: tkToken, change: func(t *testing.T, state string) {
+			statedir.WriteFile(filepath.Join(state, "takeover-claims", tkToken+".json"), "{oops")
+		}, want: "cannot read"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,6 +80,13 @@ func TestTakeoverClaim(t *testing.T) {
 				tc.change(t, state)
 			}
 			before := tkClaimFile(t, state, tkToken)
+			// A claim is pending exactly while a start could still use it, and a look changes nothing.
+			if pending := TakeoverPending(state, tc.token, tkNow.Add(tc.at)); pending != (tc.want == "") {
+				t.Fatalf("pending = %v, want %v", pending, tc.want == "")
+			}
+			if after := tkClaimFile(t, state, tkToken); after != before {
+				t.Fatalf("a look changed the claim:\nbefore %s\nafter  %s", before, after)
+			}
 			got, err := UseTakeoverClaim(state, tc.token, tkNow.Add(tc.at))
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -128,13 +138,19 @@ func TestTakeoverClaimGoesToOneOfManyStarts(t *testing.T) {
 	}
 }
 
-func TestSaveTakeoverClaimRefusesABadToken(t *testing.T) {
+// The lock makes the claims folder, so no folder also proves that a look never waits on it.
+func TestABadTokenOrALookMakesNoClaimsFolder(t *testing.T) {
 	state := t.TempDir()
-	err := SaveTakeoverClaim(state, TakeoverClaim{Token: "../x", Session: 4, MadeAt: tkNow})
-	if err == nil {
+	if err := SaveTakeoverClaim(state, TakeoverClaim{Token: "../x", Session: 4, MadeAt: tkNow}); err == nil {
 		t.Fatal("a token with a path was saved")
 	}
-	if _, statErr := os.Stat(filepath.Join(state, "takeover-claims")); statErr == nil {
-		t.Fatal("a refused save still made the claims folder")
+	if _, err := UseTakeoverClaim(state, "../x", tkNow); err == nil {
+		t.Fatal("a token with a path was used")
+	}
+	if TakeoverPending(state, tkToken, tkNow) {
+		t.Fatal("a claim nobody made is pending")
+	}
+	if _, err := os.Stat(filepath.Join(state, "takeover-claims")); err == nil {
+		t.Fatal("the claims folder was made")
 	}
 }
