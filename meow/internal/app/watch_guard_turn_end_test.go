@@ -5,12 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"walkie/internal/daemonapi"
 	"walkie/internal/delivery"
+	"walkie/internal/phonestart"
 	"walkie/internal/statedir"
 	"walkie/internal/watching"
 	"walkie/internal/wire"
@@ -146,5 +148,25 @@ func TestStopWithTheDaemonDownStillEnds(t *testing.T) {
 	}
 	if waited := time.Since(start); waited > 2*time.Second {
 		t.Fatalf("the hook waited %s", waited)
+	}
+}
+
+// An agent walkie opened that has not joined its group ends its turn with a question nobody
+// reads, so its stop is held once and it is sent to its start. A conversation that holds a
+// session keeps its own block, whatever the launch variables say.
+func TestWatchGuardHoldsTheTurnOfAnAgentThatHasNotJoined(t *testing.T) {
+	for _, tc := range []struct{ name, payload, want string }{ // want is how the reason starts
+		{"a stop", `{"session_id":"new-1","hook_event_name":"Stop"}`, phonestart.NotJoinedReason},
+		{"a stop after the block", `{"session_id":"new-1","hook_event_name":"Stop","stop_hook_active":true}`, ""},
+		{"a tool call", `{"session_id":"new-1","hook_event_name":"PreToolUse"}`, ""},
+		{"a conversation that holds a session", `{"session_id":"c-1","hook_event_name":"Stop"}`, "WhatsApp session #1 has no watcher running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, dir := guardFixture(t, 1, "c-1")
+			launchedNotJoined(t, dir)
+			if got := guardReason(t, dir, tc.payload); !strings.HasPrefix(got, tc.want) || (tc.want == "" && got != "") {
+				t.Fatalf("reason = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

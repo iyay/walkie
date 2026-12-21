@@ -16,6 +16,7 @@ import (
 	"walkie/internal/harnessrt"
 	"walkie/internal/ownership"
 	"walkie/internal/peers"
+	"walkie/internal/phonestart"
 	"walkie/internal/queue"
 	"walkie/internal/resumeall"
 	"walkie/internal/statedir"
@@ -26,10 +27,11 @@ import (
 // turn while the session should be watched and no watcher runs, and says how to start one. It
 // also blocks while the session has orders or reactions the agent read but never closed, and
 // says how to close them, so the last message of an answer quotes its order. That second block
-// asks once for each open item (see AskAbout). It blocks a stop at most once: when the hook
-// says the agent was already sent back, the stop goes through. Any doubt lets the stop
-// through, because a broken guard must never trap the agent in a turn. On PreToolUse it never
-// blocks: see WatchReminder.
+// asks once for each open item (see AskAbout). An agent walkie opened that has not joined its
+// group is sent to its start instead. It blocks a stop at most once: when the hook says the
+// agent was already sent back, the stop goes through. Any doubt lets the stop through, because
+// a broken guard must never trap the agent in a turn. On PreToolUse it never blocks: see
+// WatchReminder.
 func WatchGuard(c *clienv.Env, in io.Reader) int {
 	data, err := wire.ReadHookInput(in)
 	if err != nil {
@@ -53,10 +55,12 @@ func WatchGuard(c *clienv.Env, in io.Reader) int {
 		return 0
 	}
 	n := clienv.BoundSession(c, hook.SessionID)
+	if n == 0 {
+		return stopWithNoSession(c, hook.StopHookActive)
+	}
 	// A Claude Code process in another conversation brought this id. It is not the session's
 	// agent, so its turn is not the session's turn: nothing moves and nothing is said.
-	// An id no session holds has no turn here either.
-	if n == 0 || fromAnotherConversation(c, n, hook.SessionID) {
+	if fromAnotherConversation(c, n, hook.SessionID) {
 		return 0
 	}
 	// The turn ended, so the board stops counting it as working.
@@ -77,6 +81,16 @@ func WatchGuard(c *clienv.Env, in io.Reader) int {
 	}
 	// The stop goes through, so the turn really ended: held answers get their ✅ now.
 	peers.TurnEnd(c, n, hook.SessionID)
+	return 0
+}
+
+// stopWithNoSession answers a stop of a conversation no session holds. It lets the stop
+// through, but an agent walkie opened that has not joined yet is sent back once: a question it
+// ends its turn with would wait unseen.
+func stopWithNoSession(c *clienv.Env, active bool) int {
+	if !active && phonestart.NotJoined(c) {
+		fmt.Fprintf(c.Out, "%s\n", blockStop(phonestart.NotJoinedReason))
+	}
 	return 0
 }
 
@@ -111,7 +125,12 @@ func stopBlock(c *clienv.Env, n int, active bool) string {
 	if len(open) > 0 {
 		reason.WriteString(" Still waiting on background work? Stop again without sending.")
 	}
-	out, err := json.Marshal(map[string]string{"decision": "block", "reason": strings.TrimSpace(reason.String())})
+	return blockStop(strings.TrimSpace(reason.String()))
+}
+
+// blockStop is the answer that sends the agent back into its turn with a reason.
+func blockStop(reason string) string {
+	out, err := json.Marshal(map[string]string{"decision": "block", "reason": reason})
 	if err != nil {
 		return ""
 	}
