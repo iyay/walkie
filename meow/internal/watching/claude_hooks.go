@@ -58,13 +58,20 @@ func WatchGuard(c *clienv.Env, in io.Reader) int {
 	if n == 0 {
 		return stopWithNoSession(c, hook.StopHookActive)
 	}
+	return stopOfSession(c, n, hook.SessionID, hook.StopHookActive)
+}
+
+// stopOfSession answers a stop of a conversation that names session n. Only the session's own
+// live agent moves anything: a stop from another conversation or another live process goes
+// through untouched, since the turn that ended is not the session's.
+func stopOfSession(c *clienv.Env, n int, harnessID string, active bool) int {
 	// A Claude Code process in another conversation brought this id. It is not the session's
 	// agent, so its turn is not the session's turn: nothing moves and nothing is said.
-	if fromAnotherConversation(c, n, hook.SessionID) {
+	if fromAnotherConversation(c, n, harnessID) {
 		return 0
 	}
 	// The turn ended, so the board stops counting it as working.
-	peers.BoardStop(c, hook.SessionID)
+	peers.BoardStop(c, harnessID)
 	// A resumed Claude Code runs in a new process, and a watcher restarted with walkie watch
 	// never tells the daemon. Every turn ends here, so the record follows the process here.
 	// Without it every peer request from the session is refused.
@@ -74,13 +81,13 @@ func WatchGuard(c *clienv.Env, in io.Reader) int {
 	if harnessrt.ProcessOwned(harness) && ownership.HeldByOther(c.SessionDir(n), harness) {
 		return 0
 	}
-	harnessrt.RefreshOwner(c, n, harnessrt.Identity{Name: harness, ID: hook.SessionID})
-	if block := stopBlock(c, n, hook.StopHookActive); block != "" {
+	harnessrt.RefreshOwner(c, n, harnessrt.Identity{Name: harness, ID: harnessID})
+	if block := stopBlock(c, n, active); block != "" {
 		fmt.Fprintf(c.Out, "%s\n", block)
 		return 0
 	}
 	// The stop goes through, so the turn really ended: held answers get their ✅ now.
-	peers.TurnEnd(c, n, hook.SessionID)
+	peers.TurnEnd(c, n, harnessID)
 	return 0
 }
 
