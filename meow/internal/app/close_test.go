@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"walkie/internal/chatgroups"
 	"walkie/internal/clienv"
 	"walkie/internal/lifecycle"
 	"walkie/internal/parking"
+	"walkie/internal/phonestart"
 	"walkie/internal/platform"
 	"walkie/internal/statedir"
 	"walkie/internal/workspaces"
@@ -384,6 +386,21 @@ func TestCodexExitPreservesHarness(t *testing.T) {
 
 }
 
+// askDecision reads what the question guard printed.
+func askDecision(t *testing.T, out string) (decision, reason string) {
+	t.Helper()
+	var answer struct {
+		Hook struct {
+			Decision string `json:"permissionDecision"`
+			Reason   string `json:"permissionDecisionReason"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &answer); err != nil {
+		t.Fatalf("guard output %q: %v", out, err)
+	}
+	return answer.Hook.Decision, answer.Hook.Reason
+}
+
 func TestCloseAndGuardAsksOnWhatsAppWhileWatched(t *testing.T) {
 	s, _, dir := newTestServer(t)
 	serveTest(t, s, dir)
@@ -412,16 +429,7 @@ func TestCloseAndGuardAsksOnWhatsAppWhileWatched(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("guard: exit %d", code)
 	}
-	var answer struct {
-		Hook struct {
-			Decision string `json:"permissionDecision"`
-			Reason   string `json:"permissionDecisionReason"`
-		} `json:"hookSpecificOutput"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &answer); err != nil {
-		t.Fatalf("guard output %q: %v", out, err)
-	}
-	if answer.Hook.Decision != "deny" || !strings.Contains(answer.Hook.Reason, "walkie send 1 --ask") {
+	if decision, reason := askDecision(t, out); decision != "deny" || !strings.Contains(reason, "walkie send 1 --ask") {
 		t.Fatalf("guard output %q", out)
 	}
 
@@ -467,6 +475,41 @@ func TestCloseAndGuardAsksOnWhatsAppWhileWatched(t *testing.T) {
 		if _, got := guard(`{"session_id":"c-9"}`); !strings.Contains(got, "walkie send 1 --ask") {
 			t.Fatalf("%q must refuse the question: %q", command, got)
 		}
+	}
+}
+
+// launchedNotJoined makes this process look like an agent walkie opened for a phone group that
+// has no session yet: a started worker on the workspace record, the group's open claim, and the
+// launch variables the agent was given.
+func launchedNotJoined(t *testing.T, dir string) {
+	t.Helper()
+	root := t.TempDir()
+	w, err := workspaces.New(root, root, "dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Workers = []workspaces.WorkerEntry{{Launch: "tok", Stage: "started"}}
+	if err := workspaces.SaveIn(dir, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := chatgroups.SavePendingGroup(dir, chatgroups.PendingGroup{Group: adoptGroup, Workspace: w.ID, Launch: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{"WALKIE_WORKSPACE": w.ID, "WALKIE_ROLE": "worker", "WALKIE_LAUNCH": "tok", "WALKIE_GROUP": adoptGroup} {
+		t.Setenv(name, value)
+	}
+}
+
+func TestAskGuardSendsAnAgentThatHasNotJoinedToItsStart(t *testing.T) {
+	dir := t.TempDir()
+	launchedNotJoined(t, dir)
+	var buf strings.Builder
+	c := &clienv.Env{Dir: dir, Out: &buf, Err: &buf}
+	if code := lifecycle.AskGuard(c, strings.NewReader(`{"session_id":"new-1"}`)); code != 0 {
+		t.Fatalf("guard: exit %d", code)
+	}
+	if decision, reason := askDecision(t, buf.String()); decision != "deny" || reason != phonestart.NotJoinedReason {
+		t.Fatalf("guard output %q, want a deny with the join reason", buf.String())
 	}
 }
 

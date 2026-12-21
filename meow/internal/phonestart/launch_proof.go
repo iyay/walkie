@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"walkie/internal/chatgroups"
 	"walkie/internal/clienv"
 	"walkie/internal/ownership"
 	"walkie/internal/statedir"
@@ -35,8 +36,7 @@ func LaunchedBy(w workspaces.Workspace, bound int) bool {
 	// A launch from before the rename still names the old role.
 	switch statedir.CanonicalRole(os.Getenv("WALKIE_ROLE")) {
 	case "worker":
-		token := workspaces.EnvLaunch()
-		return token != "" && w.WorkerIndex(token) >= 0
+		return launchedWorker(w) >= 0
 	case "dispatcher":
 		if bound != 0 && bound == w.DispatcherSession {
 			return true
@@ -55,4 +55,44 @@ func LaunchedBy(w workspaces.Workspace, bound int) bool {
 		return terminals.RunsBelow(os.Getpid(), launch.Pid)
 	}
 	return false
+}
+
+// launchedWorker is the place of this process's launch token on the worker list, or -1.
+func launchedWorker(w workspaces.Workspace) int {
+	token := workspaces.EnvLaunch()
+	if token == "" {
+		return -1
+	}
+	return w.WorkerIndex(token)
+}
+
+// NotJoinedReason is what a hook tells an agent that NotJoined says yes about.
+const NotJoinedReason = "walkie opened you for a WhatsApp group and you have not joined it yet, so nobody reads this terminal. " +
+	"Finish the walkie start from your first prompt now, then ask on WhatsApp with walkie send <n> --ask \"<question>\". " +
+	"If that start is already running, just end the turn. If it fails, say here in plain text what it printed."
+
+// NotJoined says this process is an agent walkie opened that has not joined its group yet, so
+// a question in its terminal would wait unseen. The workspace record has to prove it: the
+// launch token is on the worker list as started, and no session took it. An entry that ever
+// had a session stays registered, so an agent whose session was closed, or whose start failed
+// after it took a number, is left alone: it has to tell the user what went wrong. Any doubt
+// says no, because a wrong yes would keep a question from the user.
+func NotJoined(c *clienv.Env) bool {
+	if statedir.CanonicalRole(os.Getenv("WALKIE_ROLE")) != "worker" {
+		return false
+	}
+	w, err := workspaces.LoadIn(c.Dir, strings.TrimSpace(os.Getenv("WALKIE_WORKSPACE")))
+	if err != nil {
+		return false
+	}
+	i := launchedWorker(w)
+	if i < 0 || w.Workers[i].Stage != "started" || w.Workers[i].Session != 0 {
+		return false
+	}
+	// walkie agent start opens an agent with no group of its own; it makes one when it joins.
+	if strings.TrimSpace(os.Getenv("WALKIE_GROUP")) == "" {
+		return true
+	}
+	_, claimed := chatgroups.BoundGroup(c, w.ID)
+	return claimed
 }

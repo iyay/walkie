@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"walkie/internal/clienv"
+	"walkie/internal/phonestart"
 	"walkie/internal/platform"
 	"walkie/internal/statedir"
 	"walkie/internal/wire"
@@ -45,8 +46,9 @@ func WatchedSessionFor(c *clienv.Env, harnessID string) int {
 
 // AskGuard is the harness hook that keeps a question from waiting unseen. While this session's
 // WhatsApp watcher runs, the user is not at the terminal, so the question is refused with the
-// command that asks it on WhatsApp instead. Any doubt lets the question through: a broken
-// guard must never stop the user from being asked.
+// command that asks it on WhatsApp instead. An agent walkie opened that has not joined its
+// group yet is refused too, and told to join first. Any doubt lets the question through: a
+// broken guard must never stop the user from being asked.
 func AskGuard(c *clienv.Env, in io.Reader) int {
 	data, err := wire.ReadHookInput(in)
 	if err != nil {
@@ -58,11 +60,10 @@ func AskGuard(c *clienv.Env, in io.Reader) int {
 	if json.Unmarshal(data, &hook) != nil || hook.SessionID == "" {
 		return 0
 	}
-	n := WatchedSessionFor(c, hook.SessionID)
-	if n == 0 {
+	reason := askRefusal(c, hook.SessionID)
+	if reason == "" {
 		return 0
 	}
-	reason := fmt.Sprintf("WhatsApp is on for this session (#%d), so the user is not at the terminal. Ask on WhatsApp instead: walkie send %d --ask \"<question>\", then wait for the reply.", n, n)
 	out, err := json.Marshal(map[string]any{
 		"hookSpecificOutput": map[string]string{
 			"hookEventName":            "PreToolUse",
@@ -75,4 +76,17 @@ func AskGuard(c *clienv.Env, in io.Reader) int {
 	}
 	fmt.Fprintf(c.Out, "%s\n", out)
 	return 0
+}
+
+// askRefusal is why a question of this conversation is refused, or "" to let it through.
+func askRefusal(c *clienv.Env, harnessID string) string {
+	if n := WatchedSessionFor(c, harnessID); n != 0 {
+		return fmt.Sprintf("WhatsApp is on for this session (#%d), so the user is not at the terminal. Ask on WhatsApp instead: walkie send %d --ask \"<question>\", then wait for the reply.", n, n)
+	}
+	// A conversation that holds a session did join. When that session is paused, the user may be
+	// at its terminal.
+	if phonestart.NotJoined(c) && clienv.BoundSession(c, harnessID) == 0 {
+		return phonestart.NotJoinedReason
+	}
+	return ""
 }
