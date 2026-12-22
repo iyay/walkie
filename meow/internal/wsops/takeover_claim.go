@@ -32,7 +32,8 @@ const takeoverClaimsDir = "takeover-claims"
 const TakeoverEnv = "WALKIE_TAKEOVER"
 
 // TakeoverClaim is one saved claim. Model and Effort are what the new agent was asked to start
-// with; empty means the harness's own default.
+// with; empty means the harness's own default. A /new claim leaves Harness, Terminal, Model and
+// Effort empty, since only a takeover reads them.
 type TakeoverClaim struct {
 	Token     string    `json:"token"`
 	Session   int       `json:"session"`
@@ -64,8 +65,7 @@ func lockTakeoverClaims(state string) (func(), error) {
 	return statedir.LockPathCtx(ctx, filepath.Join(state, takeoverClaimsDir, ".lock"), "the takeover claims")
 }
 
-// SaveTakeoverClaim takes no lock: the token is new, so nobody else can hold this file yet,
-// and /new must not wait behind another claim.
+// SaveTakeoverClaim takes no lock: the token is new, so nobody else can hold this file yet.
 func SaveTakeoverClaim(state string, claim TakeoverClaim) error {
 	path, err := takeoverClaimPath(state, claim.Token)
 	if err != nil {

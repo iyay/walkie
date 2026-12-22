@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"walkie/internal/launcher"
 	"walkie/internal/phonestart"
 	"walkie/internal/statedir"
 	"walkie/internal/terminals"
@@ -31,6 +32,7 @@ func heldBack(t *testing.T, dir, id string) bool {
 // An agent walkie opens to replace another one runs in a terminal nobody reads until its own
 // start took the session. Until then the hooks hold it back, and never after.
 func TestAReplacingAgentIsHeldBackUntilItHoldsTheSession(t *testing.T) {
+	const savedPath = "/opt/agents/bin:/usr/bin:/bin"
 	for _, tc := range []struct {
 		name string
 		// open sends the command and gives the state folder and what the agent was opened with.
@@ -43,13 +45,10 @@ func TestAReplacingAgentIsHeldBackUntilItHoldsTheSession(t *testing.T) {
 			open: func(t *testing.T) (string, *launchRecorder) {
 				r, rec, _ := takeoverLaunchRig(t)
 				serveTest(t, r.s, r.s.dir)
+				statedir.WriteFile(launcher.LoginPath(r.s.dir), savedPath+"\n")
 				// The start looks for the Claude Code above it and asks Claude's own list, so both
 				// come from the test and never from the machine it runs on.
-				config := t.TempDir()
-				if err := os.MkdirAll(filepath.Join(config, "sessions"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv("CLAUDE_CONFIG_DIR", config)
+				useClaudeList(t)
 				at := time.Date(2026, 11, 3, 9, 30, 0, 0, time.UTC)
 				useFakeProcs(t, map[int]fakeProc{
 					os.Getpid(): {ppid: 101, command: "/tmp/walkie.test", start: lstart(at)},
@@ -70,6 +69,7 @@ func TestAReplacingAgentIsHeldBackUntilItHoldsTheSession(t *testing.T) {
 			open: func(t *testing.T) (string, *launchRecorder) {
 				fr := newFallbackRig(t)
 				serveTest(t, fr.s, fr.dir)
+				statedir.WriteFile(launcher.LoginPath(fr.dir), savedPath+"\n")
 				fr.send("/new")
 				return fr.dir, fr.rec
 			},
@@ -83,6 +83,10 @@ func TestAReplacingAgentIsHeldBackUntilItHoldsTheSession(t *testing.T) {
 			dir, rec := tc.open(t)
 			if len(rec.launched) != 1 {
 				t.Fatalf("launched %d agents, want one", len(rec.launched))
+			}
+			// The daemon's own PATH is too short to find a harness.
+			if got := rec.launched[0].Env["PATH"]; got != savedPath {
+				t.Fatalf("the agent was opened with PATH %q, want the saved one", got)
 			}
 			for name, value := range rec.launched[0].Env {
 				t.Setenv(name, value)
@@ -125,6 +129,26 @@ func TestNewOpensNothingWhenItsClaimCannotBeSaved(t *testing.T) {
 	}
 	if r := fr.replies(); len(r) != 1 || !strings.Contains(r[0], "cannot save the claim for the new agent") {
 		t.Fatalf("replies %q, want one that names the claim", r)
+	}
+}
+
+// A claim left by a refused /new would wait for an agent nobody opened.
+func TestANewRefusedBeforeItsLaunchLeavesNoClaim(t *testing.T) {
+	fr := newFallbackRig(t)
+	// With no place on record, walkie does not know where to open the agent.
+	place, err := terminals.PlacePathIn(fr.dir, fallbackWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(place); err != nil {
+		t.Fatal(err)
+	}
+	fr.send("/new")
+	if r := fr.replies(); len(r) != 1 || !strings.Contains(r[0], "has no tmux place on record") {
+		t.Fatalf("replies %q, want one that names the missing place", r)
+	}
+	if claims, _ := filepath.Glob(filepath.Join(fr.dir, "takeover-claims", "*.json")); len(claims) != 0 {
+		t.Fatalf("a refused /new left the claims %q", claims)
 	}
 }
 
