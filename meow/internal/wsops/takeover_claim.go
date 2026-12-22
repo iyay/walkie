@@ -19,6 +19,8 @@ import (
 // A takeover claim is the proof that the daemon asked for one takeover of one session. The
 // agent it launches shows the token to walkie start --takeover. The claim works once, for a
 // short time, and only while the session still has the owner it had when the claim was made.
+// A /new that opens a new agent saves one too, so the hooks can tell that agent has not taken
+// the session yet.
 
 // takeoverClaimLife is how long a claim stays good after the daemon made it.
 const takeoverClaimLife = 10 * time.Minute
@@ -62,16 +64,16 @@ func lockTakeoverClaims(state string) (func(), error) {
 	return statedir.LockPathCtx(ctx, filepath.Join(state, takeoverClaimsDir, ".lock"), "the takeover claims")
 }
 
+// SaveTakeoverClaim takes no lock: the token is new, so nobody else can hold this file yet,
+// and /new must not wait behind another claim.
 func SaveTakeoverClaim(state string, claim TakeoverClaim) error {
 	path, err := takeoverClaimPath(state, claim.Token)
 	if err != nil {
 		return err
 	}
-	unlock, err := lockTakeoverClaims(state)
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	defer unlock()
 	data, err := json.Marshal(claim)
 	if err != nil {
 		return err

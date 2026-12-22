@@ -401,6 +401,17 @@ func askDecision(t *testing.T, out string) (decision, reason string) {
 	return answer.Hook.Decision, answer.Hook.Reason
 }
 
+// askGuard gives what the question guard prints for a question of conversation id.
+func askGuard(t *testing.T, dir, id string) string {
+	t.Helper()
+	var buf strings.Builder
+	env := &clienv.Env{Dir: dir, Out: &buf, Err: &buf}
+	if code := lifecycle.AskGuard(env, strings.NewReader(`{"session_id":"`+id+`"}`)); code != 0 {
+		t.Fatalf("guard: exit %d", code)
+	}
+	return buf.String()
+}
+
 func TestCloseAndGuardAsksOnWhatsAppWhileWatched(t *testing.T) {
 	s, _, dir := newTestServer(t)
 	serveTest(t, s, dir)
@@ -504,18 +515,10 @@ func TestAskGuardSendsAnAgentThatHasNotJoinedToItsStart(t *testing.T) {
 	// Conversation c-1 holds session 1, so it did join, whatever the launch record says.
 	_, dir := guardFixture(t, 1, "c-1")
 	launchedNotJoined(t, dir)
-	ask := func(id string) string {
-		var buf strings.Builder
-		env := &clienv.Env{Dir: dir, Out: &buf, Err: &buf}
-		if code := lifecycle.AskGuard(env, strings.NewReader(`{"session_id":"`+id+`"}`)); code != 0 {
-			t.Fatalf("guard: exit %d", code)
-		}
-		return buf.String()
-	}
-	if decision, reason := askDecision(t, ask("new-1")); decision != "deny" || reason != phonestart.NotJoinedReason {
+	if decision, reason := askDecision(t, askGuard(t, dir, "new-1")); decision != "deny" || reason != phonestart.NotJoinedReason {
 		t.Fatalf("the guard gave %q with %q, want a deny with the join reason", decision, reason)
 	}
-	if out := ask("c-1"); out != "" {
+	if out := askGuard(t, dir, "c-1"); out != "" {
 		t.Fatalf("the guard refused the question of a conversation that holds a session: %q", out)
 	}
 }

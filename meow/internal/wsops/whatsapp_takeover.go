@@ -134,6 +134,7 @@ func LaunchTakeover(dir string, w workspaces.Workspace, claim TakeoverClaim) err
 	if err != nil {
 		return err
 	}
+	spec.Env[TakeoverEnv] = claim.Token
 	if path := launcher.LoadLoginPath(dir); path != "" {
 		spec.Env["PATH"] = path
 	}

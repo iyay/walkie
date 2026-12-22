@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"walkie/internal/chatgroups"
 	"walkie/internal/clienv"
@@ -44,45 +45,27 @@ func LaunchFallback(ctx context.Context, dir string, n int, d, wsID, harness str
 	if err != nil {
 		return "", "", err
 	}
-	cfg, err := launcher.LaunchCommands(dir)
+	spec, err := fallbackSpec(dir, n, w, harness, pane.Backend)
 	if err != nil {
 		return "", "", err
-	}
-	// The new agent starts with the model and effort the phone group asked for.
-	tuning := harnesskit.LoadLaunchTuning(d)
-	if !tuning.FollowsWordRules() {
-		return "", "", errors.New("the session's saved model or effort is not one walkie can pass on; fix or remove " + harnesskit.LaunchModelFile + " and " + harnesskit.LaunchEffortFile + " in its folder")
-	}
-	argv, why := harnesskit.TunedCommand(cfg, harness, pane.Backend, tuning)
-	if why != "" {
-		return "", "", errors.New(why)
-	}
-	cfg.Commands[harness] = argv
-	spec, err := launcher.AgentSpec(cfg, harness, w.Root, w.ID, strings.TrimSpace(statedir.SessionFile(d, statedir.RoleFile)), "")
-	if err != nil {
-		return "", "", err
-	}
-	spec.Env["WALKIE_SESSION"] = strconv.Itoa(n)
-	// The daemon's PATH is too short to find a harness.
-	if path := launcher.LoadLoginPath(dir); path != "" {
-		spec.Env["PATH"] = path
 	}
 	place, err := FallbackPlace(ctx, dir, w, backend, pane.Backend)
 	if err != nil {
 		return "", "", err
 	}
+	// The claim comes last, so a /new refused above leaves none behind.
+	if spec.Env[TakeoverEnv], err = claimForFallback(dir, n); err != nil {
+		return "", "", err
+	}
 	// The old watcher keeps answering for the old agent until the new one is proved. A message
 	// that comes in during the launch still reaches a live agent, so nothing is lost.
-	res, err := backend.Launch(ctx, place, spec)
+	res, rec, err := launchProved(ctx, backend, place, spec, harness)
 	if err != nil {
-		return "", "", unprovedLaunch(res, err)
-	}
-	// A Ghostty tab starts the agent after its launch answers, so that backend is asked for the
-	// process once it runs. Every other launch names it already.
-	pid := terminals.LaunchedPID(ctx, backend, res, ownership.HarnessPrograms[harness])
-	rec := ownership.Record{Pid: pid, Start: ownership.LaunchedStart(pid)}
-	if rec.Pid <= 0 || rec.Start == 0 {
-		return "", "", unprovedLaunch(res, errors.New("the new agent started, but walkie could not prove its process"))
+		// The old agent keeps the session and the new one can never take it. Its claim is spent,
+		// so the hooks let it ask the user. A claim that cannot be spent still ends after its 10
+		// minutes, so that error changes nothing.
+		_, _ = UseTakeoverClaim(dir, spec.Env[TakeoverEnv], time.Now())
+		return "", "", err
 	}
 	clienv.StopWatcherWithReason(&clienv.Env{Dir: dir}, n, fmt.Sprintf("WATCHER STOPPED: /new moved session #%d to a new agent", n))
 	data, _ := json.Marshal(rec)
@@ -90,6 +73,69 @@ func LaunchFallback(ctx context.Context, dir string, n int, d, wsID, harness str
 		return "", "", err
 	}
 	return res.Terminal, place.Socket, nil
+}
+
+// launchProved starts the new agent and gives its process. An agent whose process walkie cannot
+// prove is an error.
+func launchProved(ctx context.Context, backend terminals.Backend, place workspaces.TerminalPlace, spec terminals.LaunchSpec, harness string) (terminals.LaunchResult, ownership.Record, error) {
+	res, err := backend.Launch(ctx, place, spec)
+	if err != nil {
+		return res, ownership.Record{}, unprovedLaunch(res, err)
+	}
+	// A Ghostty tab starts the agent after its launch answers, so that backend is asked for the
+	// process once it runs. Every other launch names it already.
+	pid := terminals.LaunchedPID(ctx, backend, res, ownership.HarnessPrograms[harness])
+	rec := ownership.Record{Pid: pid, Start: ownership.LaunchedStart(pid)}
+	if rec.Pid <= 0 || rec.Start == 0 {
+		return res, ownership.Record{}, unprovedLaunch(res, errors.New("the new agent started, but walkie could not prove its process"))
+	}
+	return res, rec, nil
+}
+
+// fallbackSpec is how the new agent for session n starts: its command, folder and variables.
+// The caller adds the claim's token.
+func fallbackSpec(dir string, n int, w workspaces.Workspace, harness, terminal string) (terminals.LaunchSpec, error) {
+	d := statedir.SessionDir(dir, n)
+	cfg, err := launcher.LaunchCommands(dir)
+	if err != nil {
+		return terminals.LaunchSpec{}, err
+	}
+	// The new agent starts with the model and effort the phone group asked for.
+	tuning := harnesskit.LoadLaunchTuning(d)
+	if !tuning.FollowsWordRules() {
+		return terminals.LaunchSpec{}, errors.New("the session's saved model or effort is not one walkie can pass on; fix or remove " + harnesskit.LaunchModelFile + " and " + harnesskit.LaunchEffortFile + " in its folder")
+	}
+	argv, why := harnesskit.TunedCommand(cfg, harness, terminal, tuning)
+	if why != "" {
+		return terminals.LaunchSpec{}, errors.New(why)
+	}
+	cfg.Commands[harness] = argv
+	spec, err := launcher.AgentSpec(cfg, harness, w.Root, w.ID, strings.TrimSpace(statedir.SessionFile(d, statedir.RoleFile)), "")
+	if err != nil {
+		return terminals.LaunchSpec{}, err
+	}
+	spec.Env["WALKIE_SESSION"] = strconv.Itoa(n)
+	// The daemon's PATH is too short to find a harness.
+	if path := launcher.LoadLoginPath(dir); path != "" {
+		spec.Env["PATH"] = path
+	}
+	return spec, nil
+}
+
+// claimForFallback saves a takeover claim on session n and gives its token. The hooks hold the
+// new agent back while the claim waits. The claim ends when that agent's start gives the
+// session a new harness id, or after 10 minutes.
+func claimForFallback(dir string, n int) (string, error) {
+	token, err := NewLaunchToken()
+	if err != nil {
+		return "", fmt.Errorf("cannot make a claim for the new agent: %w", err)
+	}
+	id := strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(dir, n), "harness-id"))
+	claim := TakeoverClaim{Token: token, Session: n, HarnessID: id, MadeAt: time.Now()}
+	if err := SaveTakeoverClaim(dir, claim); err != nil {
+		return "", fmt.Errorf("cannot save the claim for the new agent: %w", err)
+	}
+	return token, nil
 }
 
 // UnprovedLaunch is the error for a launch that made a terminal walkie cannot prove. An agent may
