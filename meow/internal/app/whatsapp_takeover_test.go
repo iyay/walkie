@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -342,6 +343,7 @@ func TestWhatsAppTakeoverFinish(t *testing.T) {
 		if resp := r.s.handle(wire.Request{Cmd: "takeoverdone", Parts: map[string]string{"session": strconv.Itoa(n), "token": "a1b2c3d4e5f6", "asked": asked}}); !resp.OK {
 			t.Fatalf("takeoverdone: %+v", resp)
 		}
+		r.s.posts.Wait()
 	}
 	done := func(t *testing.T, r *tkCmdRig, n int, harness string) {
 		t.Helper()
@@ -377,6 +379,28 @@ func TestWhatsAppTakeoverFinish(t *testing.T) {
 		}
 		if said != 1 {
 			t.Fatalf("the finished line went out %d times, want once", said)
+		}
+	})
+
+	// The new agent's first effort can reach the disk after its start. Only the line waits for it.
+	t.Run("the line waits for an effort that comes late, and the pin does not", func(t *testing.T) {
+		r, _, _ := takeoverLaunchRig(t)
+		d := statedir.SessionDir(r.s.dir, 1)
+		statedir.WriteFile(filepath.Join(d, "pin-text"), "[tmux] skills\n\n- *Session ID:* #1\n- *Model:* old-model\n\nReply here to give orders.\n"+launcher.PinLastLine+"\n")
+		statedir.WriteFile(filepath.Join(d, "harness-id"), effortConversation+"\n")
+		t.Setenv("HOME", t.TempDir())
+		pinned := false
+		r.s.effortPause = func() bool {
+			pinned = strings.Contains(statedir.SessionFile(d, "pin-text"), "- *Model:* Opus 5.5\n")
+			claudeRuns(t, effortConversation, "max")
+			return true
+		}
+		doneWith(t, r, 1, "Claude Code", "Opus 5.5\n", "high")
+		if !pinned {
+			t.Fatal("the new pin waited for the effort")
+		}
+		if got := textsTo(t, r.s, r.wa, r.chat); !slices.Contains(got, "*walkie:* Session #1 taken over by Claude Code · Opus 5.5 · max (asked high).") {
+			t.Fatalf("the group heard %q, want the effort that came late", got)
 		}
 	})
 

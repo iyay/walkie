@@ -43,7 +43,15 @@ func MakeGroup(c *clienv.Env, ctx context.Context, n int, label, d string, ident
 		for _, note := range savedNotes {
 			fmt.Fprint(c.Err, note)
 		}
-		return JoinAnnouncement(c, n, d, wsID)
+		had := statedir.SessionFile(d, "group")
+		if err := JoinAnnouncement(c, n, d, wsID); err != nil {
+			return err
+		}
+		// A dispatcher that takes its role back still talks where it did, so nothing started there.
+		if statedir.SessionFile(d, "group") != had {
+			tellSessionStarted(c, n, "")
+		}
+		return nil
 	}
 	var made daemonapi.Response
 	phone, bound := chatgroups.BoundGroup(c, wsID)
@@ -187,5 +195,7 @@ func MakeGroup(c *clienv.Env, ctx context.Context, n int, label, d string, ident
 	if pinEr != nil || !pinned.OK {
 		fmt.Fprintf(c.Err, "session #%d: status pin failed: %s\n", n, pinned.Error)
 	}
+	// Only a group made on the phone comes with an effort, and it is empty for any other.
+	tellSessionStarted(c, n, phone.Effort)
 	return nil
 }

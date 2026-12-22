@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// effortSep sits between a model and its effort, like "Opus 5.6 · xhigh".
-const effortSep = " · "
+// EffortSep sits between a model and its effort, like "Opus 5.6 · xhigh".
+const EffortSep = " · "
 
 // effortLine holds the fields the harnesses write their effort in.
 type effortLine struct {
@@ -118,11 +118,11 @@ func knownEffort(word string) string {
 // SplitEffort parts a text like "Opus 5.6 · xhigh" into the model and the effort word at its end.
 // A text that ends in no effort word is all model.
 func SplitEffort(text string) (model, effort string) {
-	i := strings.LastIndex(text, effortSep)
+	i := strings.LastIndex(text, EffortSep)
 	if i < 0 {
 		return text, ""
 	}
-	if effort = knownEffort(text[i+len(effortSep):]); effort == "" {
+	if effort = knownEffort(text[i+len(EffortSep):]); effort == "" {
 		return text, ""
 	}
 	return text[:i], effort
@@ -134,5 +134,5 @@ func WithEffort(text, effort string) string {
 	if effort == "" {
 		return model
 	}
-	return model + effortSep + effort
+	return model + EffortSep + effort
 }

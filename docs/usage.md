@@ -2,7 +2,7 @@
 
 ## Start a session
 
-Type `/walkie` in the agent. It registers the session, makes its session group and starts the watcher. The pin is the only message it sends; a failed start says why. A harness session that already owns a session gets that number back; `--new` makes a new one.
+Type `/walkie` in the agent. It registers the session, makes its session group and starts the watcher. It sends the pin and one line that names the agent, its model and its effort; a failed start says why. A harness session that already owns a session gets that number back; `--new` makes a new one.
 
 ## Take over a stopped session
 

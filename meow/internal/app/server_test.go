@@ -466,6 +466,10 @@ func newTestServer(t *testing.T) (*server, *fakeWA, string) {
 	s.deleteAgain = time.Hour
 	// No test waits two minutes for the no-reader check; the tests for it fire it by hand.
 	s.unwatchedTimer = func(time.Duration, func()) {}
+	// Every start would add a line to its group. The tests for that line turn it on, and none of
+	// them waits a real second for an effort.
+	s.sayStarted = func(int, string) {}
+	s.effortPause = func() bool { return true }
 	s.notify = func(text string) { os.WriteFile(notes, []byte(text), 0600) }
 	s.exit = func(int) { t.Fatal("daemon stopped") }
 	// A session rename can still wait for an idle pane when a test ends. It must end before the

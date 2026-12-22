@@ -83,7 +83,7 @@ func (r *tkStartRig) startAs(t *testing.T, harness, token string) (int, string, 
 
 // effortConversation is a conversation id in the shape Claude Code gives, which walkie needs
 // before it reads the record of one.
-const effortConversation = "0a1b2c3d-0000-4000-8000-00000000abcd"
+const effortConversation = "a1b2c3d4-aaaa-4bbb-8ccc-dddddddddddd"
 
 // claudeRuns makes Claude Code's own record say the conversation runs this effort. It uses a
 // home of its own, so no test reads the real one.

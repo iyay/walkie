@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const effortTestID = "0a1b2c3d-0000-4000-8000-00000000abcd"
+const effortTestID = "a1b2c3d4-aaaa-4bbb-8ccc-dddddddddddd"
 
 // effortFiles is where each harness keeps the record of effortTestID, under the test home. The
 // Codex home is the folder codex in it.

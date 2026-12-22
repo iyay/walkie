@@ -147,6 +147,12 @@ type server struct {
 	side sideQuestions
 	// unwatchedTimer runs f once d has passed. A test replaces it, so no test waits two minutes.
 	unwatchedTimer func(d time.Duration, f func())
+	// sayStarted tells a group which agent started in it, in the background. A field, since most
+	// tests start sessions and count only the messages they are about.
+	sayStarted func(n int, asked string)
+	// effortPause is the pause between two looks for an effort. It says no once the daemon stops.
+	// A test replaces it, so none waits for real.
+	effortPause func() bool
 }
 
 func newServer(dir, phone string, wa whatsapp.Service, limit *delivery.Limiter) *server {
@@ -159,6 +165,8 @@ func newServer(dir, phone string, wa whatsapp.Service, limit *delivery.Limiter) 
 	s.background = func(f func()) { go f() }
 	s.side.limit = sideQuestionLimit
 	s.unwatchedTimer = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
+	s.sayStarted = s.tellStarted
+	s.effortPause = s.pauseForEffort
 	s.codexExit = newCodexExitCoordinator(dir, s.quit)
 	return s
 }
@@ -638,6 +646,8 @@ func (s *server) handleLocked(ctx context.Context, r wire.Request) daemonapi.Res
 		return s.takeoverStop(ctx, r)
 	case "takeoverdone":
 		return s.takeoverDone(r)
+	case "sessionstarted":
+		return s.sessionStarted(r)
 	case "groupcreate":
 		// Status and resolution run under the same lock as everything else: reading the guard
 		// or resolving an attempt must never race a create.

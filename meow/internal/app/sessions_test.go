@@ -3609,8 +3609,9 @@ func TestStartSendsSetupInParallel(t *testing.T) {
 				if !d.together {
 					t.Fatalf("photo, link and pin did not arrive together: %v", d.seen)
 				}
-				if len(d.seen) != len(first)+3 {
-					t.Fatalf("daemon saw %v, want %v then the three setup requests", d.seen, first)
+				// The line that says what started comes under the pin, so it is asked for last.
+				if len(d.seen) != len(first)+4 || d.seen[len(d.seen)-1] != "sessionstarted" {
+					t.Fatalf("daemon saw %v, want %v, the three setup requests, then sessionstarted", d.seen, first)
 				}
 				for i, cmd := range first {
 					if d.seen[i] != cmd {

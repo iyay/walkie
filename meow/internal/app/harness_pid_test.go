@@ -128,7 +128,7 @@ func TestStartSavesTheIntroFolderAndModel(t *testing.T) {
 		9500000:     {ppid: 9500001, command: "/bin/zsh -c walkie start", start: lstart(at)},
 		9500001:     {ppid: 1, command: "claude", start: lstart(at)},
 	})
-	code, out, errOut := runTestCLI(t, dir, "start", "--model", "opus · max", "work")
+	code, out, errOut := runTestCLI(t, dir, "start", "--model", "opus", "work")
 	if code != 0 || strings.TrimSpace(out) != "1" {
 		t.Fatalf("start exit %d, printed %q (%q)", code, out, errOut)
 	}
@@ -136,7 +136,7 @@ func TestStartSavesTheIntroFolderAndModel(t *testing.T) {
 	if got := readSessionFile(t, dir, 1, "start-dir"); got != cwd+"\n" {
 		t.Fatalf("start-dir %q, want %q", got, cwd)
 	}
-	if got := readSessionFile(t, dir, 1, "model"); got != "opus · max\n" {
+	if got := readSessionFile(t, dir, 1, "model"); got != "opus\n" {
 		t.Fatalf("model %q", got)
 	}
 }

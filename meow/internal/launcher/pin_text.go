@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"walkie/internal/harnesskit"
 	"walkie/internal/harnessrt"
 	"walkie/internal/statedir"
 	"walkie/internal/terminals"
@@ -42,7 +43,7 @@ func DispatcherPinText(n int, name, project, runsIn, dir, model string) string {
 // PinText is the one message a new session's group gets. The first line is a tag of where the
 // agent runs and the project: the group name holds the word and number, and a bullet names the
 // harness. The bullet lines carry what the user asks a session for, and the last two say how to
-// use the group, since no other start message comes.
+// use the group.
 func PinText(n int, name, harness, project, runsIn, dir, branch, model string) string {
 	return "[" + pinTag(runsIn) + "] " + project + "\n\n" +
 		"- *Session ID:* " + pinSessionID(n, name) + "\n" +
@@ -140,13 +141,10 @@ const PinLastLine = "Send `?` for status, `/resume` to wake a paused session, or
 // /new, so this line is swapped for PinLastLine there.
 const OldPinLastLine = "Send ? for status, or resume to wake a paused session."
 
-// effortSep sits between the model and the effort level, like "opus · max".
-const effortSep = " · "
-
-// PinModel is the model alone. The effort a harness reports is not reliable, so a pin never
-// shows it.
+// PinModel is the model alone. A pin never changes and an effort often does, so the effort goes in
+// the line after the pin.
 func PinModel(model string) string {
-	m, _, _ := strings.Cut(model, effortSep)
+	m, _, _ := strings.Cut(model, harnesskit.EffortSep)
 	return m
 }
 

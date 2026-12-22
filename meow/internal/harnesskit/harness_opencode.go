@@ -337,7 +337,7 @@ func openCodeModelAt(service OpenCodeService, client *http.Client, id string) (s
 	if model.Variant == "" {
 		return model.ID, nil
 	}
-	return model.ID + " · " + model.Variant, nil
+	return model.ID + EffortSep + model.Variant, nil
 }
 
 // OpenCodeModelFor reads the model of the OpenCode session a start is bound to. It is a

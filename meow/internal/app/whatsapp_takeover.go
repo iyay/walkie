@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"walkie/internal/chatgroups"
 	"walkie/internal/daemonapi"
 	"walkie/internal/delivery"
-	"walkie/internal/harnesskit"
 	"walkie/internal/harnessrt"
 	"walkie/internal/launcher"
 	"walkie/internal/lifecycle"
@@ -138,12 +136,7 @@ func (s *server) takeoverDone(r wire.Request) daemonapi.Response {
 	if !s.takeovers.End(n, r.Parts["token"]) {
 		return daemonapi.Fail(fmt.Sprintf("no takeover of #%d waits on that claim", n))
 	}
-	// The asked effort comes from the request and ends up in the group, so only a known effort
-	// word is kept. Any other value is dropped.
-	asked := r.Parts["asked"]
-	if !slices.Contains(harnesskit.EffortWords, asked) {
-		asked = ""
-	}
+	asked := askedEffort(r)
 	// The pin and the notice are sends of their own, which take the lock this request holds,
 	// so they run once it is let go.
 	return daemonapi.Response{After: func() daemonapi.Response {
@@ -164,24 +157,6 @@ func takeoverPin(saved, harness, model string) string {
 	}
 	body := queue.WithLine(saved, codingAgentPrefix, harness)
 	return queue.WithModelOnly(queue.WithLine(body, queue.ModelPrefix, model))
-}
-
-// takeoverNotice is the line that tells a group its takeover is done. It names the model only
-// when walkie knows it. It says what the user asked for only when the model ends in another
-// effort word: with no effort word there, walkie cannot tell what runs, so it claims no mismatch.
-func takeoverNotice(n int, harness, model, asked string) string {
-	text := fmt.Sprintf("*walkie:* Session #%d taken over by %s", n, harness)
-	model = brief.Line(model)
-	if model == "" || model == "unknown" {
-		return text + "."
-	}
-	text += " · " + model
-	parts := strings.Split(model, " · ")
-	runs := strings.ToLower(strings.TrimSpace(parts[len(parts)-1]))
-	if asked != "" && asked != runs && slices.Contains(harnesskit.EffortWords, runs) {
-		text += " (asked " + asked + ")"
-	}
-	return text + "."
 }
 
 // finishTakeover shows the new agent in session n's group: the intro pinned again with its
@@ -224,9 +199,7 @@ func (s *server) finishTakeover(n int, asked string) {
 		s.mu.Unlock()
 		cancel()
 	}
-	if r := s.handle(wire.Request{Cmd: "send", To: group, Text: takeoverNotice(n, harness, statedir.SessionFile(d, "model"), asked)}); !r.OK {
-		fmt.Fprintln(os.Stderr, "walkie: takeover notice:", r.Error)
-	}
+	s.tellRunning(n, "taken over by", asked)
 }
 
 // takeoverLaunchable refuses a harness whose launch cannot carry the takeover. OpenCode starts
