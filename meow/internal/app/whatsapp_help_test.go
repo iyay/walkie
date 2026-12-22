@@ -48,7 +48,7 @@ func TestHelpInASessionGroupListsItsWords(t *testing.T) {
 			t.Fatalf("%q queued %+v", word, got)
 		}
 		text := lastLine(wa)
-		for _, want := range []string{"?", "/stop", "/resume", "/close", "/exit", "/hold", "/send", "/cancel", "/new", "/rename [name]", "/help", "allow", "deny", "👍"} {
+		for _, want := range []string{"?", "/stop", "/resume", "/close", "/exit", "/hold", "/send", "/cancel", "/new", "/rename [name]", "/btw <question>", "/help", "allow", "deny", "👍"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("%q: help lacks %q: %q", word, want, text)
 			}
@@ -59,7 +59,7 @@ func TestHelpInASessionGroupListsItsWords(t *testing.T) {
 // sessionHelpWithWorkspace is the whole help a Claude Code session in a workspace gets with
 // feedback off. The test compares it whole, so the old one-wall text cannot come back.
 const sessionHelpWithWorkspace = "*Commands*\n" +
-	"Send the word alone. Each word also works without its slash, except `/rename`, `/context`, `/compact` and `/takeover`.\n" +
+	"Send the word alone. Each word also works without its slash, except `/rename`, `/context`, `/compact`, `/btw` and `/takeover`.\n" +
 	"- `?` asks the agent for a short status.\n" +
 	"- `/stop` pauses this session; the group stays.\n" +
 	"- `/resume` wakes a paused session.\n" +
@@ -69,6 +69,7 @@ const sessionHelpWithWorkspace = "*Commands*\n" +
 	"- `/rename [name]` renames this session everywhere; with no name walkie picks a new word. It needs the slash.\n" +
 	"- `/context` shows how full the agent's context is. It needs the slash.\n" +
 	"- `/compact [instructions]` compacts the agent's context once it is idle. It needs the slash.\n" +
+	"- `/btw <question>` asks a copy of this conversation; the agent keeps working and does not see it. It needs the slash.\n" +
 	"- `/help` shows this list.\n" +
 	"- `/steer <message>` stops the agent's current work and sends this now.\n" +
 	"- Anything else goes to the agent as an order.\n" +
@@ -118,7 +119,7 @@ func TestSessionHelpWithNoWorkspaceStartsFromTheTerminal(t *testing.T) {
 	got := sessionHelp("Claude Code", false, false)
 	head, _, _ := strings.Cut(sessionHelpWithWorkspace, "*Group/Harness Session*")
 	// /takeover is shown only with a workspace, so the except line leaves it out.
-	head = strings.Replace(head, ", `/compact` and `/takeover`", " and `/compact`", 1)
+	head = strings.Replace(head, ", `/btw` and `/takeover`", " and `/btw`", 1)
 	want := head + "*Group/Harness Session*\n- Run `walkie up` in the new agent's terminal."
 	if got != want {
 		t.Fatalf("help:\n%s\nwant:\n%s", got, want)
@@ -236,13 +237,13 @@ func TestHelpInTheAnnouncement(t *testing.T) {
 	never := []string{"`/close`", "`/rename", "*Gestures/Actions*", "Swipe reply"}
 	rows := []row{
 		{name: "Claude Code with feedback", harnessFile: "claude code", record: "OpenCode", feedback: true,
-			has: []string{"`/new`", "`/context`", "`/compact [instructions]`", "`/steer <message>`", "`/feedback <your thoughts>`"}},
+			has: []string{"`/new`", "`/context`", "`/compact [instructions]`", "`/btw <question>`", "`/steer <message>`", "`/feedback <your thoughts>`"}},
 		{name: "Claude Code without feedback", harnessFile: "Claude Code", record: "Codex",
-			has: []string{"`/new`", "`/context`", "`/compact [instructions]`", "`/steer <message>`"}, lacks: []string{"`/feedback"}},
+			has: []string{"`/new`", "`/context`", "`/compact [instructions]`", "`/btw <question>`", "`/steer <message>`"}, lacks: []string{"`/feedback"}},
 		{name: "Codex takes /new only", harnessFile: "codex", record: "Claude Code", feedback: true,
-			has: []string{"`/new`", "`/feedback <your thoughts>`"}, lacks: []string{"`/context`", "`/compact", "`/steer"}},
+			has: []string{"`/new`", "`/feedback <your thoughts>`"}, lacks: []string{"`/context`", "`/compact", "`/btw", "`/steer"}},
 		{name: "OpenCode takes none of them", harnessFile: "opencode", record: "Claude Code",
-			lacks: []string{"`/new`", "`/context`", "`/compact", "`/steer", "`/feedback"}},
+			lacks: []string{"`/new`", "`/context`", "`/compact", "`/btw", "`/steer", "`/feedback"}},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
@@ -373,6 +374,9 @@ func bareWordCaught(t *testing.T, word string) bool {
 			t.Fatal(err)
 		}
 		return s.isWake(m, delivery.Routed{Kind: "ORDER", N: 1, Text: word})
+	case "btw":
+		_, ok := sideQuestionWord(m)
+		return ok
 	case "feedback":
 		// The feedback check is a server method, so send the word and see if it reached the queue.
 		s, _, dir, g := helpRig(t, "Claude Code")

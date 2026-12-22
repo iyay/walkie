@@ -93,7 +93,7 @@ Managed Codex launches use `--no-daemon` only when Codex supports it; the walkie
 
 ## Words walkie answers in a group
 
-Send `/help` alone to list every word; the full list is in [Commands](commands.md). The reply never reaches the agent. Words work with or without the slash, except `?` and `keluar` (no slash) and `/rename`, `/context`, `/compact` and `/takeover` (slash only).
+Send `/help` alone to list every word; the full list is in [Commands](commands.md). The reply never reaches the agent. Words work with or without the slash, except `?` and `keluar` (no slash) and `/rename`, `/context`, `/compact`, `/btw` and `/takeover` (slash only).
 
 | Word | Result |
 |---|---|
@@ -101,6 +101,7 @@ Send `/help` alone to list every word; the full list is in [Commands](commands.m
 | `/rename [name]` | Renames the session everywhere; with no name, walkie picks one |
 | `/context` | Claude Code: how full the context is, like `Context: 102k / 200k (50%)` |
 | `/compact [instructions]` | Claude Code: types `/compact` into the idle agent's pane |
+| `/btw <question>` | Claude Code: a read-only copy of the conversation answers; the agent keeps working and does not see it |
 
 `/new` resets an idle Codex CLI in its own tab. It needs a tmux or Rex pane walkie owns and reads, with no draft, dialog, running turn or pending `/hold` package. See [Codex instructions](../references/codex.md#new-conversation-in-the-same-tab).
 

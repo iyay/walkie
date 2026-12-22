@@ -40,9 +40,9 @@ func sessionHelp(harness string, feedback, workspace bool) string {
 		commands = append(commands, "- `/new` starts a fresh conversation for the agent.")
 	}
 	commands = append(commands, "- `/rename [name]` renames this session everywhere; with no name walkie picks a new word. It needs the slash.")
-	// Only Claude Code transcripts are read for now.
+	// Only Claude Code transcripts are read for now, and only its conversations can be copied.
 	if harness == "Claude Code" {
-		commands = append(commands, "- `/context` shows how full the agent's context is. It needs the slash.", "- `/compact [instructions]` compacts the agent's context once it is idle. It needs the slash.")
+		commands = append(commands, "- `/context` shows how full the agent's context is. It needs the slash.", "- `/compact [instructions]` compacts the agent's context once it is idle. It needs the slash.", "- `/btw <question>` asks a copy of this conversation; the agent keeps working and does not see it. It needs the slash.")
 	}
 	if feedback {
 		commands = append(commands, "- `/feedback <your thoughts>` sends feedback to the maintainer.")
@@ -72,12 +72,12 @@ func sessionHelp(harness string, feedback, workspace bool) string {
 }
 
 // slashOnlyWords names the words this help shows that the daemon reads only with their slash,
-// like "`/rename`, `/context` and `/compact`". The rest of the help shows each of them under
+// like "`/rename`, `/context`, `/compact` and `/btw`". The rest of the help shows each of them under
 // the same rule, so a word is named here only where it is shown.
 func slashOnlyWords(harness string, workspace bool) string {
 	words := []string{"`/rename`"}
 	if harness == "Claude Code" {
-		words = append(words, "`/context`", "`/compact`")
+		words = append(words, "`/context`", "`/compact`", "`/btw`")
 	}
 	if workspace {
 		words = append(words, "`/takeover`")
@@ -136,9 +136,9 @@ func announcementHelp(harness string, feedback bool) string {
 	lines = append(lines,
 		"- `/stop` pauses the dispatcher; `/resume` wakes it.",
 		"- `/exit` removes this workspace, every group and the community. Send it twice.")
-	// Only Claude Code transcripts are read for now.
+	// Only Claude Code transcripts are read for now, and only its conversations can be copied.
 	if harness == "Claude Code" {
-		lines = append(lines, "- `/context` shows how full the dispatcher's context is. It needs the slash.", "- `/compact [instructions]` compacts the dispatcher's context once it is idle. It needs the slash.")
+		lines = append(lines, "- `/context` shows how full the dispatcher's context is. It needs the slash.", "- `/compact [instructions]` compacts the dispatcher's context once it is idle. It needs the slash.", "- `/btw <question>` asks a copy of the dispatcher; the dispatcher keeps working and does not see it. It needs the slash.")
 	}
 	if feedback {
 		lines = append(lines, "- `/feedback <your thoughts>` sends feedback to the maintainer.")

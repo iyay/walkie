@@ -113,6 +113,7 @@ These are not terminal commands. Send each one as its own WhatsApp message in a 
 | `/rename [name]` | Renames the session everywhere. With no name walkie picks one. Needs the slash. |
 | `/context` | Claude Code: shows how full the agent's context is. Needs the slash. |
 | `/compact [instructions]` | Claude Code: compacts the context once the agent is idle. Needs the slash. |
+| `/btw <question>` | Claude Code: a read-only copy of the conversation answers. The agent keeps working and does not see the question. Needs the slash. |
 | `/steer <message>` | Claude Code in a tmux or Rex pane: stops the current turn and sends the message now. Anywhere else it waits as a normal message. |
 | `/hold`, `/send`, `/cancel` | Gather messages, then send them or drop them. |
 | `/feedback <text>` | Send your thoughts to the walkie team. |
