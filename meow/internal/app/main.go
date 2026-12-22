@@ -722,7 +722,6 @@ func eventHandler(s *server, cli *whatsmeow.Client, in *inbound, rec *recoveries
 			go wsops.AfterConnect(s.wa, s.dir)
 			// A link ask is a server call too, and it needs WhatsApp up.
 			go s.fillDispatcherLinks(linkTries)
-			s.clearLostSideQuestions()
 		case *events.JoinedGroup:
 			j := phoneGroupOf(v)
 			in.put(func() { s.onJoinedGroup(j) })

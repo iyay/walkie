@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,11 +91,14 @@ func TestAskCopy(t *testing.T) {
 		if out, err := exec.Command("git", "-C", dir, "worktree", "add", "-q", tree, "-b", "build").CombinedOutput(); err != nil {
 			t.Fatalf("git worktree add: %v\n%s", err, out)
 		}
-		for _, question := range []string{
-			"which branch is this on?",
-			"-v",
-			"--dangerously-skip-permissions",
-			"it's \"$(touch pwned)\" `id`;\n\nand the next line",
+		for question, asked := range map[string]string{
+			"which branch is this on?":       "which branch is this on?",
+			"-v":                             "-v",
+			"--dangerously-skip-permissions": "--dangerously-skip-permissions",
+			"it's \"$(touch pwned)\" `id`;\n\nand the next line": "it's \"$(touch pwned)\" `id`;\n\nand the next line",
+			// claude would attach these files without asking anybody.
+			"@/etc/hosts and @\"/etc/a b\"\n@~/x": "@ /etc/hosts and @ \"/etc/a b\"\n@ ~/x",
+			"@@/etc/hosts":                        "@ @ /etc/hosts",
 		} {
 			bin := fakeClaude(t, answers)
 			got, err := AskCopy(context.Background(), SideQuestion{ID: "abc-123", Dir: dir, Path: bin + ":/usr/bin", Question: question})
@@ -111,7 +115,7 @@ func TestAskCopy(t *testing.T) {
 				t.Fatalf("%q: arguments\n%q\nwant\n%q", question, argv[:len(argv)-1], want)
 			}
 			// The fixed text comes first, so the question can never be read as the whole prompt.
-			if fixed, ok := strings.CutSuffix(prompt, "\n\n"+question); !ok || !strings.HasPrefix(fixed, "Side question from the user") {
+			if fixed, ok := strings.CutSuffix(prompt, "\n\n"+asked); !ok || !strings.HasPrefix(fixed, "Side question from the user") {
 				t.Fatalf("%q: prompt %q", question, prompt)
 			}
 			if got := strings.TrimSpace(wrote(t, bin, "pwd")); got != dir {
@@ -157,11 +161,17 @@ func TestAskCopy(t *testing.T) {
 		})
 	}
 
-	t.Run("a session folder that is gone is named", func(t *testing.T) {
-		gone := filepath.Join(t.TempDir(), "gone")
-		_, err := AskCopy(context.Background(), SideQuestion{ID: "abc-123", Dir: gone, Path: fakeClaude(t, answers), Question: "q"})
-		if err == nil || !strings.Contains(err.Error(), "gone") {
-			t.Fatalf("error %v, want one that names the folder", err)
+	// With no folder claude would run in the daemon's own, which can be /, and may read all of it.
+	t.Run("a session folder that is unset or gone is refused", func(t *testing.T) {
+		for _, dir := range []string{"", filepath.Join(t.TempDir(), "gone")} {
+			bin := fakeClaude(t, answers)
+			_, err := AskCopy(context.Background(), SideQuestion{ID: "abc-123", Dir: dir, Path: bin, Question: "q"})
+			if want := fmt.Sprintf("walkie cannot find this session's folder %q", dir); err == nil || err.Error() != want {
+				t.Fatalf("error %v, want %q", err, want)
+			}
+			if _, err := os.Stat(filepath.Join(bin, "argv")); err == nil {
+				t.Fatalf("claude ran with the folder %q", dir)
+			}
 		}
 	})
 

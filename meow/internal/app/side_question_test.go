@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -129,6 +131,7 @@ func TestSideQuestion(t *testing.T) {
 			m := c.msg
 			m.Chat, m.ID = g, "Q"
 			s.onMessage(m)
+			sendQueued(t, s, g)
 			noQuestionOpen(t, dir, 1)
 			var queued []string
 			for _, item := range readQueue(t, dir, 1) {
@@ -167,6 +170,7 @@ func TestSideQuestion(t *testing.T) {
 		s.background = func(f func()) { f() }
 		giveClaude(t, dir, 2, echoQuestion)
 		s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "Q", Text: "/btw which branch?"})
+		sendQueued(t, s, ws.Announcement)
 		if got := lastLine(wa); got != "text "+ws.Announcement+" *btw:* which branch?" {
 			t.Fatalf("reply %q", got)
 		}
@@ -183,6 +187,7 @@ func TestSideQuestion(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "Q", Text: "/btw which branch?"})
+		sendQueued(t, s, ws.Announcement)
 		if len(wa.sentLines()) != 0 {
 			t.Fatalf("answered %q", wa.sentLines())
 		}
@@ -192,23 +197,32 @@ func TestSideQuestion(t *testing.T) {
 		s, wa, dir, g := helpRig(t, "Claude Code")
 		giveClaude(t, dir, 1, `printf '{"result":"%05000d"}' 0`)
 		s.onMessage(wire.InMsg{Chat: g, ID: "Q", Text: "/btw a long one"})
+		sendQueued(t, s, g)
 		text := strings.TrimPrefix(lastLine(wa), "text "+g+" ")
 		if n := utf8.RuneCountInString(text); n != wire.MaxText || !strings.HasPrefix(text, "*btw:* 000") || !strings.HasSuffix(text, "0…") {
 			t.Fatalf("%d characters that start with %.12q", n, text)
 		}
 	})
 
-	t.Run("an answer that waits in the outbox keeps its quote", func(t *testing.T) {
+	t.Run("an answer that comes while WhatsApp is down waits for it", func(t *testing.T) {
 		s, wa, dir, g := helpRig(t, "Claude Code")
 		giveClaude(t, dir, 1, echoQuestion)
-		s.limit = delivery.NewLimiter(0, 0, 0)
+		setOffline := func(off bool) {
+			wa.mu.Lock()
+			defer wa.mu.Unlock()
+			wa.offline = off
+		}
+		setOffline(true)
 		s.onMessage(wire.InMsg{Chat: g, ID: "Q", Text: "/btw which branch?"})
-		if len(wa.sentLines()) != 0 {
-			t.Fatalf("sent past the limit: %q", wa.sentLines())
+		if did, _ := s.sendNext(time.Now()); did || len(wa.sentLines()) != 0 {
+			t.Fatalf("sent with no link: %q", wa.sentLines())
 		}
-		if queued := sendQueued(t, s, g); len(queued) != 1 {
-			t.Fatalf("waiting: %+v", queued)
+		// The answer is not there yet, so a ✅ now would be a lie.
+		if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{g + " Q 💭"}) {
+			t.Fatalf("reactions while the answer waits %q", got)
 		}
+		setOffline(false)
+		s.sendNext(time.Now())
 		if got := lastLine(wa); got != "text "+g+" *btw:* which branch?" || len(wa.quotes) != 1 || wa.quotes[0].ID != "Q" {
 			t.Fatalf("reply %q with quotes %+v", got, wa.quotes)
 		}
@@ -217,15 +231,74 @@ func TestSideQuestion(t *testing.T) {
 		}
 	})
 
+	for name, breakIt := range map[string]func(s *server, wa *fakeWA){
+		"an answer WhatsApp keeps refusing": func(_ *server, wa *fakeWA) { wa.sendErr = errors.New("refused") },
+		"an answer WhatsApp never confirms": func(s *server, wa *fakeWA) {
+			wa.hang = true
+			s.sendCtx = func() (context.Context, context.CancelFunc) {
+				return context.WithTimeout(context.Background(), 20*time.Millisecond)
+			}
+		},
+	} {
+		t.Run(name+" leaves no mark", func(t *testing.T) {
+			s, wa, dir, g := helpRig(t, "Claude Code")
+			giveClaude(t, dir, 1, echoQuestion)
+			s.onMessage(wire.InMsg{Chat: g, ID: "Q", Text: "/btw which branch?"})
+			breakIt(s, wa)
+			for range outboxTries {
+				sendQueued(t, s, g)
+			}
+			if items, err := s.out.Items(g); err != nil || len(items) != 0 {
+				t.Fatalf("still waiting: %+v, %v", items, err)
+			}
+			if got := quietReactions(t, wa, 2); !slices.Equal(got, []string{g + " Q 💭", g + " Q "}) {
+				t.Fatalf("reactions %q", got)
+			}
+		})
+	}
+
+	t.Run("an answer the outbox cannot take leaves no mark", func(t *testing.T) {
+		s, wa, dir, g := helpRig(t, "Claude Code")
+		giveClaude(t, dir, 1, echoQuestion)
+		for i := range delivery.OutboxCap {
+			it := delivery.OutboxItem{ID: strconv.Itoa(i), Kind: delivery.OutboxText, Req: wire.Request{Cmd: "send", To: g, Text: "waits"}, Queued: time.Now()}
+			if _, err := s.out.Add(it); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.onMessage(wire.InMsg{Chat: g, ID: "Q", Text: "/btw which branch?"})
+		if got := quietReactions(t, wa, 2); !slices.Equal(got, []string{g + " Q 💭", g + " Q "}) {
+			t.Fatalf("reactions %q", got)
+		}
+		if _, err := os.Stat(filepath.Join(statedir.SessionDir(dir, 1), sideQuestionFile)); err != nil {
+			t.Fatalf("the next daemon cannot tell the group: %v", err)
+		}
+	})
+
+	t.Run("media and reactions are orders", func(t *testing.T) {
+		bytes := func(context.Context) ([]byte, error) { return nil, nil }
+		for i, m := range []wire.InMsg{
+			{Text: "/btw what is this?", Image: bytes},
+			{Text: "/btw what is this?", Voice: bytes},
+			{Text: "/btw what is this?", Attachment: &wire.Attachment{Kind: "document", Name: "a.txt"}},
+			{Text: "/btw what is this?", Kind: "reaction"},
+			{Text: "/btw what is this?", Target: "SENT1"},
+		} {
+			if question, ok := sideQuestionWord(m); ok {
+				t.Errorf("message %d was read as the question %q", i, question)
+			}
+		}
+	})
+
 	t.Run("a question while one runs is refused", func(t *testing.T) {
 		s, wa, dir, g := helpRig(t, "Claude Code")
-		done := make(chan struct{}, 3)
+		done := make(chan struct{}, 2)
 		s.background = func(f func()) { go func() { f(); done <- struct{}{} }() }
 		bin := giveClaude(t, dir, 1, `while [ ! -e "${0%/*}/go" ]; do /bin/sleep 0.01; done
 `+echoQuestion)
 		s.onMessage(wire.InMsg{Chat: g, ID: "Q1", Text: "/btw first"})
 		s.onMessage(wire.InMsg{Chat: g, ID: "Q2", Text: "/btw second"})
-		<-done
+		sendQueued(t, s, g)
 		if got := wa.sentLines(); !slices.Equal(got, []string{"text " + g + " /btw: still answering the last one; send this again after it."}) {
 			t.Fatalf("while the first runs: %q", got)
 		}
@@ -233,11 +306,13 @@ func TestSideQuestion(t *testing.T) {
 			t.Fatal(err)
 		}
 		<-done
+		sendQueued(t, s, g)
 		if got := lastLine(wa); got != "text "+g+" *btw:* first" {
 			t.Fatalf("the first got %q", got)
 		}
 		s.onMessage(wire.InMsg{Chat: g, ID: "Q3", Text: "/btw third"})
 		<-done
+		sendQueued(t, s, g)
 		if got := lastLine(wa); got != "text "+g+" *btw:* third" {
 			t.Fatalf("after the first ended: %q", got)
 		}
@@ -264,8 +339,8 @@ exec /bin/sleep 60`)
 	if err := syscall.Kill(pid, 0); err == nil {
 		t.Fatalf("the copy, process %d, outlived the daemon", pid)
 	}
-	if got := wa.sentLines(); len(got) != 0 {
-		t.Fatalf("sent %q while stopping", got)
+	if items, err := s.out.Items(g); err != nil || len(items) != 0 || len(wa.sentLines()) != 0 {
+		t.Fatalf("an answer while stopping: sent %q, waiting %+v, %v", wa.sentLines(), items, err)
 	}
 	if _, err := os.Stat(filepath.Join(statedir.SessionDir(dir, 1), sideQuestionFile)); err != nil {
 		t.Fatalf("the next daemon cannot know of the question: %v", err)
@@ -293,9 +368,9 @@ func TestSideQuestionLostInARestart(t *testing.T) {
 	if got := wa.sentLines(); !slices.Equal(got, []string{"text " + g + " /btw: walkie restarted before the answer came; send the question again."}) {
 		t.Fatalf("told %q", got)
 	}
-	// WhatsApp takes the 💭 off only once it is connected, and that can happen many times.
-	s.clearLostSideQuestions()
-	s.clearLostSideQuestions()
+	if len(wa.quotes) != 0 {
+		t.Fatalf("quoted a message whose text is not on record: %+v", wa.quotes)
+	}
 	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{g + " Q "}) {
 		t.Fatalf("reactions %q", got)
 	}

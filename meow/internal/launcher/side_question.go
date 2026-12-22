@@ -52,6 +52,11 @@ func AskCopy(ctx context.Context, q SideQuestion) (string, error) {
 	if !ok {
 		return "", ErrNoClaude
 	}
+	// The copy may read all of the folder it runs in. An unset one would be the daemon's own,
+	// which can be /.
+	if info, err := os.Stat(q.Dir); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("walkie cannot find this session's folder %q", q.Dir)
+	}
 	cmd := exec.CommandContext(ctx, program, sideQuestionArgs(q, workspaces.Worktrees(ctx, q.Dir))...)
 	cmd.Dir = q.Dir
 	cmd.Env = append(slices.DeleteFunc(withoutSessionVars(os.Environ()), func(kv string) bool {
@@ -88,8 +93,14 @@ func AskCopy(ctx context.Context, q SideQuestion) (string, error) {
 		return "", context.Cause(ctx)
 	}
 	fmt.Fprintf(os.Stderr, "walkie: side question: %v\n%s\n%s\n", err, stdout.String(), stderr.String())
+	return "", whyNoAnswer(answer, stderr.String(), err)
+}
+
+// whyNoAnswer is one line for the user about a copy that ended without an answer: what it put
+// where the answer goes, else its last words on stderr, else why it never started.
+func whyNoAnswer(answer, stderr string, err error) error {
 	// Warnings come first on stderr and the reason it stopped comes last.
-	complaint := strings.TrimSpace(stderr.String())
+	complaint := strings.TrimSpace(stderr)
 	said := []string{answer, complaint[strings.LastIndex(complaint, "\n")+1:]}
 	// "exit status 1" tells the user nothing, but a copy that never started has its reason here.
 	if exit := (*exec.ExitError)(nil); err != nil && !errors.As(err, &exit) {
@@ -97,10 +108,10 @@ func AskCopy(ctx context.Context, q SideQuestion) (string, error) {
 	}
 	for _, reason := range said {
 		if reason != "" {
-			return "", errors.New(brief.Line(reason))
+			return errors.New(brief.Line(reason))
 		}
 	}
-	return "", errors.New("it gave no answer")
+	return errors.New("it gave no answer")
 }
 
 // sideQuestionArgs is the whole command line. The question is one argument after --, so no text
@@ -115,5 +126,8 @@ func sideQuestionArgs(q SideQuestion, trees []string) []string {
 	for _, tree := range trees {
 		args = append(args, "--add-dir", tree)
 	}
-	return append(args, "--", sideQuestionIntro+"\n\n"+q.Question)
+	// claude attaches the file an @path in the prompt names, and no hook or permission sees it. With
+	// a space after it the @ names nothing, and the copy has to ask for the file with Read.
+	question := strings.ReplaceAll(q.Question, "@", "@ ")
+	return append(args, "--", sideQuestionIntro+"\n\n"+question)
 }

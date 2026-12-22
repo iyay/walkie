@@ -237,18 +237,25 @@ func (s *server) tellReactionCap(chat string, recent []time.Time, limit int, now
 // and never jumps the queue. It closes no order and moves no 💭. Its id is listed for the
 // session first, so its echo never comes back as an order.
 func (s *server) queueNotice(chat, text string, now time.Time) {
+	if err := s.queueOwnText(chat, text, nil, now); err != nil {
+		fmt.Fprintln(os.Stderr, "walkie: notice:", err)
+	}
+}
+
+// queueOwnText is queueNotice for a caller that must know when the text could not be queued.
+// parts go with the text and are there again when the outbox sends it.
+func (s *server) queueOwnText(chat, text string, parts map[string]string, now time.Time) error {
 	id := s.wa.NewID()
 	if n := delivery.SessionOfChat(delivery.ReadSessions(s.dir, now), chat); n != 0 {
 		if err := delivery.RegisterSent(filepath.Join(s.dir, "sessions", strconv.Itoa(n)), id); err != nil {
-			fmt.Fprintln(os.Stderr, "walkie: notice: cannot register message:", err)
-			return
+			return fmt.Errorf("cannot register message: %w", err)
 		}
 	}
-	if _, err := s.out.Add(delivery.OutboxItem{ID: id, Kind: delivery.OutboxText, Req: wire.Request{Cmd: "send", To: chat, Text: text}, Queued: now}); err != nil {
-		fmt.Fprintln(os.Stderr, "walkie: notice: cannot queue:", err)
-		return
+	if _, err := s.out.Add(delivery.OutboxItem{ID: id, Kind: delivery.OutboxText, Req: wire.Request{Cmd: "send", To: chat, Text: text, Parts: parts}, Queued: now}); err != nil {
+		return fmt.Errorf("cannot queue: %w", err)
 	}
 	s.wakeOutbox()
+	return nil
 }
 
 // warnEmoji ends an item no agent message answers, so it goes on the user's own message.

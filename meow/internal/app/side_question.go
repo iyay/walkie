@@ -7,12 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"walkie/internal/brief"
+	"walkie/internal/delivery"
 	"walkie/internal/harnesskit"
 	"walkie/internal/installer"
 	"walkie/internal/launcher"
@@ -30,11 +30,12 @@ const sideQuestionLimit = 2 * time.Minute
 // the user's message, one per line, for the next daemon if this one stops before the answer.
 const sideQuestionFile = "btw"
 
-// The parts that carry the user's own message with an answer, so an answer that waits in the
-// outbox, even over a restart, still quotes it.
+// The parts of a reply to a /btw. They are saved with it in the outbox, so a reply that waits, even
+// over a restart, still quotes the question and still closes its mark.
 const (
-	quoteIDPart   = "quote-id"
-	quoteTextPart = "quote-text"
+	sideQuestionIDPart   = "btw-id"
+	sideQuestionTextPart = "btw-text" // what the quote shows; no quote without it
+	sideQuestionMarkPart = "btw-mark" // what takes the place of the 💭 once the reply is there
 )
 
 // sideQuestions holds what the daemon keeps for /btw.
@@ -42,24 +43,6 @@ type sideQuestions struct {
 	// runs lets one question run at a time per session.
 	runs  lifecycle.Runs
 	limit time.Duration // sideQuestionLimit, or less in a test
-
-	mu   sync.Mutex
-	lost []orderbook.ReactJob // the 💭 marks a stopped daemon left, taken off once WhatsApp is up
-}
-
-func (q *sideQuestions) addLost(mark orderbook.ReactJob) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.lost = append(q.lost, mark)
-}
-
-// takeLost hands each lost mark out once.
-func (q *sideQuestions) takeLost() []orderbook.ReactJob {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	lost := q.lost
-	q.lost = nil
-	return lost
 }
 
 // sideQuestionWord is the question of a /btw message, and whether the message is one. It needs
@@ -79,7 +62,7 @@ func sideQuestionWord(m wire.InMsg) (string, bool) {
 // catchSideQuestion answers a /btw for session n from a copy of its conversation, or says why it
 // cannot. The copy works in the background: the agent and the next messages do not wait for it.
 func (s *server) catchSideQuestion(n int, m wire.InMsg, question string) {
-	refuse := func(why string) { s.background(func() { s.groupNote(m.Chat, "/btw: "+why) }) }
+	refuse := func(why string) { s.replyToSideQuestion(m.Chat, "/btw: "+why, nil) }
 	harness := installer.CanonicalHarness(strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(s.dir, n), "harness")))
 	switch {
 	case harness != "Claude Code":
@@ -128,17 +111,32 @@ func (s *server) answerSideQuestion(n int, m wire.InMsg, question string) {
 	if err != nil {
 		text, mark = "/btw: "+sideQuestionFailure(err), orderbook.NoEmoji
 	}
-	r := s.handle(wire.Request{Cmd: "send", To: m.Chat, Text: text, Parts: map[string]string{
-		quoteIDPart: m.ID, quoteTextPart: orderbook.QuoteText(m.Text),
-	}})
-	if !r.OK {
-		// Nothing was said, so a ✅ would be a lie.
-		fmt.Fprintln(os.Stderr, "walkie: side question answer:", brief.Line(r.Error))
-		mark = orderbook.NoEmoji
+	parts := map[string]string{sideQuestionIDPart: m.ID, sideQuestionTextPart: orderbook.QuoteText(m.Text), sideQuestionMarkPart: mark}
+	if !s.replyToSideQuestion(m.Chat, text, parts) {
+		// The outbox is full or cannot be written. The record stays, so the next daemon tells the group.
+		s.queueReaction(orderbook.ReactJob{Chat: m.Chat, Target: m.ID, Emoji: orderbook.NoEmoji, Move: true})
+		return
 	}
-	// Move keeps the closing mark out of the hourly cap, or an answered question could look open.
-	s.queueReaction(orderbook.ReactJob{Chat: m.Chat, Target: m.ID, Emoji: mark, Move: true})
 	dropSideQuestionRecord(record)
+}
+
+// replyToSideQuestion hands a reply to the outbox and says whether it is safe there. A direct send
+// would lose it when WhatsApp is down for a moment; the outbox waits and tries again.
+func (s *server) replyToSideQuestion(chat, text string, parts map[string]string) bool {
+	if err := s.queueOwnText(chat, text, parts, time.Now()); err != nil {
+		fmt.Fprintln(os.Stderr, "walkie: side question reply:", err)
+		return false
+	}
+	return true
+}
+
+// closeSideQuestion puts mark where the 💭 of a question is, once its reply left the outbox. It does
+// nothing for any other item. Move keeps the mark out of the hourly cap, or an answered question
+// could look open.
+func (s *server) closeSideQuestion(it delivery.OutboxItem, mark string) {
+	if id := it.Req.Parts[sideQuestionIDPart]; id != "" {
+		s.queueReaction(orderbook.ReactJob{Chat: it.Req.To, Target: id, Emoji: mark, Move: true})
+	}
 }
 
 // Why a question gets no answer, apart from what claude itself says.
@@ -183,13 +181,13 @@ func cutToLimit(text string) string {
 	if utf8.RuneCountInString(text) <= wire.MaxText {
 		return text
 	}
-	return string([]rune(text)[:wire.MaxText-1]) + "…"
+	return harnesskit.CutRunes(text, wire.MaxText-1) + "…"
 }
 
 // sideQuestionQuote is the quote an answer to a /btw carries: the user's own message.
 func sideQuestionQuote(sender string, r wire.Request) (wire.QuoteRef, bool) {
-	id := r.Parts[quoteIDPart]
-	return wire.QuoteRef{ID: id, Text: r.Parts[quoteTextPart], Sender: sender}, id != ""
+	text := r.Parts[sideQuestionTextPart]
+	return wire.QuoteRef{ID: r.Parts[sideQuestionIDPart], Text: text, Sender: sender}, text != ""
 }
 
 // tellLostSideQuestions runs once when the daemon starts, before any message comes in. Each
@@ -204,18 +202,12 @@ func (s *server) tellLostSideQuestions() {
 			continue
 		}
 		if chat, id, ok := strings.Cut(strings.TrimSpace(string(data)), "\n"); ok {
-			s.queueNotice(chat, "/btw: walkie restarted before the answer came; send the question again.", time.Now())
-			s.side.addLost(orderbook.ReactJob{Chat: chat, Target: id, Emoji: orderbook.NoEmoji, Move: true})
+			lost := map[string]string{sideQuestionIDPart: id, sideQuestionMarkPart: orderbook.NoEmoji}
+			if !s.replyToSideQuestion(chat, "/btw: walkie restarted before the answer came; send the question again.", lost) {
+				continue
+			}
 		}
 		dropSideQuestionRecord(record)
-	}
-}
-
-// clearLostSideQuestions takes the 💭 off the questions tellLostSideQuestions found. It runs each
-// time WhatsApp connects, since a reaction cannot go before that, and does its work once.
-func (s *server) clearLostSideQuestions() {
-	for _, mark := range s.side.takeLost() {
-		s.queueReaction(mark)
 	}
 }
 
