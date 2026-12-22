@@ -101,6 +101,19 @@ func claudeRuns(t *testing.T, id, effort string) {
 	}
 }
 
+// codexRuns makes the Codex record in this Codex home say the conversation runs this effort.
+func codexRuns(t *testing.T, home, id, effort string) {
+	t.Helper()
+	day := filepath.Join(home, "sessions", "2026", "12", "23")
+	if err := os.MkdirAll(day, 0700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"turn_context","payload":{"effort":"` + effort + `"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(day, "rollout-2026-12-23T04-00-00-"+id+".jsonl"), []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // numberFirst fails unless a finished takeover printed the bare session number as its first
 // line, and the moved line once after it. walkie up reads only that first line.
 func numberFirst(t *testing.T, out string) {

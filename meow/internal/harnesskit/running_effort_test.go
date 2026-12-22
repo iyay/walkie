@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -118,4 +119,21 @@ func TestRunningEffort(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Whatever bytes a harness left in its record, the effort is one walkie knows or none.
+func FuzzRunningEffort(f *testing.F) {
+	for _, line := range effortLines {
+		f.Add([]byte(line("high")))
+		f.Add([]byte(line("*huge*") + line("low")[:20]))
+	}
+	f.Add([]byte(`{"type":"turn_context","payload":null}` + "\n"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		for harness := range effortFiles {
+			home := saveEffortRecord(t, harness, string(data))
+			if got := RunningEffort(harness, effortTestID, filepath.Join(home, "codex")); got != "" && !slices.Contains(EffortWords, got) {
+				t.Fatalf("%s: read an effort walkie does not know: %q", harness, got)
+			}
+		}
+	})
 }

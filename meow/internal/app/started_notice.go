@@ -16,9 +16,9 @@ import (
 )
 
 // Claude Code writes its first effort only after the tool call that ran the start has ended. A
-// start takes a few seconds, so 30 looks, one second apart, cover a slow one too.
+// start takes a few seconds, so 30 seconds cover a slow one too.
 const (
-	effortLooks = 30
+	effortWait  = 30 * time.Second
 	effortPause = time.Second
 )
 
@@ -75,44 +75,60 @@ func readRunning(d string) runningAgent {
 // named says whether walkie knows the agent's model. A start that was told none saves "unknown".
 func (a runningAgent) named() bool { return a.model != "" && a.model != "unknown" }
 
-// pauseForEffort waits until the next look, and says no at once when the daemon stops. The line
-// then goes out with what is known, since no look comes after it.
-func (s *server) pauseForEffort() bool {
-	select {
-	case <-s.quit:
-		return false
-	case <-time.After(effortPause):
-		return true
+// sameSession says whether both are one conversation of one harness in one group.
+func (a runningAgent) sameSession(b runningAgent) bool {
+	return a.group == b.group && a.harness == b.harness && a.id == b.id
+}
+
+// pausesWithin gives a func that waits one pause before the next look and says yes. It says no at
+// once when limit has passed since it was made, or when stop is closed. limit counts the time of
+// the looks too, since one that asks a slow service can take long.
+func pausesWithin(stop <-chan struct{}, limit, pause time.Duration) func() bool {
+	end := time.After(limit)
+	return func() bool {
+		select {
+		case <-stop:
+			return false
+		case <-end:
+			return false
+		case <-time.After(pause):
+			return true
+		}
 	}
 }
 
 // awaitEffort reads the agent of session folder d, and looks for its effort when the start found
-// none. An effort it finds is saved, so /context shows it too. ok is false when the session
-// closed or got another conversation during the wait: the line would then be about nobody.
+// none. ok is false when the session closed or got another conversation during the wait: the line
+// would then be about nobody.
 func (s *server) awaitEffort(d string) (agent runningAgent, ok bool) {
-	agent = readRunning(d)
-	first := agent
-	for range effortLooks {
+	first := readRunning(d)
+	agent, again := first, s.effortPauses()
+	for {
 		if _, has := harnesskit.SplitEffort(agent.model); has != "" || !agent.named() {
-			break
+			return agent, true
 		}
 		effort := harnesskit.RunningEffort(agent.harness, agent.id, agent.codexHome)
-		if effort == "" && !s.effortPause() {
-			break
-		}
+		more := effort == "" && again()
 		// The look and the pause both take time, so the folder is read again before it is used.
-		agent = readRunning(d)
-		if agent.group != first.group || agent.harness != first.harness || agent.id != first.id {
+		if agent = readRunning(d); !agent.sameSession(first) {
 			return runningAgent{}, false
 		}
 		if effort != "" {
-			agent.model = harnesskit.WithEffort(agent.model, effort)
-			if err := statedir.WriteFile(filepath.Join(d, "model"), agent.model+"\n"); err != nil {
-				fmt.Fprintln(os.Stderr, "walkie: the effort of a session was not saved:", err)
-			}
+			return saveEffort(d, agent, effort), true
+		}
+		if !more {
+			return agent, true
 		}
 	}
-	return agent, true
+}
+
+// saveEffort is the agent with this effort, saved in its session folder so /context shows it too.
+func saveEffort(d string, agent runningAgent, effort string) runningAgent {
+	agent.model = harnesskit.WithEffort(agent.model, effort)
+	if err := statedir.WriteFile(filepath.Join(d, "model"), agent.model+"\n"); err != nil {
+		fmt.Fprintln(os.Stderr, "walkie: the effort of a session was not saved:", err)
+	}
+	return agent
 }
 
 // runningNotice is the line that tells a group which agent runs in it now. It names the model only

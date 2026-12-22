@@ -150,9 +150,9 @@ type server struct {
 	// sayStarted tells a group which agent started in it, in the background. A field, since most
 	// tests start sessions and count only the messages they are about.
 	sayStarted func(n int, asked string)
-	// effortPause is the pause between two looks for an effort. It says no once the daemon stops.
-	// A test replaces it, so none waits for real.
-	effortPause func() bool
+	// effortPauses starts one wait for an effort: the func it gives pauses before the next look,
+	// or says no when no look is left. A test replaces it, so none waits for real.
+	effortPauses func() func() bool
 }
 
 func newServer(dir, phone string, wa whatsapp.Service, limit *delivery.Limiter) *server {
@@ -166,7 +166,7 @@ func newServer(dir, phone string, wa whatsapp.Service, limit *delivery.Limiter) 
 	s.side.limit = sideQuestionLimit
 	s.unwatchedTimer = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	s.sayStarted = s.tellStarted
-	s.effortPause = s.pauseForEffort
+	s.effortPauses = func() func() bool { return pausesWithin(s.quit, effortWait, effortPause) }
 	s.codexExit = newCodexExitCoordinator(dir, s.quit)
 	return s
 }

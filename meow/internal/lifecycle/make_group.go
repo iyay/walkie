@@ -43,15 +43,7 @@ func MakeGroup(c *clienv.Env, ctx context.Context, n int, label, d string, ident
 		for _, note := range savedNotes {
 			fmt.Fprint(c.Err, note)
 		}
-		had := statedir.SessionFile(d, "group")
-		if err := JoinAnnouncement(c, n, d, wsID); err != nil {
-			return err
-		}
-		// A dispatcher that takes its role back still talks where it did, so nothing started there.
-		if statedir.SessionFile(d, "group") != had {
-			tellSessionStarted(c, n, "")
-		}
-		return nil
+		return startInAnnouncement(c, n, d, wsID)
 	}
 	var made daemonapi.Response
 	phone, bound := chatgroups.BoundGroup(c, wsID)

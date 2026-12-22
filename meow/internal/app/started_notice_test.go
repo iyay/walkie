@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"walkie/internal/chatgroups"
@@ -37,6 +38,22 @@ func startedRig(t *testing.T, model string) (s *server, wa *fakeWA, d, group str
 	}
 	t.Setenv("HOME", t.TempDir())
 	return s, wa, d, group
+}
+
+// pausesBetweenLooks makes the wait of s give this many pauses, then no more. at runs in each
+// pause with its number.
+func pausesBetweenLooks(s *server, pauses int, at func(pause int)) {
+	s.effortPauses = func() func() bool {
+		pause := 0
+		return func() bool {
+			if pause == pauses {
+				return false
+			}
+			pause++
+			at(pause)
+			return true
+		}
+	}
 }
 
 func startedRequest(asked string) wire.Request {
@@ -81,7 +98,7 @@ func TestStartedNotice(t *testing.T) {
 	}{
 		{"an effort that comes late is said and saved", func(t *testing.T, _ string) { claudeRuns(t, effortConversation, "max") }, 3, 3,
 			[]string{"*walkie:* Session #1 started by Claude Code · Opus 5.6 · max."}, "Opus 5.6 · max"},
-		{"an effort that never comes ends the wait", nil, 0, 30,
+		{"an effort that never comes ends the wait", nil, 0, 5,
 			[]string{"*walkie:* Session #1 started by Claude Code · Opus 5.6."}, "Opus 5.6"},
 		{"a session that closed is told nothing", func(t *testing.T, d string) {
 			if err := os.RemoveAll(d); err != nil {
@@ -93,21 +110,25 @@ func TestStartedNotice(t *testing.T) {
 				t.Error(err)
 			}
 		}, 2, 2, nil, "Opus 5.6"},
+		{"another harness in the session is told nothing", func(t *testing.T, d string) {
+			if err := statedir.WriteFile(filepath.Join(d, "harness"), "OMP\n"); err != nil {
+				t.Error(err)
+			}
+		}, 2, 2, nil, "Opus 5.6"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, wa, d, group := startedRig(t, "Opus 5.6")
 			pauses := 0
-			s.effortPause = func() bool {
-				pauses++
+			pausesBetweenLooks(s, 5, func(pause int) {
+				pauses = pause
 				// The wait holds no lock, so another request is answered in the middle of it.
 				if r := s.handle(wire.Request{Cmd: "status"}); !r.OK {
 					t.Errorf("status during the wait: %+v", r)
 				}
-				if pauses == tc.at {
+				if pause == tc.at {
 					tc.late(t, d)
 				}
-				return true
-			}
+			})
 			if r := s.handle(startedRequest("")); !r.OK {
 				t.Fatalf("sessionstarted: %+v", r)
 			}
@@ -127,12 +148,11 @@ func TestStartedNotice(t *testing.T) {
 	t.Run("another group in the session is told nothing", func(t *testing.T) {
 		s, wa, d, group := startedRig(t, "Opus 5.6")
 		other := makeGroup(t, s, "#1 other")
-		s.effortPause = func() bool {
+		pausesBetweenLooks(s, 5, func(int) {
 			if err := statedir.WriteFile(filepath.Join(d, "group"), other+"\n"); err != nil {
 				t.Error(err)
 			}
-			return true
-		}
+		})
 		if r := s.handle(startedRequest("")); !r.OK {
 			t.Fatalf("sessionstarted: %+v", r)
 		}
@@ -142,17 +162,35 @@ func TestStartedNotice(t *testing.T) {
 		}
 	})
 
+	t.Run("a Codex effort is read in the home of its session", func(t *testing.T) {
+		s, wa, d, group := startedRig(t, "gpt-6.1-sol")
+		home := t.TempDir()
+		for name, value := range map[string]string{"harness": "Codex", "codex-home": home} {
+			if err := statedir.WriteFile(filepath.Join(d, name), value+"\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pausesBetweenLooks(s, 5, func(int) { codexRuns(t, home, effortConversation, "high") })
+		if r := s.handle(startedRequest("")); !r.OK {
+			t.Fatalf("sessionstarted: %+v", r)
+		}
+		s.posts.Wait()
+		if got := textsTo(t, s, wa, group); !slices.Equal(got, []string{"*walkie:* Session #1 started by Codex · gpt-6.1-sol · high."}) {
+			t.Fatalf("the group heard %q, want the effort in the session's Codex home", got)
+		}
+	})
+
 	t.Run("a daemon that stops says the model at once", func(t *testing.T) {
 		s, wa, _, group := startedRig(t, "Opus 5.6")
-		s.effortPause = s.pauseForEffort
+		s.effortPauses = func() func() bool { return pausesWithin(s.quit, effortWait, effortPause) }
 		close(s.quit)
 		began := time.Now()
 		if r := s.handle(startedRequest("")); !r.OK {
 			t.Fatalf("sessionstarted: %+v", r)
 		}
 		s.posts.Wait()
-		// The whole wait is 30 pauses. Five leave room for a slow machine.
-		if took := time.Since(began); took > 5*effortPause {
+		// Far less than the whole wait, with room for a slow machine.
+		if took := time.Since(began); took > effortWait/6 {
 			t.Fatalf("the line took %s on a daemon that stops", took)
 		}
 		if got := textsTo(t, s, wa, group); !slices.Equal(got, []string{"*walkie:* Session #1 started by Claude Code · Opus 5.6."}) {
@@ -169,6 +207,37 @@ func TestStartedNotice(t *testing.T) {
 			t.Fatalf("sessionstarted: %+v, want a refusal", r)
 		}
 	})
+}
+
+// A look can be slow itself, like one that asks a service that hangs. The time it takes counts
+// too, so the line never waits for more than the limit and the look that runs then. The clock in
+// here is not the real one, so nothing waits.
+func TestPausesWithin(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		look  time.Duration
+		fewer int
+	}{
+		{"quick looks", 0, 31},
+		{"slow looks", 10 * time.Second, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				again := pausesWithin(nil, 30*time.Second, time.Second)
+				began, looks := time.Now(), 0
+				for more := true; more; more = again() {
+					looks++
+					<-time.After(tc.look)
+				}
+				if took := time.Since(began); took < 30*time.Second || took > 30*time.Second+tc.look {
+					t.Fatalf("the wait took %s, want 30s and at most one look more", took)
+				}
+				if looks > tc.fewer {
+					t.Fatalf("%d looks, want %d at most", looks, tc.fewer)
+				}
+			})
+		})
+	}
 }
 
 // toldStarts makes the server of a state folder only note which starts it would tell a group

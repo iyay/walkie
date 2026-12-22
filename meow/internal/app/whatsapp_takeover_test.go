@@ -390,11 +390,10 @@ func TestWhatsAppTakeoverFinish(t *testing.T) {
 		statedir.WriteFile(filepath.Join(d, "harness-id"), effortConversation+"\n")
 		t.Setenv("HOME", t.TempDir())
 		pinned := false
-		r.s.effortPause = func() bool {
+		pausesBetweenLooks(r.s, 1, func(int) {
 			pinned = strings.Contains(statedir.SessionFile(d, "pin-text"), "- *Model:* Opus 5.5\n")
 			claudeRuns(t, effortConversation, "max")
-			return true
-		}
+		})
 		doneWith(t, r, 1, "Claude Code", "Opus 5.5\n", "high")
 		if !pinned {
 			t.Fatal("the new pin waited for the effort")

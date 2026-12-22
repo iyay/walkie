@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"walkie/internal/clienv"
+	"walkie/internal/statedir"
 	"walkie/internal/wire"
 )
 
@@ -16,4 +17,18 @@ func tellSessionStarted(c *clienv.Env, n int, asked string) {
 	if !resp.OK {
 		fmt.Fprintf(c.Err, "warning: session #%d: its group will not hear the model and effort: %s\n", n, why)
 	}
+}
+
+// startInAnnouncement binds dispatcher session n to the Announcement of its workspace, which then
+// hears what started. One that takes its role back still talks where it did, so nothing started
+// there.
+func startInAnnouncement(c *clienv.Env, n int, d, wsID string) error {
+	had := statedir.SessionFile(d, "group")
+	if err := JoinAnnouncement(c, n, d, wsID); err != nil {
+		return err
+	}
+	if statedir.SessionFile(d, "group") != had {
+		tellSessionStarted(c, n, "")
+	}
+	return nil
 }

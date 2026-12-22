@@ -4006,6 +4006,22 @@ func TestStartAgainSavesItsModel(t *testing.T) {
 	}
 }
 
+// The record of a Codex session is in the Codex home it started in, so the start looks there.
+func TestStartSavesTheEffortInItsCodexHome(t *testing.T) {
+	s, _, dir := newTestServer(t)
+	serveTest(t, s, dir)
+	clearHarnessEnv(t)
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	codexRuns(t, home, effortConversation, "high")
+	if code, out, errOut := runTestCLI(t, dir, "start", "--harness", "Codex", "--harness-id", effortConversation, "--model", "gpt-6.1-sol · low"); code != 0 {
+		t.Fatalf("start: exit %d (%q %q)", code, out, errOut)
+	}
+	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "model")); got != "gpt-6.1-sol · high" {
+		t.Fatalf("model %q, want gpt-6.1-sol · high", got)
+	}
+}
+
 // useFakeLease makes the lease check read this answer instead of running omp.
 func useFakeLease(t *testing.T, out string, err error) {
 	t.Helper()
