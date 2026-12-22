@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -120,5 +121,43 @@ func TestMainRepoRoot(t *testing.T) {
 	}
 	if outside := MainRepoRoot(t.TempDir()); outside != "" {
 		t.Fatalf("MainRepoRoot outside Git = %q, want empty", outside)
+	}
+}
+
+// A side question reads the code where it is built, so every other checkout of the repo counts,
+// and a folder that is gone does not.
+func TestWorktrees(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, kept, deleted := filepath.Join(base, "shop"), filepath.Join(base, "kept tree"), filepath.Join(base, "deleted")
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitRepo(t, root)
+	if got := Worktrees(root); len(got) != 0 {
+		t.Fatalf("a repo with one checkout: %q, want none", got)
+	}
+	for branch, dir := range map[string]string{"kept": kept, "deleted": deleted} {
+		if out, err := exec.Command("git", "-C", root, "worktree", "add", dir, "-b", branch).CombinedOutput(); err != nil {
+			t.Fatalf("git worktree add: %v\n%s", err, out)
+		}
+	}
+	if err := os.RemoveAll(deleted); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		dir  string
+		want []string
+	}{
+		"from the main checkout": {root, []string{kept}},
+		"from a subfolder":       {filepath.Join(root, "src"), []string{kept}},
+		"from a linked worktree": {kept, []string{root}},
+		"outside Git":            {t.TempDir(), nil},
+	} {
+		if got := Worktrees(c.dir); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
 	}
 }

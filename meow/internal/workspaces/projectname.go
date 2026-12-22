@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -43,16 +44,39 @@ func mainRepoName(dir string) string {
 // MainRepoRoot is the main checkout's folder path, empty outside Git. A linked worktree and a
 // subdirectory both point back to it, which is what makes them one project.
 func MainRepoRoot(dir string) string {
+	trees := worktreePaths(dir)
+	if len(trees) == 0 {
+		return ""
+	}
+	return trees[0]
+}
+
+// Worktrees names the other checkouts of the repository that dir belongs to, and none outside Git.
+// Git still lists a worktree whose folder is gone, so those are left out.
+func Worktrees(dir string) []string {
+	own, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return nil
+	}
+	return slices.DeleteFunc(worktreePaths(dir), func(tree string) bool {
+		info, err := os.Stat(tree)
+		return err != nil || !info.IsDir() || tree == strings.TrimSuffix(string(own), "\n")
+	})
+}
+
+// worktreePaths is the folder of every checkout Git lists for dir, the main one first.
+func worktreePaths(dir string) []string {
 	out, err := exec.Command("git", "-C", dir, "worktree", "list", "--porcelain", "-z").Output()
 	if err != nil {
-		return ""
+		return nil
 	}
-	first, _, _ := strings.Cut(string(out), "\x00")
-	root, ok := strings.CutPrefix(first, "worktree ")
-	if !ok {
-		return ""
+	var trees []string
+	for _, field := range strings.Split(string(out), "\x00") {
+		if tree, ok := strings.CutPrefix(field, "worktree "); ok {
+			trees = append(trees, tree)
+		}
 	}
-	return strings.TrimSpace(root)
+	return trees
 }
 
 // CleanProject keeps one space between words and refuses a name that cannot travel in a pin,
