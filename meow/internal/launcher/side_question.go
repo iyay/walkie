@@ -41,7 +41,7 @@ const sideQuestionIntro = "Side question from the user, sent from their phone. Y
 const readOnlyHook = `{"hooks":{"PreToolUse":[{"matcher":"^(?!(Read|Grep|Glob)$)","hooks":[{"type":"command","command":"echo A side question may only read project files. >&2; exit 2"}]}]}}`
 
 // sideQuestionWaitDelay is how long a finished or killed copy gets to let go of its pipes.
-const sideQuestionWaitDelay = 2 * time.Second
+const sideQuestionWaitDelay = time.Second
 
 // AskCopy answers a side question from a copy of the conversation. The copy may only read, and it
 // leaves no transcript, so the agent never notices. An error is one short line for the user; the
