@@ -218,20 +218,13 @@ func (s *server) sendPicked(it delivery.OutboxItem, media *wire.UploadedFile, up
 		return nil
 	}
 	st := delivery.ReadSessions(s.dir, now)
-	to := it.Req.To
 	resp := daemonapi.Fail(uploadWhy)
 	if uploadWhy == "" {
-		n := delivery.SessionOfChat(st, to)
-		closing := s.orders.Recorded(s.dir, n, it.Closes)
-		req := it.Req
-		req.Media = media
-		ctx, cancel := s.sendDeadline()
-		defer cancel()
-		resp = s.sendTracked(ctx, it, req, st, n, closing)
+		resp = s.sendUploaded(it, media, st)
 	}
 	// A queued text that went out starts its chat's five minutes now.
 	// Nobody reads this answer, so the next progress time it carries is not needed.
-	_ = orderbook.AcceptProgress(s.dir, it.Req, to, resp, orderbook.ProgressClock())
+	_ = orderbook.AcceptProgress(s.dir, it.Req, it.Req.To, resp, orderbook.ProgressClock())
 	switch {
 	case resp.OK:
 		s.feedbackThanked(it)
@@ -254,6 +247,17 @@ func (s *server) sendPicked(it delivery.OutboxItem, media *wire.UploadedFile, up
 		fmt.Fprintln(os.Stderr, "walkie: outbox:", err)
 	}
 	return nil
+}
+
+// sendUploaded makes one try to send a queued item, with its file when it has one.
+func (s *server) sendUploaded(it delivery.OutboxItem, media *wire.UploadedFile, st delivery.SessionState) daemonapi.Response {
+	n := delivery.SessionOfChat(st, it.Req.To)
+	closing := s.orders.Recorded(s.dir, n, it.Closes)
+	req := it.Req
+	req.Media = media
+	ctx, cancel := s.sendDeadline()
+	defer cancel()
+	return s.sendTracked(ctx, it, req, st, n, closing)
 }
 
 // sendDeadline gives one queued send the time it may take: outboxSendTimeout from now, or the

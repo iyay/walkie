@@ -54,7 +54,19 @@ func noQuestionOpen(t *testing.T, dir string, n int) {
 	}
 }
 
+// fillOutbox puts as many sends in the group's queue as it can hold.
+func fillOutbox(t *testing.T, s *server, group string) {
+	t.Helper()
+	for i := range delivery.OutboxCap {
+		it := delivery.OutboxItem{ID: strconv.Itoa(i), Kind: delivery.OutboxText, Req: wire.Request{Cmd: "send", To: group, Text: "waits"}, Queued: time.Now()}
+		if _, err := s.out.Add(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSideQuestion(t *testing.T) {
+	bytes := func(context.Context) ([]byte, error) { return []byte("x"), nil }
 	remove := func(name string) func(*testing.T, *server, string, string) {
 		return func(t *testing.T, _ *server, dir, _ string) {
 			if err := os.Remove(filepath.Join(statedir.SessionDir(dir, 1), name)); err != nil {
@@ -116,6 +128,10 @@ func TestSideQuestion(t *testing.T) {
 		{name: "a longer word is an order", msg: wire.InMsg{Text: "/btwx which branch?"}},
 		{name: "a swipe-reply is an order", msg: wire.InMsg{Text: "/btw which branch?", Quoted: "SENT1"}},
 		{name: "a forward goes to the agent", msg: wire.InMsg{Text: "/btw which branch?", Forwarded: true}},
+		{name: "a photo is an order", msg: wire.InMsg{Text: "/btw what is this?", Image: bytes}},
+		{name: "a voice note is an order", msg: wire.InMsg{Text: "/btw what is this?", Voice: bytes}},
+		{name: "a file is an order", msg: wire.InMsg{Text: "/btw what is this?", Attachment: &wire.Attachment{Kind: "document", Name: "a.txt"}}},
+		{name: "a reaction goes to the agent", msg: wire.InMsg{Text: "/btw what is this?", Kind: "reaction", Target: "SENT1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, wa, dir, g := helpRig(t, "Claude Code")
@@ -260,12 +276,7 @@ func TestSideQuestion(t *testing.T) {
 	t.Run("an answer the outbox cannot take leaves no mark", func(t *testing.T) {
 		s, wa, dir, g := helpRig(t, "Claude Code")
 		giveClaude(t, dir, 1, echoQuestion)
-		for i := range delivery.OutboxCap {
-			it := delivery.OutboxItem{ID: strconv.Itoa(i), Kind: delivery.OutboxText, Req: wire.Request{Cmd: "send", To: g, Text: "waits"}, Queued: time.Now()}
-			if _, err := s.out.Add(it); err != nil {
-				t.Fatal(err)
-			}
-		}
+		fillOutbox(t, s, g)
 		s.onMessage(wire.InMsg{Chat: g, ID: "Q", Text: "/btw which branch?"})
 		if got := quietReactions(t, wa, 2); !slices.Equal(got, []string{g + " Q 💭", g + " Q "}) {
 			t.Fatalf("reactions %q", got)
@@ -275,18 +286,18 @@ func TestSideQuestion(t *testing.T) {
 		}
 	})
 
-	t.Run("media and reactions are orders", func(t *testing.T) {
-		bytes := func(context.Context) ([]byte, error) { return nil, nil }
-		for i, m := range []wire.InMsg{
-			{Text: "/btw what is this?", Image: bytes},
-			{Text: "/btw what is this?", Voice: bytes},
-			{Text: "/btw what is this?", Attachment: &wire.Attachment{Kind: "document", Name: "a.txt"}},
-			{Text: "/btw what is this?", Kind: "reaction"},
-			{Text: "/btw what is this?", Target: "SENT1"},
-		} {
-			if question, ok := sideQuestionWord(m); ok {
-				t.Errorf("message %d was read as the question %q", i, question)
-			}
+	t.Run("an answer that waits over a restart keeps its quote and its mark", func(t *testing.T) {
+		s, wa, dir, g := helpRig(t, "Claude Code")
+		giveClaude(t, dir, 1, echoQuestion)
+		s.onMessage(wire.InMsg{Chat: g, ID: "Q", Text: "/btw which branch?"})
+		again := newServer(dir, s.phone, wa, delivery.NewLimiter(60, 10, 60))
+		again.tellLostSideQuestions()
+		sendQueued(t, again, g)
+		if got := wa.sentLines(); !slices.Equal(got, []string{"text " + g + " *btw:* which branch?"}) || len(wa.quotes) != 1 || wa.quotes[0].ID != "Q" {
+			t.Fatalf("replies %q with quotes %+v", got, wa.quotes)
+		}
+		if got := quietReactions(t, wa, 2); !slices.Equal(got, []string{g + " Q 💭", g + " Q ✅"}) {
+			t.Fatalf("reactions %q", got)
 		}
 	})
 
@@ -373,5 +384,20 @@ func TestSideQuestionLostInARestart(t *testing.T) {
 	}
 	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{g + " Q "}) {
 		t.Fatalf("reactions %q", got)
+	}
+}
+
+// With a full outbox the group cannot be told now, so the question stays on record for the next
+// daemon.
+func TestSideQuestionLostWithAFullOutbox(t *testing.T) {
+	s, _, dir, g := helpRig(t, "Claude Code")
+	record := filepath.Join(statedir.SessionDir(dir, 1), sideQuestionFile)
+	if err := statedir.WriteFile(record, g+"\nQ\n"); err != nil {
+		t.Fatal(err)
+	}
+	fillOutbox(t, s, g)
+	s.tellLostSideQuestions()
+	if _, err := os.Stat(record); err != nil {
+		t.Fatalf("the question is forgotten: %v", err)
 	}
 }
