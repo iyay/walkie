@@ -722,6 +722,7 @@ func eventHandler(s *server, cli *whatsmeow.Client, in *inbound, rec *recoveries
 			go wsops.AfterConnect(s.wa, s.dir)
 			// A link ask is a server call too, and it needs WhatsApp up.
 			go s.fillDispatcherLinks(linkTries)
+			s.clearLostSideQuestions()
 		case *events.JoinedGroup:
 			j := phoneGroupOf(v)
 			in.put(func() { s.onJoinedGroup(j) })
@@ -1168,6 +1169,8 @@ func ServeMain(dir, phone string) error {
 	}
 	defer s.activityProbe.Close()
 	s.backfillLeft()
+	// Before any message comes in, so a new /btw is never taken for one the last daemon lost.
+	s.tellLostSideQuestions()
 	// Old received files and inbox lines go now. A failed prune is only reported: it must
 	// never stop the daemon.
 	if err := upkeep.PruneReceived(dir, time.Now()); err != nil {

@@ -1,12 +1,14 @@
 package workspaces
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // gitRepo makes a throwaway repository with one commit, so a linked worktree can be added.
@@ -136,7 +138,7 @@ func TestWorktrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitRepo(t, root)
-	if got := Worktrees(root); len(got) != 0 {
+	if got := Worktrees(t.Context(), root); len(got) != 0 {
 		t.Fatalf("a repo with one checkout: %q, want none", got)
 	}
 	for branch, dir := range map[string]string{"kept": kept, "deleted": deleted} {
@@ -156,8 +158,21 @@ func TestWorktrees(t *testing.T) {
 		"from a linked worktree": {kept, []string{root}},
 		"outside Git":            {t.TempDir(), nil},
 	} {
-		if got := Worktrees(c.dir); !slices.Equal(got, c.want) {
+		if got := Worktrees(t.Context(), c.dir); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+
+	// A folder on a disk that went away can hold git for good. The caller's time limit must end it.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec /bin/sleep 20\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if got := Worktrees(ctx, root); got != nil || time.Since(start) > 10*time.Second {
+		t.Errorf("a git that hangs: %q after %s", got, time.Since(start))
 	}
 }

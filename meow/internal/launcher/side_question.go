@@ -52,7 +52,7 @@ func AskCopy(ctx context.Context, q SideQuestion) (string, error) {
 	if !ok {
 		return "", ErrNoClaude
 	}
-	cmd := exec.CommandContext(ctx, program, sideQuestionArgs(q, workspaces.Worktrees(q.Dir))...)
+	cmd := exec.CommandContext(ctx, program, sideQuestionArgs(q, workspaces.Worktrees(ctx, q.Dir))...)
 	cmd.Dir = q.Dir
 	cmd.Env = append(slices.DeleteFunc(withoutSessionVars(os.Environ()), func(kv string) bool {
 		return strings.HasPrefix(kv, "WALKIE_")

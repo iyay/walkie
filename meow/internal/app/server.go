@@ -143,6 +143,8 @@ type server struct {
 	// newWaits holds the sessions that wait for the conversation a /new asked for. It has its
 	// own lock.
 	newWaits lifecycle.Runs
+	// side holds what /btw needs. It has its own locks.
+	side sideQuestions
 	// unwatchedTimer runs f once d has passed. A test replaces it, so no test waits two minutes.
 	unwatchedTimer func(d time.Duration, f func())
 }
@@ -155,6 +157,7 @@ func newServer(dir, phone string, wa whatsapp.Service, limit *delivery.Limiter) 
 	s.wakeCmd = exec.Command
 	s.adoptLaunch = s.launchPendingGroup
 	s.background = func(f func()) { go f() }
+	s.side.limit = sideQuestionLimit
 	s.unwatchedTimer = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	s.codexExit = newCodexExitCoordinator(dir, s.quit)
 	return s
@@ -1085,6 +1088,9 @@ func (s *server) sendMessage(ctx context.Context, r wire.Request, st delivery.Se
 		}
 		quoted := false
 		ref, hasRef := outbound.FeedbackQuote(s.dir, s.selfJID(), r)
+		if !hasRef {
+			ref, hasRef = sideQuestionQuote(s.selfJID(), r)
+		}
 		if newest, ok := orderbook.NewestOrder(closing, to); ok && !hasRef {
 			ref, hasRef = wire.QuoteRef{ID: newest.ID, Text: newest.Text, Sender: s.selfJID()}, true
 		}

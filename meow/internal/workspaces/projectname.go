@@ -1,6 +1,7 @@
 package workspaces
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,7 +45,7 @@ func mainRepoName(dir string) string {
 // MainRepoRoot is the main checkout's folder path, empty outside Git. A linked worktree and a
 // subdirectory both point back to it, which is what makes them one project.
 func MainRepoRoot(dir string) string {
-	trees := worktreePaths(dir)
+	trees := worktreePaths(context.Background(), dir)
 	if len(trees) == 0 {
 		return ""
 	}
@@ -53,20 +54,20 @@ func MainRepoRoot(dir string) string {
 
 // Worktrees names the other checkouts of the repository that dir belongs to, and none outside Git.
 // Git still lists a worktree whose folder is gone, so those are left out.
-func Worktrees(dir string) []string {
-	own, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+func Worktrees(ctx context.Context, dir string) []string {
+	own, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return nil
 	}
-	return slices.DeleteFunc(worktreePaths(dir), func(tree string) bool {
+	return slices.DeleteFunc(worktreePaths(ctx, dir), func(tree string) bool {
 		info, err := os.Stat(tree)
 		return err != nil || !info.IsDir() || tree == strings.TrimSuffix(string(own), "\n")
 	})
 }
 
 // worktreePaths is the folder of every checkout Git lists for dir, the main one first.
-func worktreePaths(dir string) []string {
-	out, err := exec.Command("git", "-C", dir, "worktree", "list", "--porcelain", "-z").Output()
+func worktreePaths(ctx context.Context, dir string) []string {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "worktree", "list", "--porcelain", "-z").Output()
 	if err != nil {
 		return nil
 	}
