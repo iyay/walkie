@@ -81,6 +81,26 @@ func (r *tkStartRig) startAs(t *testing.T, harness, token string) (int, string, 
 	return runTestCLI(t, r.dir, "start", "--takeover", token, "--harness", harness, "--harness-id", "new-id")
 }
 
+// effortConversation is a conversation id in the shape Claude Code gives, which walkie needs
+// before it reads the record of one.
+const effortConversation = "0a1b2c3d-0000-4000-8000-00000000abcd"
+
+// claudeRuns makes Claude Code's own record say the conversation runs this effort. It uses a
+// home of its own, so no test reads the real one.
+func claudeRuns(t *testing.T, id, effort string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, ".claude", "projects", "-work-app")
+	if err := os.MkdirAll(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"assistant","effort":"` + effort + `"}` + "\n"
+	if err := os.WriteFile(filepath.Join(project, id+".jsonl"), []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // numberFirst fails unless a finished takeover printed the bare session number as its first
 // line, and the moved line once after it. walkie up reads only that first line.
 func numberFirst(t *testing.T, out string) {
@@ -136,7 +156,7 @@ func TestStartTakeover(t *testing.T) {
 	// The old owner is dead: no stop is asked, and the session moves.
 	t.Run("a dead owner's session moves to another harness with no stop", func(t *testing.T) {
 		r := newTakeoverStartRig(t, "OMP", nil)
-		token := r.claim(t, func(c *wsops.TakeoverClaim) { c.Model = "Opus 5.5 · low" })
+		token := r.claim(t, func(c *wsops.TakeoverClaim) { c.Model = "Opus 5.5" })
 		folders, madeNames, photos := r.sessionFolders(t), len(r.wa.madeNames), r.photos()
 		code, out, errOut := r.startAs(t, "Claude Code", token)
 		if code != 0 {
@@ -153,7 +173,7 @@ func TestStartTakeover(t *testing.T) {
 		if got := r.owner(t); got != "new-id" {
 			t.Fatalf("harness-id %q, want new-id", got)
 		}
-		if got := strings.TrimSpace(statedir.SessionFile(d, "model")); got != "Opus 5.5 · low" {
+		if got := strings.TrimSpace(statedir.SessionFile(d, "model")); got != "Opus 5.5" {
 			t.Fatalf("model %q, want the claim's model", got)
 		}
 		if _, err := os.Stat(filepath.Join(d, "stop")); err == nil {
@@ -282,21 +302,24 @@ func TestStartTakeover(t *testing.T) {
 		}
 	})
 
-	// The pin and the notice show the saved model, so it must be what the new agent runs: its
-	// own report first, then what the user asked for.
+	// The notice shows the saved model, so its effort must be the one the harness runs. What the
+	// agent wrote and what the user asked for are no proof of it.
 	for _, tc := range []struct {
-		name, flag, claimModel, claimEffort, want string
+		name, flag, claimModel, claimEffort, runs, want string
 	}{
-		{"the agent's own report wins over the claim", "Opus 5.5 · low", "opus", "high", "Opus 5.5 · low"},
-		{"the claim's model and effort stand in for a missing report", "", "opus", "high", "opus · high"},
-		{"a claim with an effort only saves the effort", "", "", "medium", "medium"},
-		{"nothing known saves unknown", "", "", "", "unknown"},
+		{"the harness's effort wins over the agent's and the claim's", "Opus 5.5 · low", "opus", "high", "xhigh", "Opus 5.5 · xhigh"},
+		{"the claim's model stands in for a missing report", "", "opus", "high", "xhigh", "opus · xhigh"},
+		{"an effort nobody can read is left out", "Opus 5.5 · low", "opus", "high", "", "Opus 5.5"},
+		{"a claim's effort is never saved", "", "opus", "high", "", "opus"},
+		{"a claim with an effort only saves unknown", "", "", "medium", "", "unknown"},
+		{"nothing known saves unknown", "", "", "", "", "unknown"},
 	} {
 		t.Run("the saved model: "+tc.name, func(t *testing.T) {
 			r := newTakeoverStartRig(t, "OMP", nil)
 			token := r.claim(t, func(c *wsops.TakeoverClaim) { c.Model, c.Effort = tc.claimModel, tc.claimEffort })
 			r.runUnder("Claude Code", newOwnerPid)
-			args := []string{"start", "--takeover", token, "--harness", "Claude Code", "--harness-id", "new-id"}
+			claudeRuns(t, effortConversation, tc.runs)
+			args := []string{"start", "--takeover", token, "--harness", "Claude Code", "--harness-id", effortConversation}
 			if tc.flag != "" {
 				args = append(args, "--model", tc.flag)
 			}

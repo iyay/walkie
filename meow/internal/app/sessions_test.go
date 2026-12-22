@@ -1649,15 +1649,17 @@ func TestSessionResumeTakeover(t *testing.T) {
 			extra []string
 			want  string
 		}{
-			{"with --model", []string{"--model", "Opus 5.5 · low"}, "Opus 5.5 · low"},
+			{"with --model", []string{"--model", "Opus 5.5 · low"}, "Opus 5.5 · xhigh"},
+			{"with a --model that ends in no effort word", []string{"--model", "Opus 5.5 · fast"}, "Opus 5.5 · fast · xhigh"},
 			{"without --model", nil, "unknown"},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				r := newHarnessRig(t, "OMP")
 				os.WriteFile(filepath.Join(r.dir, "sessions", "1", "model"), []byte("omp-model\n"), 0600)
 				r.runUnder("Claude Code", newOwnerPid)
+				claudeRuns(t, effortConversation, "xhigh")
 				args := append([]string{"resume", "1"}, c.extra...)
-				code, out, errOut := runTestCLI(t, r.dir, append(args, "--harness", "Claude Code", "--harness-id", "new-id")...)
+				code, out, errOut := runTestCLI(t, r.dir, append(args, "--harness", "Claude Code", "--harness-id", effortConversation)...)
 				if code != 0 {
 					t.Fatalf("exit %d (out %q err %q), want the takeover", code, out, errOut)
 				}
@@ -2999,12 +3001,12 @@ func TestResumePausedWaiterTakesOver(t *testing.T) {
 				statedir.WriteFile(r.path("idle"), "")
 				os.Remove(r.path("stop"))
 			}
-			code, out, errOut := runTestCLI(t, r.dir, "resume", "1", "--harness", "Claude Code", "--harness-id", "own-id", "--model", "Opus 5.5 · medium")
+			code, out, errOut := runTestCLI(t, r.dir, "resume", "1", "--harness", "Claude Code", "--harness-id", "own-id", "--model", "Opus 5.5")
 			if code != 0 || strings.TrimSpace(out) != "session #1: the paused watcher took over" {
 				t.Fatalf("resume: exit %d, out %q (err %q), want the took-over line", code, out, errOut)
 			}
 			// The waiter keeps running, but the model the agent gave still counts.
-			if got := strings.TrimSpace(readSessionFile(t, r.dir, 1, "model")); got != "Opus 5.5 · medium" {
+			if got := strings.TrimSpace(readSessionFile(t, r.dir, 1, "model")); got != "Opus 5.5" {
 				t.Fatalf("model %q, want the --model value", got)
 			}
 			if execs.Load() != 0 {
@@ -3973,26 +3975,32 @@ func TestAStopHookFromAnotherProcessPrintsNothing(t *testing.T) {
 }
 
 // walkie up runs start first. On a session this agent already holds, the model it gives is the
-// live one, so a wrong model from the first start is fixed by running up again.
+// live one, so a wrong model from the first start is fixed by running up again. Both starts save
+// the effort the harness runs, whatever the agent wrote.
 func TestStartAgainSavesItsModel(t *testing.T) {
 	s, _, dir := newTestServer(t)
 	serveTest(t, s, dir)
 	clearHarnessEnv(t)
 	start := func(extra ...string) {
 		t.Helper()
-		args := append([]string{"start", "--harness", "Claude Code", "--harness-id", "conv-1"}, extra...)
+		args := append([]string{"start", "--harness", "Claude Code", "--harness-id", effortConversation}, extra...)
 		if code, out, errOut := runTestCLI(t, dir, args...); code != 0 || strings.TrimSpace(out) != "1" {
 			t.Fatalf("start %q: exit %d (%q %q), want session 1", extra, code, out, errOut)
 		}
 	}
 	model := func() string { return strings.TrimSpace(readSessionFile(t, dir, 1, "model")) }
+	claudeRuns(t, effortConversation, "high")
 	start("--model", "Opus 5.5 · low")
-	start("--model", "Opus 5.5 · medium")
-	if got := model(); got != "Opus 5.5 · medium" {
-		t.Fatalf("model %q after a start with a new --model, want Opus 5.5 · medium", got)
+	if got := model(); got != "Opus 5.5 · high" {
+		t.Fatalf("model %q after the first start, want Opus 5.5 · high", got)
+	}
+	claudeRuns(t, effortConversation, "xhigh")
+	start("--model", "Opus 5.6 · medium")
+	if got := model(); got != "Opus 5.6 · xhigh" {
+		t.Fatalf("model %q after a start with a new --model, want Opus 5.6 · xhigh", got)
 	}
 	start()
-	if got := model(); got != "Opus 5.5 · medium" {
+	if got := model(); got != "Opus 5.6 · xhigh" {
 		t.Fatalf("model %q after a start with no --model, want it kept", got)
 	}
 }

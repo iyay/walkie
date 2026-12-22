@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,21 +30,6 @@ func StartTakenBack(c *clienv.Env, n int, moved string) int {
 	fmt.Fprint(c.Out, moved)
 	peers.PrintStartBoard(c, n)
 	return 0
-}
-
-// takeoverModel is the model text a takeover saves. The agent's own report comes first, since
-// it is what runs. Without one, what the user asked for stands in: the claim's model and effort.
-func takeoverModel(flag string, claim wsops.TakeoverClaim, ident harnessrt.Identity) string {
-	if flag != "" {
-		return flag
-	}
-	var asked []string
-	for _, part := range []string{claim.Model, claim.Effort} {
-		if part != "" {
-			asked = append(asked, part)
-		}
-	}
-	return ResolveModel(strings.Join(asked, " · "), ident)
 }
 
 // StartTakeover is walkie start --takeover: the daemon launched this agent for session n and
@@ -101,8 +87,9 @@ func StartTakeover(c *clienv.Env, ident harnessrt.Identity, token, model string)
 		return code
 	}
 	defer release()
-	// The old agent's model would be a wrong claim for the new one.
-	if err := statedir.WriteFile(filepath.Join(d, "model"), takeoverModel(model, claim, ident)+"\n"); err != nil {
+	// The old agent's model would be a wrong claim for the new one. The new agent's own report
+	// comes first, and the model the user asked for stands in when it gave none.
+	if err := statedir.WriteFile(filepath.Join(d, "model"), ResolveModel(d, cmp.Or(model, claim.Model), ident)+"\n"); err != nil {
 		fmt.Fprintf(c.Err, "session #%d: model not saved: %v\n", n, err)
 	}
 	// Another harness was told by the move itself; the same harness is told here.

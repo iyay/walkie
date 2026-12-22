@@ -210,7 +210,7 @@ flags:
 	// and a wrong one from the first start is fixed by running up again. A file that cannot be
 	// written only makes /context and the next pin say the wrong model.
 	if (moves && to.Harness != "") || (model != "" && harnessrt.SessionIdentity(c, n).Name == ident.Name) {
-		if err := statedir.WriteFile(filepath.Join(d, "model"), ResolveModel(model, ident)+"\n"); err != nil {
+		if err := statedir.WriteFile(filepath.Join(d, "model"), ResolveModel(d, model, ident)+"\n"); err != nil {
 			fmt.Fprintf(c.Err, "session #%d: model not saved: %v\n", n, err)
 		}
 	}

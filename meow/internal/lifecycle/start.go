@@ -247,7 +247,7 @@ func Start(c *clienv.Env, ctx context.Context, args []string) int {
 			// The agent may give a new model when it runs up again. Save it, so /context and
 			// the next pin show the model it runs now. A failed write only leaves the old one.
 			if model != "" {
-				if err := statedir.WriteFile(filepath.Join(c.SessionDir(n), "model"), model+"\n"); err != nil {
+				if err := statedir.WriteFile(filepath.Join(c.SessionDir(n), "model"), ResolveModel(c.SessionDir(n), model, ident)+"\n"); err != nil {
 					fmt.Fprintf(c.Err, "session #%d: model not saved: %v\n", n, err)
 				}
 			}
