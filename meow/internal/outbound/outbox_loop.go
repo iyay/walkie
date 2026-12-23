@@ -93,5 +93,9 @@ func SetAside(dir string, orders *orderbook.OrderBook, out *delivery.Outbox, it 
 		orderbook.ReopenStart(dir, it.Req.To)
 	}
 	fmt.Fprintf(os.Stderr, "walkie: outbox: %s %s set aside: %s\n", it.Req.To, it.ID, why)
-	return PushAbout(dir, it, st, "A queued message could not be sent and is kept in the outbox: "+brief.Line(why), true)
+	lost := "A queued message could not be sent and is kept in the outbox: "
+	if it.Private() {
+		lost = "The result of a command could not be sent: "
+	}
+	return PushAbout(dir, it, st, lost+brief.Line(why), true)
 }

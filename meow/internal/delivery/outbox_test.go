@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,6 +196,37 @@ func TestOutboxRemoveAndFail(t *testing.T) {
 	if groups, _ := o.Groups(); len(groups) != 0 {
 		t.Fatalf("a group with only failed items still listed: %v", groups)
 	}
+	// A private item can hold secrets, so nothing of it stays.
+	secret, err := o.Add(OutboxItem{ID: "A3", Kind: OutboxText, Req: wire.Request{To: outboxGroup, Text: "s3cret", Parts: map[string]string{PrivatePart: "1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Fail(secret); err != nil {
+		t.Fatal(err)
+	}
+	if got := filesWith(t, dir, "s3cret"); len(got) != 0 {
+		t.Fatalf("a private item is still on disk: %v", got)
+	}
+}
+
+// filesWith is every file under dir that holds text.
+func filesWith(t *testing.T, dir, text string) []string {
+	t.Helper()
+	var found []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if strings.Contains(string(data), text) {
+			found = append(found, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
 }
 
 func TestOutboxMovesAnUnreadableItemAside(t *testing.T) {

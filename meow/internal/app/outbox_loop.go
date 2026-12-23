@@ -433,8 +433,12 @@ func (s *server) keepUnclear(it delivery.OutboxItem, st delivery.SessionState) f
 	if err := s.out.Fail(it); err != nil {
 		fmt.Fprintln(os.Stderr, "walkie: outbox:", err)
 	}
-	fmt.Fprintf(os.Stderr, "walkie: outbox: %s %s kept: %s\n", it.Req.To, it.ID, unclearWhy)
-	doubt := outbound.PushAbout(s.dir, it, st, "A queued message may not have arrived; check the chat.", false)
+	what, fate := "A queued message", "kept"
+	if it.Private() {
+		what, fate = "The result of a command", "deleted"
+	}
+	fmt.Fprintf(os.Stderr, "walkie: outbox: %s %s %s: %s\n", it.Req.To, it.ID, fate, unclearWhy)
+	doubt := outbound.PushAbout(s.dir, it, st, what+" may not have arrived; check the chat.", false)
 	own := s.afterSend(it.Req.To, "", wire.Request{Push: it.Req.Push})
 	return func() {
 		doubt()

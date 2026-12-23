@@ -33,6 +33,10 @@ const (
 	OutboxAnnouncementPin = "announcement-pin"
 )
 
+// PrivatePart marks an item whose text can hold secrets, like the output of a command. Such an
+// item is deleted when it cannot be sent.
+const PrivatePart = "private"
+
 // FailedDir holds items that will never go out, kept so the user can still read them.
 const FailedDir = "failed"
 
@@ -61,6 +65,9 @@ type OutboxItem struct {
 	// NotBefore is the earliest time a refused send is tried again.
 	NotBefore time.Time `json:"not_before,omitempty"`
 }
+
+// Private says whether the text of the item can hold secrets.
+func (it OutboxItem) Private() bool { return it.Req.Parts[PrivatePart] != "" }
 
 // Outbox keeps waiting sends on disk, one folder per group and one file per send, so a
 // restart of the daemon loses none of them.
@@ -278,8 +285,12 @@ func (o *Outbox) Remove(it OutboxItem) error {
 	return os.RemoveAll(filepath.Join(dir, strings.TrimSuffix(ItemName(it), ".json")))
 }
 
-// Fail moves an item that will never go out into failed/, where the user can still read it.
+// Fail moves an item that will never go out into failed/, where the user can still read it. A
+// private one is deleted.
 func (o *Outbox) Fail(it OutboxItem) error {
+	if it.Private() {
+		return o.Remove(it)
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	dir, err := o.GroupDir(it.Req.To)
