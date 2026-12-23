@@ -52,6 +52,19 @@ func TestProjectName(t *testing.T) {
 		if got := ProjectIn(sub); got != "shop-api" {
 			t.Fatalf("subdirectory: %q, want shop-api", got)
 		}
+		// The name alone would hide a wrong folder, so check the whole path.
+		// The temp folder is behind a link on macOS, so follow links on both sides.
+		got, err := filepath.EvalSymlinks(MainRepoRoot(sub))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("MainRepoRoot in a subdirectory = %q, want %q", got, want)
+		}
 	})
 
 	t.Run("worktree", func(t *testing.T) {

@@ -57,12 +57,11 @@ func TestResolveCreationChecksTheAccountsGroups(t *testing.T) {
 		wa  whatsapp.Service
 		why string
 	}{{joinedWA{err: errors.New("offline")}, "offline"}, {bareWA{}, "cannot list groups"}} {
-		wa := c.wa
 		dir, guard, attempt = open(t)
 		set := map[string]bool{}
-		resp = ResolveCreation(ctx, wa, dir, wire.Request{To: attempt, Name: "g1@g.us"}, guard, set, "")
+		resp = ResolveCreation(ctx, c.wa, dir, wire.Request{To: attempt, Name: "g1@g.us"}, guard, set, "")
 		if resp.OK || !strings.Contains(resp.Error, "cannot check the account's groups") || !strings.Contains(resp.Error, c.why) || len(set) != 0 {
-			t.Fatalf("%T gave %+v, set %v", wa, resp, set)
+			t.Fatalf("%T gave %+v, set %v", c.wa, resp, set)
 		}
 	}
 }

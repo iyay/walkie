@@ -670,7 +670,6 @@ func TestStartTakeover(t *testing.T) {
 			t.Fatalf("the start printed file contents: %q", out)
 		}
 	})
-
 }
 
 const tkOldUUID = "3f2b8c1e-4d5a-4e6f-8a9b-0c1d2e3f4a5b"
