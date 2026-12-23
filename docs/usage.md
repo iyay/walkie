@@ -118,7 +118,7 @@ Send `/help` alone to list every word; the full list is in [Commands](commands.m
 - The reply shows the exit code, the time and the output. A long output keeps its end. `!<command> > out.txt` keeps all of it on the computer.
 - After more than 30 seconds a push follows. It says the exit code and the time only.
 - A message that comes more than 2 minutes late, a scheduled one and a forward never run.
-- `walkie update`, `install`, `login` and `daemon on` or `off` are refused, since they can stop the daemon that runs your command.
+- `walkie update`, `install`, `login` and `daemon` (all but `daemon status`) are refused, since they can stop the daemon that runs your command.
 
 The output goes to WhatsApp as it is, so `!env` shows your secrets in the group.
 

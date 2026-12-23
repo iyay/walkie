@@ -125,7 +125,15 @@ func (s *server) settleLostShells() {
 			// The group is known from the session, and the rest is not.
 			r, what = shellRecord{Chat: strings.TrimSpace(statedir.SessionFile(filepath.Dir(file), "group"))}, "a command"
 		}
-		req := shellRequest(r.Chat, "!: walkie restarted while "+what+" ran"+endLostShell(r, s.shell.stopGrace))
+		became, killed := endLostShell(r, s.shell.stopGrace)
+		if killed {
+			// The next daemon has to say the same, if this one cannot.
+			r.Ended = true
+			if err := r.save(filepath.Dir(file)); err != nil {
+				fmt.Fprintln(os.Stderr, "walkie: lost shell command:", err)
+			}
+		}
+		req := shellRequest(r.Chat, "!: walkie restarted while "+what+" ran"+became)
 		req.Parts[replyIDPart], req.Parts[replyMarkPart] = r.ID, orderbook.NoEmoji
 		if err := s.queueOwn(req, time.Now()); err != nil {
 			// The record stays, so the next daemon tells the group.
@@ -147,22 +155,22 @@ func readShellRecord(file string) (r shellRecord, err error) {
 	return r, nil
 }
 
-// endLostShell ends the command of r when it still runs, and says what is true of it. The command
-// has grace to end by itself.
-func endLostShell(r shellRecord, grace time.Duration) string {
+// endLostShell ends the command of r when it still runs, and says what became of it. killed says
+// that it was ended here. The command has grace to end by itself.
+func endLostShell(r shellRecord, grace time.Duration) (became string, killed bool) {
 	const ended = ", and the command was ended. It may have done part of its work."
 	start, running := platform.ProcessStartIdentity(r.PID)
 	switch {
 	case r.Ended:
-		return ended
+		return ended, false
 	case running && start == r.Start:
 		launcher.EndGroup(r.PID, time.After(grace))
-		return ended
+		return ended, true
 	case r.PID == 0 || launcher.GroupRuns(r.PID):
 		// These can be processes of a stranger that got the same id, so walkie ends none.
-		return ". Part of it may still be running."
+		return ". Part of it may still be running.", false
 	}
-	return ". It has ended by itself, and its result is lost."
+	return ". It has ended by itself, and its result is lost.", false
 }
 
 // dropShellRecord removes the record in session folder d. The folder may be gone by now.

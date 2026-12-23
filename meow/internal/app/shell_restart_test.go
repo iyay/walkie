@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -189,6 +190,29 @@ func TestShellCommandCutByARestart(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the line gets out only after the next restart", func(t *testing.T) {
+		s, wa, _, dir, g := shellRig(t)
+		d := statedir.SessionDir(dir, 1)
+		r := shellRecord{Chat: g, ID: "Q", Line: "make", PID: startGroup(t, "sleep 60; true").Process.Pid}
+		r.Start = started(t, r.PID)
+		if err := r.save(d); err != nil {
+			t.Fatal(err)
+		}
+		// A folder in the place of this file makes the outbox refuse the line.
+		sent := filepath.Join(d, "sent-ids")
+		if err := errors.Join(os.Remove(sent), os.Mkdir(sent, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		s.settleLostShells()
+		waitFor(t, "the end of the command", func() bool { return !runs(r.PID) })
+		if err := os.Remove(sent); err != nil {
+			t.Fatal(err)
+		}
+		want := "text " + g + ` !: walkie restarted while "make" ran` + shellWasEnded
+		if got := tellAfterRestart(t, s, wa, dir, g); !slices.Equal(got, []string{want}) {
+			t.Fatalf("said %q, want %q", got, want)
+		}
+	})
 	t.Run("the record cannot be read", func(t *testing.T) {
 		s, wa, _, dir, g := shellRig(t)
 		if err := statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), shellRunFile), "{"); err != nil {
