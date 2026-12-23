@@ -30,8 +30,8 @@ const sideQuestionLimit = 2 * time.Minute
 // the user's message, one per line, for the next daemon if this one stops before the answer.
 const sideQuestionFile = "btw"
 
-// The parts of a reply to a /btw. They are saved with it in the outbox, so a reply that waits, even
-// over a restart, still quotes the question and still closes its mark.
+// The parts of a reply to a /btw, and to a ! command. They are saved with it in the outbox, so a
+// reply that waits, even over a restart, still quotes the question and still closes its mark.
 const (
 	sideQuestionIDPart   = "btw-id"
 	sideQuestionTextPart = "btw-text" // what the quote shows; no quote without it

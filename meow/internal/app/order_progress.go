@@ -245,13 +245,18 @@ func (s *server) queueNotice(chat, text string, now time.Time) {
 // queueOwnText is queueNotice for a caller that must know when the text could not be queued.
 // parts go with the text and are there again when the outbox sends it.
 func (s *server) queueOwnText(chat, text string, parts map[string]string, now time.Time) error {
+	return s.queueOwn(wire.Request{Cmd: "send", To: chat, Text: text, Parts: parts}, now)
+}
+
+// queueOwn is queueOwnText for a send that carries more, like a push.
+func (s *server) queueOwn(r wire.Request, now time.Time) error {
 	id := s.wa.NewID()
-	if n := delivery.SessionOfChat(delivery.ReadSessions(s.dir, now), chat); n != 0 {
+	if n := delivery.SessionOfChat(delivery.ReadSessions(s.dir, now), r.To); n != 0 {
 		if err := delivery.RegisterSent(filepath.Join(s.dir, "sessions", strconv.Itoa(n)), id); err != nil {
 			return fmt.Errorf("cannot register message: %w", err)
 		}
 	}
-	if _, err := s.out.Add(delivery.OutboxItem{ID: id, Kind: delivery.OutboxText, Req: wire.Request{Cmd: "send", To: chat, Text: text, Parts: parts}, Queued: now}); err != nil {
+	if _, err := s.out.Add(delivery.OutboxItem{ID: id, Kind: delivery.OutboxText, Req: r, Queued: now}); err != nil {
 		return fmt.Errorf("cannot queue: %w", err)
 	}
 	s.wakeOutbox()

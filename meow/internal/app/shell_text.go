@@ -79,13 +79,7 @@ const shellRanMax = 500
 // shellReply is what the user reads about a command that ended. ran is the command when the phone
 // had changed it, and empty when it ran as it came.
 func shellReply(r launcher.ShellResult, ran string) string {
-	head := fmt.Sprintf("*!* exit %d · %s", r.Exit, tookText(r.Took))
-	switch {
-	case errors.Is(r.Cut, context.DeadlineExceeded):
-		head = fmt.Sprintf("*!* stopped at the %d minute limit", int(shellLimit/time.Minute))
-	case r.Cut != nil:
-		head = "*!* stopped after " + tookText(r.Took)
-	}
+	head := "*!* " + shellEnd(r)
 	output := plainOutput(r.Output)
 	if output == "" {
 		head += ", no output"
@@ -106,6 +100,17 @@ func shellReply(r launcher.ShellResult, ran string) string {
 		open, end = "\n", ""
 	}
 	return head + open + lastLines(output, r.Dropped, wire.MaxText-utf8.RuneCountInString(head+open+end)) + end
+}
+
+// shellEnd is how a command ended and how long it took.
+func shellEnd(r launcher.ShellResult) string {
+	switch {
+	case errors.Is(r.Cut, context.DeadlineExceeded):
+		return fmt.Sprintf("stopped at the %d minute limit", int(shellLimit/time.Minute))
+	case r.Cut != nil:
+		return "stopped after " + tookText(r.Took)
+	}
+	return fmt.Sprintf("exit %d · %s", r.Exit, tookText(r.Took))
 }
 
 // tookText is a time a person reads at a glance.

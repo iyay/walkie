@@ -28,6 +28,7 @@ import (
 	"walkie/internal/daemonapi"
 	"walkie/internal/delivery"
 	"walkie/internal/harnessrt"
+	"walkie/internal/launcher"
 	"walkie/internal/lifecycle"
 	"walkie/internal/orderbook"
 	"walkie/internal/outbound"
@@ -149,6 +150,8 @@ type server struct {
 	newWaits lifecycle.Runs
 	// side holds what /btw needs. It has its own locks.
 	side sideQuestions
+	// shell holds what ! needs. It has its own lock.
+	shell shellCommands
 	// unwatchedTimer runs f once d has passed. A test replaces it, so no test waits two minutes.
 	unwatchedTimer func(d time.Duration, f func())
 	// sayStarted tells a group which agent started in it, in the background. A field, since most
@@ -168,6 +171,7 @@ func newServer(dir, phone string, wa whatsapp.Service, limit *delivery.Limiter) 
 	s.adoptLaunch = s.launchPendingGroup
 	s.background = func(f func()) { go f() }
 	s.side.limit = sideQuestionLimit
+	s.shell.run, s.shell.now = launcher.RunShell, time.Now
 	s.unwatchedTimer = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	s.sayStarted = s.tellStarted
 	s.effortPauses = func() func() bool { return pausesWithin(s.quit, effortWait, effortPause) }

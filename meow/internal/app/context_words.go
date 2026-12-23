@@ -21,13 +21,15 @@ func typedAlone(m wire.InMsg) bool {
 	return !m.Forwarded && m.Quoted == "" && m.Kind != "reaction" && m.Target == "" && m.Image == nil && m.Voice == nil && m.Attachment == nil
 }
 
-// catchContextWords answers /context, /btw and a bare "?" and runs /compact, and says so. It runs before
-// the hold, like help, so it works while a hold is open and while the session is paused.
+// catchContextWords answers /context, /btw and a bare "?", and runs /compact and the command of a !
+// message. It runs before the hold, like help, so it works while a hold is open and while the
+// session is paused.
 func (s *server) catchContextWords(m wire.InMsg, st delivery.SessionState) bool {
 	instructions, compact := compactWord(m)
 	question, side := sideQuestionWord(m)
 	status := statusWord(m)
-	if !compact && !side && !status && !contextWord(m) {
+	command, shell := shellWord(m)
+	if !compact && !side && !status && !shell && !contextWord(m) {
 		return false
 	}
 	s.mu.Lock()
@@ -51,6 +53,10 @@ func (s *server) catchContextWords(m wire.InMsg, st delivery.SessionState) bool 
 	}
 	if status {
 		return s.catchStatusQuestion(n, m)
+	}
+	if shell {
+		s.catchShell(n, m, command)
+		return true
 	}
 	s.background(func() { s.groupNote(m.Chat, harnesskit.ContextReply(s.dir, n)) })
 	return true
