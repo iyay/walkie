@@ -174,7 +174,7 @@ func (s *server) answerHelp(m wire.InMsg, st delivery.SessionState) bool {
 		return false
 	}
 	if !announcement && n != 0 {
-		harness := s.harnessOf(n)
+		harness := harnessOf(s.dir, n)
 		inWorkspace := strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(s.dir, n), "workspace")) != ""
 		_, err := report.NewFeedbackStore(s.dir).Config()
 		s.background(func() { s.groupNote(m.Chat, sessionHelp(harness, err == nil, inWorkspace)) })
@@ -190,7 +190,7 @@ func (s *server) answerHelp(m wire.InMsg, st delivery.SessionState) bool {
 	if !ok {
 		return false
 	}
-	harness := s.harnessOf(st.Announcement[m.Chat])
+	harness := harnessOf(s.dir, st.Announcement[m.Chat])
 	_, ferr := report.NewFeedbackStore(s.dir).Config()
 	s.background(func() { s.groupNote(m.Chat, announcementHelp(harness, ferr == nil)) })
 	return true
