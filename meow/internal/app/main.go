@@ -797,7 +797,7 @@ func eventHandler(s *server, cli *whatsmeow.Client, in *inbound, rec *recoveries
 				}
 				return
 			}
-			m := messageContent(cli, v.Message)
+			m := messageContent(cli, v)
 			m.Chat, m.ID, m.Time, m.Other = chat, v.Info.ID, v.Info.Timestamp.Unix(), other
 			in.putMessage(s, m)
 		}

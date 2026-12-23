@@ -5,6 +5,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types/events"
 
 	"walkie/internal/wire"
 )
@@ -12,8 +13,10 @@ import (
 // messageContent reads what a WhatsApp message says: its words, its media, what it quotes and
 // whether it was forwarded. The caller adds where it came from and when. Media is only named
 // here. It is downloaded later, once the chat is known to be one of walkie's.
-func messageContent(cli *whatsmeow.Client, msg *waE2E.Message) wire.InMsg {
-	m := wire.InMsg{Text: messageText(msg), Quoted: quotedID(msg)}
+func messageContent(cli *whatsmeow.Client, evt *events.Message) wire.InMsg {
+	msg := evt.Message
+	// The words of a bot are a forward even when the message inside does not say so.
+	m := wire.InMsg{Text: messageText(msg), Quoted: quotedID(msg), Forwarded: evt.IsBotForwarded}
 	for _, ci := range contextInfos(msg) {
 		m.Forwarded = m.Forwarded || ci.GetIsForwarded() || ci.GetForwardingScore() > 0
 	}

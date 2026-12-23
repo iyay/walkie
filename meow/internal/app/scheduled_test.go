@@ -223,6 +223,43 @@ func TestScheduledMessage(t *testing.T) {
 			t.Fatalf("the words are still saved: %s", left)
 		}
 	})
+	t.Run("taken back before it came", func(t *testing.T) {
+		r := newScheduledRig(t)
+		sent := len(r.wa.sent)
+		r.fire(t, r.unschedule("S1"))
+		r.fire(t, r.envelope(t, "S1", words("lanjut")))
+		r.fire(t, r.posted("S1", "SUCCESS"))
+		r.silent(t, "after the user took it back", sent)
+	})
+	t.Run("taken back before it came, while nothing can be saved", func(t *testing.T) {
+		r := newScheduledRig(t)
+		sent := len(r.wa.sent)
+		folder := filepath.Join(r.dir, "scheduled")
+		if err := os.Mkdir(folder, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		r.fire(t, r.unschedule("S1"))
+		if err := os.Chmod(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r.fire(t, r.envelope(t, "S1", words("lanjut")))
+		r.fire(t, r.posted("S1", "SUCCESS"))
+		r.silent(t, "after the user took it back", sent)
+	})
+	t.Run("its file cannot be changed", func(t *testing.T) {
+		r := newScheduledRig(t)
+		r.fire(t, r.envelope(t, "S1", words("lanjut")))
+		folder := filepath.Join(r.dir, "scheduled")
+		if err := os.Chmod(folder, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+		r.fire(t, r.posted("S1", "SUCCESS"))
+		r.fire(t, r.posted("S1", "SUCCESS"))
+		if q := readQueue(t, r.dir, 1); len(q) != 1 {
+			t.Fatalf("the agent got it %d times", len(q))
+		}
+	})
 	t.Run("taken back by someone else", func(t *testing.T) {
 		r := newScheduledRig(t)
 		r.fire(t, r.envelope(t, "S1", words("lanjut")))
@@ -266,6 +303,10 @@ func TestScheduledMessage(t *testing.T) {
 		r.s.exit = func(int) {}
 		r.fire(t, r.envelope(t, "S1", words("lanjut")))
 		r.fire(t, &events.LoggedOut{})
+		// One that another worker was still opening is not saved after the logout.
+		if _, err := r.s.keepScheduled(delivery.ScheduledMessage{Chat: r.chat.String(), ID: "S2"}); err != nil {
+			t.Fatal(err)
+		}
 		if left := r.saved(); left != "" {
 			t.Fatalf("still saved: %s", left)
 		}

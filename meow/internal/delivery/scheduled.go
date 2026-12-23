@@ -93,7 +93,12 @@ func HeldScheduled(dir string, now time.Time) []ScheduledMessage {
 			continue
 		}
 		var m ScheduledMessage
-		if err := json.Unmarshal(data, &m); err != nil {
+		err = json.Unmarshal(data, &m)
+		if err == nil && path != scheduledPath(dir, m.Chat, m.ID) {
+			// Its end would be saved under another name, and this file would wait forever.
+			err = errors.New("its name does not fit the message in it")
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "walkie: a scheduled message is damaged and is set aside:", err)
 			if err := os.Rename(path, path+".bad"); err != nil {
 				fmt.Fprintln(os.Stderr, "walkie: scheduled message:", err)

@@ -97,7 +97,10 @@ type server struct {
 	telemetryHTTP *report.FeedbackClient
 	wrong         bool // linked to some other account: everything stops
 	link          linkWatch
-	notify        func(text string)
+	// unsavedEnd holds the chat and id of each scheduled message that is done, but whose end could
+	// not be saved. The files say it still waits, so without this it would go out again.
+	unsavedEnd sync.Map
+	notify     func(text string)
 	// adoptLaunch starts the agent of a phone group. A field, so a test never starts one.
 	adoptLaunch func(p chatgroups.PendingGroup, c phonestart.GroupChoice)
 	// background runs slow WhatsApp work off the one inbound worker. A field, so a test can wait.

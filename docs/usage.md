@@ -26,7 +26,7 @@ Reply in the session group; a message anywhere else reaches no session.
 | A voice note | Becomes text on your Mac first (needs macOS Speech and ffmpeg). On failure it reads `(transcript failed: <reason>)` |
 | A video or document | Arrives with its caption. Video frames and audio are not read; walkie downloads documents and the agent reads them with its own tools |
 | A forward | Arrives as `REFERENCE`, never an order |
-| A message you scheduled in WhatsApp | Arrives when WhatsApp posts it, marked `[scheduled, written <time>]`, so the agent knows you wrote it earlier. It never answers a permission prompt. Delete it before its time and the agent never sees it |
+| A message you scheduled in WhatsApp | Arrives when WhatsApp posts it, marked `[scheduled, written <time>]`, so the agent knows you wrote it earlier. It never answers a permission prompt. Delete it before its time and the agent never sees it. If walkie is unlinked before that time, WhatsApp still posts it, but the agent does not get it |
 
 Downloads take at most 25 MiB per file and 60 seconds. A failed one arrives as `(not downloaded)`: send it again, or reply as text.
 

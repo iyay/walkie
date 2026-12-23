@@ -10,6 +10,7 @@ import (
 
 // A message in a held package has no line of its own, so its text says that it was scheduled.
 func TestHeldPackageMarksAScheduledMessage(t *testing.T) {
+	t.Parallel()
 	due := time.Date(2026, 12, 23, 2, 0, 0, 0, time.Local)
 	item := delivery.Routed{Kind: "ORDER", ID: "M2", Members: []delivery.Routed{
 		{Kind: "ORDER", ID: "M1", Time: due.Unix(), Written: due.Add(-90 * time.Minute).Unix(), Text: "yes"},

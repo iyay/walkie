@@ -39,14 +39,7 @@ func (s *server) holdScheduled(chat string, info types.MessageInfo, locked *waE2
 		// The id is kept as finished, so the same message coming again is not reported twice.
 		held.Finished = time.Now().Unix()
 	}
-	s.mu.Lock()
-	if !s.ours() {
-		// A logout on another worker came first. Nothing may be saved after it.
-		s.mu.Unlock()
-		return
-	}
-	fresh, saveErr := delivery.HoldScheduled(s.dir, held)
-	s.mu.Unlock()
+	fresh, saveErr := s.keepScheduled(held)
 	if openErr == nil && saveErr == nil {
 		return
 	}
@@ -54,6 +47,17 @@ func (s *server) holdScheduled(chat string, info types.MessageInfo, locked *waE2
 	if fresh || saveErr != nil {
 		s.background(func() { s.groupNote(chat, scheduledUnreadable) })
 	}
+}
+
+// keepScheduled saves a message, or only the id of a finished one. After a logout, which another
+// worker may run meanwhile, it saves nothing.
+func (s *server) keepScheduled(m delivery.ScheduledMessage) (fresh bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ours() {
+		return false, nil
+	}
+	return delivery.HoldScheduled(s.dir, m)
 }
 
 // openScheduled unlocks the message with the key WhatsApp sent beside it.
@@ -76,10 +80,19 @@ func openScheduled(info types.MessageInfo, locked *waE2E.ConditionalRevealMessag
 	return delivery.ScheduledMessage{RevealID: meta.RevealKeyID, Written: info.Timestamp.Unix(), Due: meta.ScheduledTimestamp.Unix(), Message: data}, nil
 }
 
-// dropScheduled forgets a message the user took back before its time.
+// dropScheduled forgets a message the user took back before its time. The message itself can
+// come later than that, when it had to be asked for again. So an unknown id is kept as finished.
 func (s *server) dropScheduled(chat, id string) {
 	if held, ok := s.heldScheduled(chat, sameID(id)); ok {
 		s.finishScheduled(held)
+		return
+	}
+	if keep, _ := s.keepMessage(chat); !keep {
+		return
+	}
+	if _, err := s.keepScheduled(delivery.ScheduledMessage{Chat: chat, ID: id, Finished: time.Now().Unix()}); err != nil {
+		s.unsavedEnd.Store([2]string{chat, id}, true)
+		fmt.Fprintln(os.Stderr, "walkie: a scheduled message was taken back, but that was not saved:", err)
 	}
 }
 
@@ -111,7 +124,7 @@ func (s *server) releaseScheduled(cli *whatsmeow.Client, held delivery.Scheduled
 		s.background(func() { s.groupNote(held.Chat, scheduledUnreadable) })
 		return
 	}
-	m := messageContent(cli, (&events.Message{RawMessage: &inner}).UnwrapRaw().Message)
+	m := messageContent(cli, (&events.Message{RawMessage: &inner}).UnwrapRaw())
 	m.Chat, m.ID, m.Time, m.Written = held.Chat, held.ID, held.Due, held.Written
 	s.onMessage(m)
 	s.finishScheduled(held)
@@ -120,7 +133,7 @@ func (s *server) releaseScheduled(cli *whatsmeow.Client, held delivery.Scheduled
 // heldScheduled finds the message of this chat that still waits and that is the one meant.
 func (s *server) heldScheduled(chat string, meant func(delivery.ScheduledMessage) bool) (delivery.ScheduledMessage, bool) {
 	for _, m := range delivery.HeldScheduled(s.dir, time.Now()) {
-		if m.Chat == chat && meant(m) {
+		if _, done := s.unsavedEnd.Load([2]string{m.Chat, m.ID}); !done && m.Chat == chat && meant(m) {
 			return m, true
 		}
 	}
@@ -133,6 +146,7 @@ func sameID(id string) func(delivery.ScheduledMessage) bool {
 
 func (s *server) finishScheduled(held delivery.ScheduledMessage) {
 	if err := delivery.FinishScheduled(s.dir, held, time.Now()); err != nil {
+		s.unsavedEnd.Store([2]string{held.Chat, held.ID}, true)
 		fmt.Fprintln(os.Stderr, "walkie: scheduled message:", err)
 	}
 }

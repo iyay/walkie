@@ -7,8 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	waBinary "go.mau.fi/whatsmeow/binary"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
@@ -27,7 +29,19 @@ func NewLog(w io.Writer, module string) waLog.Logger {
 }
 
 func (l whatsmeowLog) line(level, msg string, args ...any) {
-	fmt.Fprintf(l.w, "walkie: whatsmeow %s: %s %s\n", l.module, level, fmt.Sprintf(msg, args...))
+	fmt.Fprintf(l.w, "walkie: whatsmeow %s: %s %s\n", l.module, level, fmt.Sprintf(msg, withoutContent(args)...))
+}
+
+// withoutContent takes out what is inside a message or a notification. whatsmeow prints all of
+// it when one is slow or cut off, and the key of a scheduled message is in there.
+func withoutContent(args []any) []any {
+	clean := slices.Clone(args)
+	for i, arg := range clean {
+		if n, ok := arg.(*waBinary.Node); ok && (n.Tag == "message" || n.Tag == "notification") {
+			clean[i] = &waBinary.Node{Tag: n.Tag, Attrs: n.Attrs}
+		}
+	}
+	return clean
 }
 
 func (l whatsmeowLog) Warnf(msg string, args ...any)  { l.line("WARN", msg, args...) }

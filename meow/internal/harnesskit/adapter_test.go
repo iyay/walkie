@@ -30,6 +30,7 @@ func TestReplyLineNamesTheMessageAnAnswerIsOn(t *testing.T) {
 // The user may have written a scheduled message before the agent's last question. The mark says
 // so, and only a scheduled message has it.
 func TestReplyLineMarksAScheduledMessage(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 23, 2, 0, 0, 0, time.Local)
 	sameDay, dayBefore := at.Add(-90*time.Minute).Unix(), time.Date(2026, 12, 22, 20, 15, 0, 0, time.Local).Unix()
 	for _, tc := range []struct {
@@ -44,10 +45,13 @@ func TestReplyLineMarksAScheduledMessage(t *testing.T) {
 		{delivery.Routed{Kind: "ORDER", Written: sameDay}, "[voice /p/a.ogg]", "ORDER | M1 | 02:00 | [voice /p/a.ogg] [scheduled, written 00:30]"},
 		{delivery.Routed{Kind: "ORDER"}, "[scheduled, written 00:30] lanjut", "ORDER | M1 | 02:00 | [scheduled, written 00:30] lanjut"},
 	} {
-		tc.item.ID, tc.item.Time = "M1", at.Unix()
-		if got := ReplyLine(tc.item, delivery.Record{Source: "M1", Text: tc.text}); got != tc.want {
-			t.Errorf("replyLine = %q, want %q", got, tc.want)
-		}
+		t.Run(tc.want, func(t *testing.T) {
+			t.Parallel()
+			tc.item.ID, tc.item.Time = "M1", at.Unix()
+			if got := ReplyLine(tc.item, delivery.Record{Source: "M1", Text: tc.text}); got != tc.want {
+				t.Errorf("replyLine = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -113,13 +113,27 @@ func TestScheduledFiles(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		holdOne(t, dir, heldMessage("GOOD"))
-		for name, data := range map[string]string{"cut.json": `{"id":"BAD","mess`, "empty.json": ""} {
+		for name, data := range map[string]string{"cut.json": `{"id":"BAD","mess`, "empty.json": "", "blank.json": "{}", "renamed.json": `{"chat":"C","id":"MOVED"}`} {
 			if err := os.WriteFile(filepath.Join(dir, "scheduled", name), []byte(data), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if ids := heldIDs(dir, scheduledAt); len(ids) != 1 || !ids["GOOD"] {
 			t.Fatalf("held %v, want GOOD alone", ids)
+		}
+	})
+	t.Run("a message that cannot be marked as finished is removed", func(t *testing.T) {
+		t.Parallel()
+		dir, m := t.TempDir(), heldMessage("A1")
+		// A folder in the place of the file: it can be removed, but no file can be saved there.
+		if err := os.MkdirAll(scheduledPath(dir, m.Chat, m.ID), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := FinishScheduled(dir, m, scheduledAt); err == nil {
+			t.Fatal("no error for an id that was not saved")
+		}
+		if files := scheduledFiles(t, dir); len(files) != 0 {
+			t.Fatalf("still there: %v", files)
 		}
 	})
 	t.Run("files are readable by this user only", func(t *testing.T) {
