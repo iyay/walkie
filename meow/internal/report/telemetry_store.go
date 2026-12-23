@@ -22,7 +22,7 @@ var TelemetryNames = map[string][]string{
 	"arch":     {"arm64", "amd64"},
 	"sessions": {"claude", "codex", "omp", "pi", "opencode", "agent"},
 	"commands": {"daemon", "serve", "status", "start", "resume", "attach", "pane-state", "workspace", "ls", "stop", "prune",
-		"close", "feedback", "onboarding", "send", "say", "agent", "peer", "settle", "notification", "review",
+		"close", "feedback", "onboarding", "send", "say", "agent", "peer", "settle", "notification", "review", "shell",
 		"server", "setup", "link", "alert", "sleep", "login", "group-create", "migrate", "install", "update", "integrations",
 		"recover", "transcribe", "reroute", "replies", "watch", "exit", "ask-guard", "permission-guard",
 		"watch-guard", "skill-seen", "resume-hint", "new-session", "channel-hint", "watch-target", "harness-event", "telemetry", "doctor", "board", "up"},
