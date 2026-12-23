@@ -358,12 +358,13 @@ func TestOnboardingFeatureUseHidesTheTips(t *testing.T) {
 		msg     wire.InMsg
 		tip     string
 		control string
+		harness string // set where a copy answers, so the message never becomes a routed item
 	}{
-		{"status", wire.InMsg{Kind: "message", Text: "?"}, "status", "photo"},
-		{"status from a copy", wire.InMsg{Kind: "message", Text: "?"}, "status", "photo"},
-		{"photo", wire.InMsg{Kind: "message", Text: "look", Image: func(context.Context) ([]byte, error) { return nil, nil }}, "photo", "status"},
-		{"voice", wire.InMsg{Kind: "message", Voice: func(context.Context) ([]byte, error) { return nil, nil }}, "voice", "status"},
-		{"document", wire.InMsg{Kind: "message", Text: "read it", Attachment: &wire.Attachment{Kind: "document", Name: "report.pdf"}}, "document", "status"},
+		{"status", wire.InMsg{Kind: "message", Text: "?"}, "status", "photo", ""},
+		{"status from a copy", wire.InMsg{Kind: "message", Text: "?"}, "status", "photo", "Claude Code"},
+		{"photo", wire.InMsg{Kind: "message", Text: "look", Image: func(context.Context) ([]byte, error) { return nil, nil }}, "photo", "status", ""},
+		{"voice", wire.InMsg{Kind: "message", Voice: func(context.Context) ([]byte, error) { return nil, nil }}, "voice", "status", ""},
+		{"document", wire.InMsg{Kind: "message", Text: "read it", Attachment: &wire.Attachment{Kind: "document", Name: "report.pdf"}}, "document", "status", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, dir, _, g := onboardingRig(t, false)
@@ -372,9 +373,8 @@ func TestOnboardingFeatureUseHidesTheTips(t *testing.T) {
 				// prove nothing.
 				statedir.WriteFile(filepath.Join(dir, "transcriber"), "say-it\n")
 			}
-			if tc.name == "status from a copy" {
-				// Claude Code's "?" never becomes a routed item, so its use shows only here.
-				statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "harness"), "Claude Code\n")
+			if tc.harness != "" {
+				statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "harness"), tc.harness+"\n")
 				s.background = func(f func()) { f() }
 			}
 			// A binding on another group, so this session's group is still unspent and the
@@ -386,7 +386,7 @@ func TestOnboardingFeatureUseHidesTheTips(t *testing.T) {
 			m := tc.msg
 			m.ID, m.Chat, m.Time = "USE-"+tc.name, g, time.Now().Unix()
 			s.onMessage(m)
-			if tc.name == "status from a copy" && len(readQueue(t, dir, 1)) != 0 {
+			if tc.harness != "" && len(readQueue(t, dir, 1)) != 0 {
 				t.Fatal("the agent got the \"?\", so no copy was asked")
 			}
 			r := s.handle(wire.Request{Cmd: "onboarding", To: "1"})

@@ -21,10 +21,10 @@ func takesNew(harness string) bool {
 	return ok || harness == "Codex"
 }
 
-// statusLine is the help line of "?". who is the agent, and copied is what a copy is made of. Only a
-// Claude Code conversation can be copied, so in any other harness the agent answers itself.
+// statusLine is the help line of "?". who is the agent, and copied is what a copy is made of. Where
+// no copy can answer, the agent answers itself.
 func statusLine(harness, who, copied string) string {
-	if harness == "Claude Code" {
+	if canCopy(harness) {
 		return "- `?` asks a copy of " + copied + " for a short status; " + who + " keeps working and does not see it."
 	}
 	return "- `?` asks " + who + " for a short status."

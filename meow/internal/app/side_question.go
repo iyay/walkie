@@ -64,10 +64,14 @@ func statusWord(m wire.InMsg) bool {
 	return typedAlone(m) && strings.TrimSpace(m.Text) == "?"
 }
 
-// catchStatusQuestion answers a bare "?" as if the user had typed "/btw status". Only a Claude Code
-// conversation can be copied, so it leaves the "?" of any other session to the agent.
+// canCopy says whether a copy of this harness's conversation can answer. So far only a copy of a
+// Claude Code conversation was seen to answer.
+func canCopy(harness string) bool { return harness == "Claude Code" }
+
+// catchStatusQuestion answers a bare "?" as if the user had typed "/btw status". Where no copy can
+// answer, it leaves the "?" to the agent.
 func (s *server) catchStatusQuestion(n int, m wire.InMsg) bool {
-	if harnessOf(s.dir, n) != "Claude Code" {
+	if !canCopy(harnessOf(s.dir, n)) {
 		return false
 	}
 	s.mu.Lock()
@@ -90,7 +94,7 @@ func (s *server) catchSideQuestion(n int, m wire.InMsg, question string) {
 	refuse := func(why string) { s.replyToSideQuestion(m.Chat, "/btw: "+why, nil) }
 	harness := harnessOf(s.dir, n)
 	switch {
-	case harness != "Claude Code":
+	case !canCopy(harness):
 		refuse("not yet for " + brief.OrUnknown(harness))
 	case question == "":
 		refuse(`write the question after the word, like "/btw which branch is this on?"`)
