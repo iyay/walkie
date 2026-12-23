@@ -94,7 +94,7 @@ func TestShellStopsTheDaemon(t *testing.T) {
 
 func TestShellReply(t *testing.T) {
 	t.Parallel()
-	lines := func(n int) string { return strings.Repeat("0123456789\n", n) }
+	lines := func(n int) string { return strings.Repeat("012345678\n", n) }
 	for _, tc := range []struct {
 		name string
 		r    launcher.ShellResult
@@ -114,12 +114,12 @@ func TestShellReply(t *testing.T) {
 		{name: "a progress line", r: launcher.ShellResult{Output: []byte("10%\r50%\r100%\r\ndone\r")}, want: "*!* exit 0 · 0.0 s\n```\n100%\ndone\n```"},
 		{name: "broken UTF-8", r: launcher.ShellResult{Output: []byte("a\xff\xfeb")}, want: "*!* exit 0 · 0.0 s\n```\na\ufffdb\n```"},
 		{name: "a code fence in it", r: launcher.ShellResult{Output: []byte("```go\nx\n```\n")}, want: "*!* exit 0 · 0.0 s\n```go\nx\n```"},
-		{name: "too long", r: launcher.ShellResult{Output: []byte("first\n" + lines(1000) + "last\n")}, has: []string{" lines before this\n0123456789\n", "\nlast\n```"}, not: []string{"first"}},
+		{name: "too long", r: launcher.ShellResult{Output: []byte("first\n" + lines(1000) + "last\n")}, has: []string{" lines before this\n012345678\n", "\nlast\n```"}, not: []string{"first"}},
 		{name: "lines dropped before", r: launcher.ShellResult{Output: []byte("half a line\nlast\n"), Dropped: 41}, want: "*!* exit 0 · 0.0 s\n```\n… 41 lines before this\nhalf a line\nlast\n```"},
 		{name: "one line before", r: launcher.ShellResult{Output: []byte("last\n"), Dropped: 1}, want: "*!* exit 0 · 0.0 s\n```\n… 1 line before this\nlast\n```"},
 		{name: "one line over the limit", r: launcher.ShellResult{Output: []byte("first" + strings.Repeat("é", 5000) + "last")}, has: []string{"```\n…\né", "élast\n```"}, not: []string{"first", "before this"}},
 		{name: "a line over the limit and a short one", r: launcher.ShellResult{Output: []byte("first" + strings.Repeat("é", 5000) + "\nlast")}, has: []string{"```\n…\né", "é\nlast\n```"}, not: []string{"first"}},
-		{name: "a long command", ran: "echo " + strings.Repeat("x", 5000), r: launcher.ShellResult{Output: []byte(lines(1000))}, has: []string{"\nran: echo xxx", "0123456789\n```"}},
+		{name: "a long command", ran: "echo " + strings.Repeat("x", 5000), r: launcher.ShellResult{Output: []byte(lines(1000))}, has: []string{"\nran: echo xxx", "012345678\n```"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := shellReply(tc.r, tc.ran)
@@ -146,10 +146,10 @@ func TestShellReply(t *testing.T) {
 // The count of lines left out and the lines shown make up the whole output.
 func TestShellReplyCountsWhatItLeavesOut(t *testing.T) {
 	t.Parallel()
-	got := shellReply(launcher.ShellResult{Output: []byte(strings.Repeat("0123456789\n", 1000)), Dropped: 5}, "")
+	got := shellReply(launcher.ShellResult{Output: []byte(strings.Repeat("012345678\n", 1000)), Dropped: 5}, "")
 	_, rest, _ := strings.Cut(got, "… ")
 	count, _, _ := strings.Cut(rest, " ")
-	shown := strings.Count(got, "0123456789\n")
+	shown := strings.Count(got, "012345678\n")
 	if want := 1005 - shown; count != strconv.Itoa(want) {
 		t.Fatalf("it says %s lines are left out and shows %d of 1005", count, shown)
 	}

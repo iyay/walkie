@@ -44,13 +44,13 @@ type shellRecord struct {
 	Ended bool `json:"ended,omitempty"`
 }
 
-// save writes the record to session folder d.
+// save writes the record to session folder d. It has to be there after a crash.
 func (r shellRecord) save(d string) error {
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	return statedir.WriteFile(filepath.Join(d, shellRunFile), string(data)+"\n")
+	return statedir.WriteFileSynced(filepath.Join(d, shellRunFile), append(data, '\n'))
 }
 
 // recorded says whether the record of the command is still there. It goes with the session folder,
@@ -125,8 +125,8 @@ func (s *server) settleLostShells() {
 			// The group is known from the session, and the rest is not.
 			r, what = shellRecord{Chat: strings.TrimSpace(statedir.SessionFile(filepath.Dir(file), "group"))}, "a command"
 		}
-		req := shellRequest(r.Chat, "!: walkie restarted while "+what+" ran"+s.endLostShell(r))
-		req.Parts[sideQuestionIDPart], req.Parts[sideQuestionMarkPart] = r.ID, orderbook.NoEmoji
+		req := shellRequest(r.Chat, "!: walkie restarted while "+what+" ran"+endLostShell(r, s.shell.stopGrace))
+		req.Parts[replyIDPart], req.Parts[replyMarkPart] = r.ID, orderbook.NoEmoji
 		if err := s.queueOwn(req, time.Now()); err != nil {
 			// The record stays, so the next daemon tells the group.
 			fmt.Fprintln(os.Stderr, "walkie: lost shell command:", err)
@@ -147,15 +147,16 @@ func readShellRecord(file string) (r shellRecord, err error) {
 	return r, nil
 }
 
-// endLostShell ends the command of r when it still runs, and says what is true of it.
-func (s *server) endLostShell(r shellRecord) string {
+// endLostShell ends the command of r when it still runs, and says what is true of it. The command
+// has grace to end by itself.
+func endLostShell(r shellRecord, grace time.Duration) string {
 	const ended = ", and the command was ended. It may have done part of its work."
 	start, running := platform.ProcessStartIdentity(r.PID)
 	switch {
 	case r.Ended:
 		return ended
 	case running && start == r.Start:
-		launcher.EndGroup(r.PID, time.After(s.shell.stopGrace))
+		launcher.EndGroup(r.PID, time.After(grace))
 		return ended
 	case r.PID == 0 || launcher.GroupRuns(r.PID):
 		// These can be processes of a stranger that got the same id, so walkie ends none.

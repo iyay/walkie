@@ -30,12 +30,13 @@ const sideQuestionLimit = 2 * time.Minute
 // the user's message, one per line, for the next daemon if this one stops before the answer.
 const sideQuestionFile = "btw"
 
-// The parts of a reply to a /btw, and to a ! command. They are saved with it in the outbox, so a
-// reply that waits, even over a restart, still quotes the question and still closes its mark.
+// The parts of a reply the daemon itself gives to a message, a /btw or a ! command. They are saved
+// with it in the outbox, so a reply that waits, even over a restart, still quotes the message and
+// still closes its mark. The saved names are older than ! and stay, for the replies that wait.
 const (
-	sideQuestionIDPart   = "btw-id"
-	sideQuestionTextPart = "btw-text" // what the quote shows; no quote without it
-	sideQuestionMarkPart = "btw-mark" // what takes the place of the 💭 once the reply is there
+	replyIDPart   = "btw-id"
+	replyTextPart = "btw-text" // what the quote shows; no quote without it
+	replyMarkPart = "btw-mark" // what takes the place of the 💭 once the reply is there
 )
 
 // sideQuestions holds what the daemon keeps for /btw.
@@ -140,7 +141,7 @@ func (s *server) answerSideQuestion(n int, m wire.InMsg, question string) {
 	if err != nil {
 		text, mark = "/btw: "+sideQuestionFailure(err), orderbook.NoEmoji
 	}
-	parts := map[string]string{sideQuestionIDPart: m.ID, sideQuestionTextPart: orderbook.QuoteText(m.Text), sideQuestionMarkPart: mark}
+	parts := map[string]string{replyIDPart: m.ID, replyTextPart: orderbook.QuoteText(m.Text), replyMarkPart: mark}
 	if !s.replyToSideQuestion(m.Chat, text, parts) {
 		// The outbox is full or cannot be written. The record stays, so the next daemon tells the group.
 		s.queueReaction(orderbook.ReactJob{Chat: m.Chat, Target: m.ID, Emoji: orderbook.NoEmoji, Move: true})
@@ -159,11 +160,11 @@ func (s *server) replyToSideQuestion(chat, text string, parts map[string]string)
 	return true
 }
 
-// closeSideQuestion puts mark where the 💭 of a question is, once its reply left the outbox. It does
-// nothing for any other item. Move keeps the mark out of the hourly cap, or an answered question
+// closeReplyMark puts mark where the 💭 of a message is, once its reply left the outbox. It does
+// nothing for any other item. Move keeps the mark out of the hourly cap, or an answered message
 // could look open.
-func (s *server) closeSideQuestion(it delivery.OutboxItem, mark string) {
-	if id := it.Req.Parts[sideQuestionIDPart]; id != "" {
+func (s *server) closeReplyMark(it delivery.OutboxItem, mark string) {
+	if id := it.Req.Parts[replyIDPart]; id != "" {
 		s.queueReaction(orderbook.ReactJob{Chat: it.Req.To, Target: id, Emoji: mark, Move: true})
 	}
 }
@@ -213,10 +214,10 @@ func cutToLimit(text string) string {
 	return harnesskit.CutRunes(text, wire.MaxText-1) + "…"
 }
 
-// sideQuestionQuote is the quote an answer to a /btw carries: the user's own message.
-func sideQuestionQuote(sender string, r wire.Request) (wire.QuoteRef, bool) {
-	text := r.Parts[sideQuestionTextPart]
-	return wire.QuoteRef{ID: r.Parts[sideQuestionIDPart], Text: text, Sender: sender}, text != ""
+// replyQuote is the quote such a reply carries: the user's own message.
+func replyQuote(sender string, r wire.Request) (wire.QuoteRef, bool) {
+	text := r.Parts[replyTextPart]
+	return wire.QuoteRef{ID: r.Parts[replyIDPart], Text: text, Sender: sender}, text != ""
 }
 
 // tellLostSideQuestions runs once when the daemon starts, before any message comes in. Each
@@ -231,7 +232,7 @@ func (s *server) tellLostSideQuestions() {
 			continue
 		}
 		if chat, id, ok := strings.Cut(strings.TrimSpace(string(data)), "\n"); ok {
-			lost := map[string]string{sideQuestionIDPart: id, sideQuestionMarkPart: orderbook.NoEmoji}
+			lost := map[string]string{replyIDPart: id, replyMarkPart: orderbook.NoEmoji}
 			if !s.replyToSideQuestion(chat, "/btw: walkie restarted before the answer came; send the question again.", lost) {
 				continue
 			}

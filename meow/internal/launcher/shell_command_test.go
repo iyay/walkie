@@ -159,7 +159,7 @@ func TestRunShellEndsTheWholeGroup(t *testing.T) {
 					stop(errStopped)
 				}()
 			}
-			asked := false
+			asked, began := false, time.Now()
 			got, err := RunShell(ctx, ShellCommand{
 				Text: tc.text, Dir: dir, Path: systemPath, outputWait: 100 * time.Millisecond,
 				Grace: func() <-chan time.Time { asked = true; return time.After(tc.grace) },
@@ -173,8 +173,9 @@ func TestRunShellEndsTheWholeGroup(t *testing.T) {
 			if string(got.Output) != tc.out {
 				t.Fatalf("output %q, want %q", got.Output, tc.out)
 			}
-			if got.Took > 5*time.Second {
-				t.Fatalf("took %v", got.Took)
+			// The child that left the group holds the output open for longer than this.
+			if all := time.Since(began); got.Took > 5*time.Second || all > 5*time.Second {
+				t.Fatalf("took %v, and %v with the output", got.Took, all)
 			}
 			pidFile := filepath.Join(dir, "pid")
 			if !tc.left {

@@ -400,7 +400,14 @@ func TestShellPush(t *testing.T) {
 	t.Run("when the outbox does not take it", func(t *testing.T) {
 		s, wa, _, dir, g := shellRig(t)
 		n := pushTo(t, dir)
-		if err := os.WriteFile(filepath.Join(dir, "outbox"), nil, 0o600); err != nil {
+		for _, id := range []string{"A", "B"} {
+			if _, err := s.out.Add(delivery.OutboxItem{ID: id, Kind: delivery.OutboxText, Req: wire.Request{Cmd: "send", To: g, Text: "an answer"}, Queued: shellNow}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A folder in the place of this file makes the outbox refuse the result.
+		sent := filepath.Join(statedir.SessionDir(dir, 1), "sent-ids")
+		if err := errors.Join(os.Remove(sent), os.Mkdir(sent, 0o700)); err != nil {
 			t.Fatal(err)
 		}
 		s.onMessage(wire.InMsg{Chat: g, ID: "Q", Text: "!make test", Time: shellNow.Unix()})
@@ -409,6 +416,9 @@ func TestShellPush(t *testing.T) {
 		}
 		if got := n.got(); len(got) != 1 || got[0].body != "The result of a command could not be sent: the outbox did not take it" {
 			t.Fatalf("pushes %+v", got)
+		}
+		if c := s.out.Count(g); c != 2 {
+			t.Fatalf("%d of the 2 answers still wait", c)
 		}
 	})
 }

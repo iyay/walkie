@@ -45,11 +45,15 @@ func (s shellSwitch) run(args []string) int {
 	switch strings.Join(args, " ") {
 	case "":
 	case "on":
-		if why := s.refusal(); why != "" {
+		why, yes := s.refusal(), false
+		if why == "" && !ShellOn(s.Dir) {
+			yes, why = s.confirmed()
+		}
+		if why != "" {
 			fmt.Fprintln(s.Err, "walkie shell: "+why)
 			return 1
 		}
-		if !ShellOn(s.Dir) && s.confirmed() {
+		if yes {
 			err = statedir.WriteFile(filepath.Join(s.Dir, shellOnFile), "")
 		}
 	case "off":
@@ -80,25 +84,29 @@ func (s shellSwitch) refusal() string {
 		return "an agent cannot turn this on. Run it yourself in a terminal of your own."
 	}
 	if !s.terminal(s.In) {
-		return "this needs your answer in a terminal."
+		return noAnswer
 	}
 	return ""
 }
 
-// confirmed asks the user. Everything but a typed yes is a no.
-func (s shellSwitch) confirmed() bool {
+// noAnswer is the refusal when no person can answer the question.
+const noAnswer = "this needs your answer in a terminal."
+
+// confirmed asks the user. Everything but a typed yes is a no. When no line comes at all, why says
+// so.
+func (s shellSwitch) confirmed() (yes bool, why string) {
 	fmt.Fprint(s.Out, shellWarning+"Allow it? [y/N] ")
 	answer, err := bufio.NewReader(s.In).ReadString('\n')
 	if err != nil {
 		fmt.Fprintln(s.Out)
-		return false
+		return false, noAnswer
 	}
 	answer = strings.ToLower(strings.TrimSpace(answer))
-	return answer == "y" || answer == "yes"
+	return answer == "y" || answer == "yes", ""
 }
 
 // isTerminal says whether in is a terminal and not a file or a pipe. /dev/null passes too, and
-// then the question gets no answer, which is a no.
+// then the question gets no answer, which is a refusal.
 func isTerminal(in io.Reader) bool {
 	f, ok := in.(*os.File)
 	if !ok {

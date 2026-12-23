@@ -257,15 +257,15 @@ func (s *server) answerShell(n int, m wire.InMsg, r *shellRun, got launcher.Shel
 	} else if got.Took > shellPushAfter {
 		req.Push = s.shellPush(n, got)
 	}
-	req.Parts[sideQuestionIDPart] = m.ID
-	req.Parts[sideQuestionTextPart] = orderbook.QuoteText(m.Text)
-	req.Parts[sideQuestionMarkPart] = mark
+	req.Parts[replyIDPart] = m.ID
+	req.Parts[replyTextPart] = orderbook.QuoteText(m.Text)
+	req.Parts[replyMarkPart] = mark
 	if err := s.queueOwn(req, time.Now()); err != nil {
 		fmt.Fprintln(os.Stderr, "walkie: shell command:", err)
 		s.dropShellMark(m.Chat, m.ID)
-		// It never got into the outbox. The user hears of it like of one that failed there, without
-		// the error, which can hold a path.
-		outbound.SetAside(s.dir, &s.orders, s.out, delivery.OutboxItem{Req: req}, delivery.ReadSessions(s.dir, time.Now()), "the outbox did not take it")()
+		// It never got into the outbox, so there is no item to set aside. The user hears of it like of
+		// one that failed there, without the error, which can hold a path.
+		outbound.PushAbout(s.dir, delivery.OutboxItem{Req: req}, delivery.ReadSessions(s.dir, time.Now()), "The result of a command could not be sent: the outbox did not take it", true)()
 	}
 }
 

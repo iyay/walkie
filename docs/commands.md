@@ -115,7 +115,7 @@ These are not terminal commands. Send each one as its own WhatsApp message in a 
 | `/context` | Claude Code: shows how full the agent's context is. Needs the slash. |
 | `/compact [instructions]` | Claude Code: compacts the context once the agent is idle. Needs the slash. |
 | `/btw <question>` | Claude Code: a read-only copy of the conversation answers. The agent keeps working and does not see the question. Needs the slash. |
-| `!<command>` | Runs a shell command in the session's folder and replies with its output, like `!git status`. No agent sees it. Works after `walkie shell on`. |
+| `!<command>` | Runs a shell command in the session's folder and replies with its output, like `!git status`. No agent sees it. The output goes to WhatsApp as it is, secrets too. Off until you run `walkie shell on` in a terminal. |
 | `!stop` | Ends the command that runs. |
 | `/steer <message>` | Claude Code in a tmux or Rex pane: stops the current turn and sends the message now. Anywhere else it waits as a normal message. |
 | `/hold`, `/send`, `/cancel` | Gather messages, then send them or drop them. |

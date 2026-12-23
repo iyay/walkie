@@ -1107,7 +1107,7 @@ func (s *server) sendMessage(ctx context.Context, r wire.Request, st delivery.Se
 		quoted := false
 		ref, hasRef := outbound.FeedbackQuote(s.dir, s.selfJID(), r)
 		if !hasRef {
-			ref, hasRef = sideQuestionQuote(s.selfJID(), r)
+			ref, hasRef = replyQuote(s.selfJID(), r)
 		}
 		if newest, ok := orderbook.NewestOrder(closing, to); ok && !hasRef {
 			ref, hasRef = wire.QuoteRef{ID: newest.ID, Text: newest.Text, Sender: s.selfJID()}, true

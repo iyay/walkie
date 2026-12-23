@@ -228,18 +228,18 @@ func (s *server) sendPicked(it delivery.OutboxItem, media *wire.UploadedFile, up
 	switch {
 	case resp.OK:
 		s.feedbackThanked(it)
-		s.closeSideQuestion(it, it.Req.Parts[sideQuestionMarkPart])
+		s.closeReplyMark(it, it.Req.Parts[replyMarkPart])
 		s.out.DropSent(it)
 		return resp.AfterAnswer
 	case resp.ID != "":
 		// No answer in time, so the message may be there, or may be lost. It is never sent a
 		// second time, but a copy stays and the user hears of it.
-		s.closeSideQuestion(it, orderbook.NoEmoji)
+		s.closeReplyMark(it, orderbook.NoEmoji)
 		return s.keepUnclear(it, st)
 	}
 	it.Tries++
 	if it.Tries >= outboxTries {
-		s.closeSideQuestion(it, orderbook.NoEmoji)
+		s.closeReplyMark(it, orderbook.NoEmoji)
 		return outbound.SetAside(s.dir, &s.orders, s.out, it, st, resp.Error)
 	}
 	it.NotBefore = now.Add(time.Duration(it.Tries) * outboxRetryGap)

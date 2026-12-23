@@ -35,8 +35,8 @@ func TestShellSwitch(t *testing.T) {
 		{name: "no", args: []string{"on"}, typed: "n\n"},
 		{name: "an empty answer", args: []string{"on"}, typed: "\n"},
 		{name: "another word", args: []string{"on"}, typed: "yeah\n"},
-		{name: "a closed stdin", args: []string{"on"}},
-		{name: "a y with no line end", args: []string{"on"}, typed: "y"},
+		{name: "a closed stdin", args: []string{"on"}, code: 1},
+		{name: "a y with no line end", args: []string{"on"}, typed: "y", code: 1},
 		{name: "yes from a pipe", args: []string{"on"}, typed: "y\n", pipe: true, code: 1},
 		{name: "Claude Code", env: "CLAUDECODE", args: []string{"on"}, typed: "y\n", code: 1},
 		{name: "Codex", env: "CODEX_THREAD_ID", args: []string{"on"}, typed: "y\n", code: 1},
@@ -95,8 +95,8 @@ func TestShellSwitchNeedsATerminal(t *testing.T) {
 		}
 		defer in.Close()
 		c := &clienv.Env{Dir: t.TempDir(), In: in, Out: io.Discard, Err: io.Discard}
-		if ShellSwitch(c, []string{"on"}); ShellOn(c.Dir) {
-			t.Errorf("%s turned it on", path)
+		if code := ShellSwitch(c, []string{"on"}); code != 1 || ShellOn(c.Dir) {
+			t.Errorf("%s: exit %d and on=%v, want a refusal", path, code, ShellOn(c.Dir))
 		}
 	}
 }
