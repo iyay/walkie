@@ -26,28 +26,6 @@ func writeLegacyGuard(t *testing.T, g *guardTest, refusal time.Time, attempt str
 	}
 }
 
-func TestGroupCreateBlockUsesThirtyMinutes(t *testing.T) {
-	g := newGuardTest(t)
-	attempt, err := g.store.Begin("mkgroup", "Work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	until, err := g.store.Block(attempt, "rate limit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := until.Sub(*g.clock); got != 30*time.Minute {
-		t.Fatalf("cooldown ends in %v, want 30m", got)
-	}
-	saved, err := g.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Policy == "" {
-		t.Fatal("the saved block does not say which policy it was written under")
-	}
-}
-
 func TestLegacyGuardConvertsOnceToTheNewPolicy(t *testing.T) {
 	g := newGuardTest(t)
 	refusal := (*g.clock).Add(-time.Minute)

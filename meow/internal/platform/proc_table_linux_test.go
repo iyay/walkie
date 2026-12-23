@@ -19,17 +19,19 @@ func statLine(pid int, comm string, ppid int, startTicks int64) string {
 	return fmt.Sprintf("%d (%s) %s", pid, comm, strings.Join(fields, " "))
 }
 
-func TestParseProcStatNormalLine(t *testing.T) {
-	ppid, ticks, comm, ok := parseProcStat(statLine(77, "bash", 12, 987654))
-	if !ok || ppid != 12 || ticks != 987654 || comm != "bash" {
-		t.Fatalf("got ppid=%d ticks=%d comm=%q ok=%v", ppid, ticks, comm, ok)
-	}
-}
-
-func TestParseProcStatNameWithSpacesAndBrackets(t *testing.T) {
-	ppid, ticks, comm, ok := parseProcStat(statLine(77, "a) b (c", 12, 987654))
-	if !ok || ppid != 12 || ticks != 987654 || comm != "a) b (c" {
-		t.Fatalf("got ppid=%d ticks=%d comm=%q ok=%v", ppid, ticks, comm, ok)
+// The name sits between brackets and may hold spaces and brackets of its own, so the fields
+// after it are read from the last closing bracket.
+func TestParseProcStat(t *testing.T) {
+	for name, comm := range map[string]string{
+		"a plain name":                    "bash",
+		"a name with spaces and brackets": "a) b (c",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ppid, ticks, got, ok := parseProcStat(statLine(77, comm, 12, 987654))
+			if !ok || ppid != 12 || ticks != 987654 || got != comm {
+				t.Fatalf("got ppid=%d ticks=%d comm=%q ok=%v", ppid, ticks, got, ok)
+			}
+		})
 	}
 }
 

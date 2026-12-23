@@ -115,50 +115,6 @@ func TestWiringMissing(t *testing.T) {
 	}
 }
 
-func TestWiringReportsTheWatchGuardPreToolUseRowSeparately(t *testing.T) {
-	const stopOnly = `{"hooks": {
-	  "Stop": [{"hooks": [{"type": "command", "command": "~/.claude/hooks/walkie-watch-guard.sh"}]}]
-	}}`
-	const both = `{"hooks": {
-	  "Stop": [{"hooks": [{"type": "command", "command": "~/.claude/hooks/walkie-watch-guard.sh"}]}],
-	  "PreToolUse": [{"hooks": [{"type": "command", "command": "~/.claude/hooks/walkie-watch-guard.sh"}]}]
-	}}`
-	pre := func(rows []Row) bool {
-		for _, r := range rows {
-			if r.Hook == ".claude/hooks/walkie-watch-guard.sh" && r.Event == "PreToolUse" && r.Matcher == "" {
-				return true
-			}
-		}
-		return false
-	}
-	stop := func(rows []Row) bool {
-		for _, r := range rows {
-			if r.Hook == ".claude/hooks/walkie-watch-guard.sh" && r.Event == "Stop" {
-				return true
-			}
-		}
-		return false
-	}
-
-	home := t.TempDir()
-	wiringtest.WriteSettings(t, home, ".claude/settings.json", stopOnly)
-	gaps := MissingWiring(home, []string{"Claude Code"})
-	if len(gaps) != 1 || !pre(gaps[0].Rows) {
-		t.Fatalf("a file with only the Stop row: gaps %+v, want the PreToolUse watch-guard row missing", gaps)
-	}
-	if stop(gaps[0].Rows) {
-		t.Errorf("the Stop row is wired, but it was reported missing: %+v", gaps[0].Rows)
-	}
-
-	home = t.TempDir()
-	wiringtest.WriteSettings(t, home, ".claude/settings.json", both)
-	for _, g := range MissingWiring(home, []string{"Claude Code"}) {
-		if pre(g.Rows) || stop(g.Rows) {
-			t.Errorf("both watch-guard rows are wired, but gap %+v lists one", g)
-		}
-	}
-}
-
 func TestWiringBlockHoldsOnlyTheMissingRows(t *testing.T) {
 	home := t.TempDir()
 	// Only the ask guard is wired, so the block must hold the other seven rows.

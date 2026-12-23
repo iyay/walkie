@@ -15,46 +15,6 @@ import (
 	"walkie/internal/workspaces"
 )
 
-// fakeTerm is a terminal backend an ownership test drives directly: it counts what it was
-// asked to do and answers with the facts the real backends report.
-type fakeTerm struct {
-	name        string
-	ensured     int
-	launched    []LaunchSpec
-	container   string
-	ready       bool
-	unsupported bool
-	uncertain   bool
-	foreign     bool
-}
-
-func (f *fakeTerm) Name() string { return f.name }
-
-func (f *fakeTerm) Ensure(_ context.Context, place workspaces.TerminalPlace) (workspaces.TerminalPlace, error) {
-	if f.unsupported {
-		return workspaces.TerminalPlace{}, ErrUnsupported
-	}
-	if f.foreign {
-		return workspaces.TerminalPlace{}, ErrForeign
-	}
-	f.ensured++
-	place.Backend = f.name
-	place.Container = f.container
-	return place, nil
-}
-
-func (f *fakeTerm) Launch(_ context.Context, place workspaces.TerminalPlace, spec LaunchSpec) (LaunchResult, error) {
-	f.launched = append(f.launched, spec)
-	if f.uncertain {
-		return LaunchResult{Container: place.Container, State: LaunchUncertain}, ErrUncertain
-	}
-	return LaunchResult{Container: place.Container, Terminal: "pane-1", PID: 4242, State: LaunchStarted}, nil
-}
-
-func (f *fakeTerm) Ready(_ context.Context, _ workspaces.TerminalPlace, _ string) (bool, error) {
-	return f.ready, nil
-}
-
 func TestTerminalOwnershipContract(t *testing.T) {
 	const workspaceID = "ws_ab12cd34ef56ab78"
 
@@ -127,57 +87,6 @@ func TestTerminalOwnershipContract(t *testing.T) {
 		_, err := BackendFor("nope", nil)
 		if !strings.Contains(err.Error(), "nope") {
 			t.Fatalf("error does not name the backend: %v", err)
-		}
-	})
-
-	t.Run("an uncertain launch is not a success", func(t *testing.T) {
-		f := &fakeTerm{name: "tmux", container: "walkie-ab12cd34", uncertain: true}
-		place := workspaces.TerminalPlace{Workspace: workspaceID, Backend: "tmux", Container: "walkie-ab12cd34"}
-		res, err := f.Launch(context.Background(), place, LaunchSpec{Argv: []string{"sleep", "5"}})
-		if !errors.Is(err, ErrUncertain) {
-			t.Fatalf("uncertain launch: %v", err)
-		}
-		if res.State != LaunchUncertain || res.Terminal != "" {
-			t.Fatalf("uncertain result %+v", res)
-		}
-	})
-
-	t.Run("readiness is its own state", func(t *testing.T) {
-		f := &fakeTerm{name: "tmux", container: "walkie-ab12cd34"}
-		place := workspaces.TerminalPlace{Workspace: workspaceID, Backend: "tmux", Container: "walkie-ab12cd34"}
-		res, err := f.Launch(context.Background(), place, LaunchSpec{Argv: []string{"sleep", "5"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.State != LaunchStarted || res.PID == 0 {
-			t.Fatalf("launch result %+v", res)
-		}
-		// A started process is not a ready agent: registration is decided by the harness, later.
-		if ready, err := f.Ready(context.Background(), place, res.Terminal); err != nil || ready {
-			t.Fatalf("not-yet-ready backend: %v %v", ready, err)
-		}
-		f.ready = true
-		if ready, err := f.Ready(context.Background(), place, res.Terminal); err != nil || !ready {
-			t.Fatalf("ready backend: %v %v", ready, err)
-		}
-	})
-
-	t.Run("a replay reuses the container", func(t *testing.T) {
-		f := &fakeTerm{name: "tmux", container: "walkie-ab12cd34"}
-		place := workspaces.TerminalPlace{Workspace: workspaceID, Backend: "tmux"}
-		var last workspaces.TerminalPlace
-		for range 5 {
-			got, err := f.Ensure(context.Background(), place)
-			if err != nil {
-				t.Fatal(err)
-			}
-			last = got
-		}
-		if f.ensured != 5 {
-			t.Fatalf("ensure calls %d", f.ensured)
-		}
-		if last.Container != "walkie-ab12cd34" || last.Workspace != workspaceID {
-			t.Fatalf("place after replay %+v", last)
 		}
 	})
 

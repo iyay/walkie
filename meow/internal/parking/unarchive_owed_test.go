@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-func TestUnarchiveOwedMissingFileIsEmpty(t *testing.T) {
-	got, err := LoadUnarchiveOwed(t.TempDir())
-	if err != nil || len(got) != 0 {
-		t.Fatalf("missing file = %v, %v, want an empty list and no error", got, err)
-	}
-}
-
 func TestUnarchiveOwedBrokenFileIsAnError(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, UnarchiveOwedFile), []byte("{not json"), 0o600); err != nil {

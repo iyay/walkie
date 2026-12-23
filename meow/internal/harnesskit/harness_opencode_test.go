@@ -10,7 +10,8 @@ import (
 )
 
 func TestOpenCodeAdapterDiscoversTheRunningService(t *testing.T) {
-	okVersion := func() (string, error) { return "v2.2.0\n", nil }
+	// This is the text the installed CLI prints, so discovery must take it as it is.
+	okVersion := func() (string, error) { return "opencode v2.2.0\n", nil }
 	okStatus := func() (string, error) { return "http://127.0.0.1:49374\n", nil }
 	okConfig := func() ([]byte, error) { return []byte(`{"password":"secret"}`), nil }
 
@@ -82,18 +83,6 @@ func TestOpenCodeAdapterReadsTheRealVersion(t *testing.T) {
 		if major, err := openCodeVersionMajor(out); err != nil || major != openCodeMajor {
 			t.Fatalf("installed opencode says %q: %d %v", out, major, err)
 		}
-	}
-}
-
-// The discovery path end to end, with the real output shape.
-func TestOpenCodeAdapterDiscoversFromRealOutput(t *testing.T) {
-	service, err := discoverOpenCodeWith(
-		func() (string, error) { return "opencode v2.2.0\n", nil },
-		func() (string, error) { return "http://127.0.0.1:49374\n", nil },
-		func() ([]byte, error) { return []byte(`{"password":"secret"}`), nil },
-	)
-	if err != nil || service.Base != "http://127.0.0.1:49374" {
-		t.Fatalf("discovery from the real output: %+v %v", service, err)
 	}
 }
 

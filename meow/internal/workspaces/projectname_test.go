@@ -74,6 +74,10 @@ func TestProjectName(t *testing.T) {
 		if got := ProjectIn(dir); got != "acme web" {
 			t.Fatalf("outside git: %q, want acme web", got)
 		}
+		// Outside Git there is no main folder to give.
+		if got := MainRepoRoot(dir); got != "" {
+			t.Fatalf("MainRepoRoot outside Git = %q, want empty", got)
+		}
 	})
 
 	t.Run("root of the file system", func(t *testing.T) {
@@ -97,33 +101,6 @@ func TestProjectName(t *testing.T) {
 			t.Fatalf("empty: %q, want session", got)
 		}
 	})
-}
-
-// A subdirectory still names the main checkout, which is what makes it one project.
-func TestMainRepoRoot(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "shop-api")
-	if err := os.MkdirAll(root, 0700); err != nil {
-		t.Fatal(err)
-	}
-	gitRepo(t, root)
-	want, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sub := filepath.Join(root, "src")
-	if err := os.MkdirAll(sub, 0700); err != nil {
-		t.Fatal(err)
-	}
-	got, err := filepath.EvalSymlinks(MainRepoRoot(sub))
-	if err != nil {
-		t.Fatalf("MainRepoRoot: %v", err)
-	}
-	if got != want {
-		t.Fatalf("MainRepoRoot = %q, want %q", got, want)
-	}
-	if outside := MainRepoRoot(t.TempDir()); outside != "" {
-		t.Fatalf("MainRepoRoot outside Git = %q, want empty", outside)
-	}
 }
 
 // A side question reads the code where it is built, so every other checkout of the repo counts,

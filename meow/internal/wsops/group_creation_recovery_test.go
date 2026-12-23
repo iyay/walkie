@@ -24,20 +24,6 @@ func (f joinedWA) JoinedGroups(context.Context) (map[string]string, error) { ret
 // bareWA has none of the methods the group directory funcs look for.
 type bareWA struct{ whatsapp.Service }
 
-func TestJoinedGroupsAsksOnlyAConnectionThatCanList(t *testing.T) {
-	ctx := context.Background()
-	got, err := JoinedGroups(ctx, joinedWA{joined: map[string]string{"g1@g.us": "one"}})
-	if err != nil || got["g1@g.us"] != "one" {
-		t.Fatalf("listed %v, %v", got, err)
-	}
-	if _, err := JoinedGroups(ctx, joinedWA{err: errors.New("offline")}); err == nil || err.Error() != "offline" {
-		t.Fatalf("a failed list gave %v", err)
-	}
-	if got, err := JoinedGroups(ctx, bareWA{}); err == nil || got != nil || !strings.Contains(err.Error(), "cannot list groups") {
-		t.Fatalf("a connection that cannot list gave %v, %v", got, err)
-	}
-}
-
 func TestResolveCreationChecksTheAccountsGroups(t *testing.T) {
 	ctx := context.Background()
 	open := func(t *testing.T) (string, *chatgroups.CreationStore, string) {
@@ -66,12 +52,16 @@ func TestResolveCreationChecksTheAccountsGroups(t *testing.T) {
 		t.Fatalf("a group the account is not in gave %+v", resp)
 	}
 
-	// A list that fails, and a connection that cannot list, record nothing.
-	for _, wa := range []whatsapp.Service{joinedWA{err: errors.New("offline")}, bareWA{}} {
+	// A list that fails, and a connection that cannot list, record nothing and say why.
+	for _, c := range []struct {
+		wa  whatsapp.Service
+		why string
+	}{{joinedWA{err: errors.New("offline")}, "offline"}, {bareWA{}, "cannot list groups"}} {
+		wa := c.wa
 		dir, guard, attempt = open(t)
 		set := map[string]bool{}
 		resp = ResolveCreation(ctx, wa, dir, wire.Request{To: attempt, Name: "g1@g.us"}, guard, set, "")
-		if resp.OK || !strings.Contains(resp.Error, "cannot check the account's groups") || len(set) != 0 {
+		if resp.OK || !strings.Contains(resp.Error, "cannot check the account's groups") || !strings.Contains(resp.Error, c.why) || len(set) != 0 {
 			t.Fatalf("%T gave %+v, set %v", wa, resp, set)
 		}
 	}

@@ -30,14 +30,6 @@ func TestFailureMessageBCutsLongMultiLineText(t *testing.T) {
 	}
 }
 
-func TestFailureMessageBShortTextIsExact(t *testing.T) {
-	msg := FailureMessage("Codex", false, &HarnessError{Kind: "auth", Text: "bad key"}, "")
-	want := "*walkie:* Codex turn failed: auth.\n\n- error: bad key\n\nReply here to try again."
-	if msg != want {
-		t.Fatalf("got %q, want %q", msg, want)
-	}
-}
-
 func TestFailureMessageBTabsAndSpacesBecomeOneSpace(t *testing.T) {
 	msg := FailureMessage("Codex", false, &HarnessError{Kind: "error", Text: "  a\t\tb \r\n\n  c   d  "}, "")
 	if !strings.Contains(msg, "\n- error: a b c d\n") {

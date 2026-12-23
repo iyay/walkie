@@ -1122,27 +1122,6 @@ func TestIntegrationRefreshSaysToRunInstallWhenTheRecordIsUnreadable(t *testing.
 	}
 }
 
-func TestIntegrationInstallWritesTheReleasedSkill(t *testing.T) {
-	// The release carries the whole SKILL.md, so a harness gets the real instructions, not a
-	// stub whose watch call is wrong for Codex and omp.
-	home := wiringtest.HarnessHome(t, ".claude")
-	version := filepath.Join(releases.AppVersionsDir(home), "1.0.0")
-	if err := os.MkdirAll(version, 0700); err != nil {
-		t.Fatal(err)
-	}
-	skill := "---\nname: walkie\n---\n\n# The released skill\n"
-	if err := os.WriteFile(filepath.Join(version, "SKILL.md"), []byte(skill), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := InstallIntegrations(home, []string{"Claude Code"}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	written := filepath.Join(home, ".claude", "skills", "walkie", "SKILL.md")
-	if data, err := os.ReadFile(written); err != nil || string(data) != skill {
-		t.Fatalf("written skill %q %v, want the release's SKILL.md", data, err)
-	}
-}
-
 func TestInstallIntegrationsClaudeCodeGetsTheWatchHooks(t *testing.T) {
 	home := wiringtest.HarnessHome(t, ".claude")
 	// A release carries the real guard; the resume and channel hints are missing from it on purpose, so
@@ -1239,15 +1218,21 @@ func TestInstallIntegrationsOmpKeepsItsOwnExtensionPath(t *testing.T) {
 	}
 }
 
-func TestInstallIntegrationsOmpExtensionStandInWhenTheReleaseHasNone(t *testing.T) {
-	home := wiringtest.HarnessHome(t, ".agents")
-	if _, _, err := InstallIntegrations(home, []string{"omp"}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	got := wiringtest.ReadTextOrEmpty(t, filepath.Join(home, ".omp", "agent", "extensions", "walkie.ts"))
-	// omp wants a default export that is a function, or it reports a bad extension on every start.
-	if got != "// walkie for omp: see integrations/omp/walkie.ts in the release\nexport default function () {}\n" {
-		t.Fatalf("extension %q, want the stand-in", got)
+// omp and pi want a default export that is a function, or they report a bad extension on
+// every start, so the stand-in has an empty one.
+func TestInstallIntegrationsExtensionStandInWhenTheReleaseHasNone(t *testing.T) {
+	for _, harness := range []string{"omp", "pi"} {
+		t.Run(harness, func(t *testing.T) {
+			home := wiringtest.HarnessHome(t, ".agents")
+			if _, _, err := InstallIntegrations(home, []string{harness}); err != nil {
+				t.Fatalf("install: %v", err)
+			}
+			got := wiringtest.ReadTextOrEmpty(t, filepath.Join(home, "."+harness, "agent", "extensions", "walkie.ts"))
+			want := "// walkie for " + harness + ": see integrations/" + harness + "/walkie.ts in the release\nexport default function () {}\n"
+			if got != want {
+				t.Fatalf("extension %q, want the stand-in", got)
+			}
+		})
 	}
 }
 

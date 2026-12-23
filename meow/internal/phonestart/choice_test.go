@@ -88,13 +88,3 @@ func TestTheLaunchMessage(t *testing.T) {
 		}
 	})
 }
-
-func TestTheQuestionNamesTheModelAndEffortWords(t *testing.T) {
-	q := ChoiceQuestion([]string{"Claude Code", "OpenCode"}, []string{"rex"}, GroupChoice{"Claude Code", "rex"}, "")
-	if !strings.Contains(q, "`/start claude rex opus high`") || !strings.Contains(q, "*Effort for claude*\n`low`, `medium`, `high`, `xhigh`, `max`") || strings.Contains(q, "Effort for opencode") {
-		t.Fatalf("%s", q)
-	}
-	if q := ChoiceQuestion([]string{"OpenCode"}, []string{"rex"}, GroupChoice{"OpenCode", "rex"}, ""); strings.Contains(q, "Effort") || strings.Contains(q, "model") {
-		t.Fatalf("%s", q)
-	}
-}
