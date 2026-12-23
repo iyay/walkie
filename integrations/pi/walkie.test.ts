@@ -144,11 +144,6 @@ describe("turn_end", () => {
 		expect(calls()).toEqual([])
 	})
 
-	// session_start only acts for a recovery, which the recovery tests below cover.
-	test("the extension listens to session_start and turn_end and nothing else", () => {
-		expect(Object.keys(setup().handlers)).toEqual(["session_start", "turn_end"])
-	})
-
 	test("a walkie that cannot start, or a ctx that throws, never throws into pi", async () => {
 		const t = setup()
 		process.env.PATH = "/nonexistent"

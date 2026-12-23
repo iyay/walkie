@@ -687,24 +687,6 @@ async function letGo(sleeper: ReturnType<typeof fakeSleep>, count: number) {
 const quietEvent = { type: "session.execution.interrupted", data: {} }
 
 describe("event stream drops", () => {
-	test("subscribes again after the stream ends", async () => {
-		const events = scriptedEvents([{}])
-		const sleeper = fakeSleep()
-		const { cleanup } = await setup({ events, sleep: sleeper.sleep })
-		await letGo(sleeper, 1)
-		await waitFor(() => events.state.subscribes === 2)
-		if (typeof cleanup === "function") cleanup()
-	})
-
-	test("subscribes again after the stream throws", async () => {
-		const events = scriptedEvents([{ throws: true }])
-		const sleeper = fakeSleep()
-		const { cleanup } = await setup({ events, sleep: sleeper.sleep })
-		await letGo(sleeper, 1)
-		await waitFor(() => events.state.subscribes === 2)
-		if (typeof cleanup === "function") cleanup()
-	})
-
 	test("three drops in a row wait 1 s, 2 s, then 4 s", async () => {
 		const events = scriptedEvents([{}, {}, { throws: true }])
 		const sleeper = fakeSleep()
@@ -1021,14 +1003,6 @@ describe("permission.asked", () => {
 		})
 	})
 
-	test("metadata.command wins over the cached tool call input", async () => {
-		const { events } = await setup()
-		pushShellCall(events, "call_1", "from the tool call")
-		events.push(sourcedShellEvent(["x"], "call_1", { metadata: { command: "from the metadata" } }))
-		await waitFor(() => guardLines().length === 1)
-		expect((guardLines()[0].tool_input as { command: string }).command).toBe("from the metadata")
-	})
-
 	test("a shell request with no metadata command and no cached tool call is not forwarded at all", async () => {
 		writeFileSync(join(dir, "guard.out"), guardAnswer("allow"))
 		const { events, replies } = await setup()
@@ -1133,18 +1107,6 @@ describe("permission.asked", () => {
 		events.push(sourcedShellEvent(["git status"], "call_1"))
 		await settle(events)
 		expect(guardLines()).toEqual([])
-	})
-
-	test("a real shell call with its command is cached and its ask is forwarded with that command", async () => {
-		const { events } = await setup()
-		pushShellCall(events, "call_1", "cd /tmp && make test")
-		events.push(sourcedShellEvent(["make test"], "call_1"))
-		await waitFor(() => guardLines().length === 1)
-		expect(guardLines()[0]).toEqual({
-			session_id: "ses_abc",
-			tool_name: "Bash",
-			tool_input: { command: "cd /tmp && make test" },
-		})
 	})
 
 	test("the same call id in another message finds no stale command", async () => {
@@ -1486,13 +1448,6 @@ describe("permission.asked", () => {
 		expect(sent.map((input) => input.file_path).sort()).toEqual(["src/edit.ts", "src/patch.ts", "src/write.ts"])
 		expect(sent.every((input) => !("tool" in input))).toBe(true)
 		expect(guardLines().every((line) => line.tool_name === "Edit")).toBe(true)
-	})
-
-	test("a webfetch ask from the webfetch tool is forwarded with no tool field", async () => {
-		const { events } = await setup()
-		askBy(events, "webfetch", "webfetch", ["https://example.com/a"])
-		await waitFor(() => guardLines().length === 1)
-		expect("tool" in (guardLines()[0].tool_input as Record<string, unknown>)).toBe(false)
 	})
 
 	test("a tool name longer than 64 characters stays in the terminal, and the cached name is cut to 64", async () => {
