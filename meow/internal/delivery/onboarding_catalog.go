@@ -36,7 +36,7 @@ var OnboardingCatalog = map[string]string{
 	"phone-group":   "Need another task or agent? Send /start in a session group or the Announcement to get a new session. A group made on the phone in this project's community still works too.",
 	"pause":         "Send /stop in a session group when you want a break. The session and its group stay available for /resume.",
 	"resume":        "Send /resume in a paused session's group to continue using that same Walkie session.",
-	"status":        "Send ? in a session group to ask its agent for a short status.",
+	"status":        "Send ? in a session group to get a short status of its work.",
 	"peer":          "Agents in the same workspace can pass context with peer. Give the receiving agent its own instruction to begin the handed-off work.",
 	"workers":       "A project's dispatcher can coordinate worker agents when a task benefits from several sessions.",
 	"fresh":         "With the supported Claude Code or OMP integration, /new starts a fresh conversation while keeping the Walkie group.",

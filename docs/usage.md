@@ -21,7 +21,7 @@ Reply in the session group; a message anywhere else reaches no session.
 
 | You send | Result |
 |---|---|
-| `?` alone | A one-line status |
+| `?` alone | A short status. In a Claude Code session a copy of the conversation answers, and the agent keeps working |
 | A photo | Arrives with its caption |
 | A voice note | Becomes text on your Mac first (needs macOS Speech and ffmpeg). On failure it reads `(transcript failed: <reason>)` |
 | A video or document | Arrives with its caption. Video frames and audio are not read; walkie downloads documents and the agent reads them with its own tools |

@@ -104,7 +104,7 @@ These are not terminal commands. Send each one as its own WhatsApp message in a 
 | You send | What happens |
 | --- | --- |
 | A message | Reaches that session's agent only. |
-| `?` | Replies with a one-line status of the session. |
+| `?` | Replies with a short status of the session. Claude Code: a copy of the conversation answers, as for `/btw status`, and the agent keeps working. |
 | `/stop` | Pauses the session's watcher. |
 | `/resume` | Wakes a paused session. |
 | `/new` | Starts a fresh conversation, where the harness takes it. |

@@ -212,7 +212,7 @@ When you are the live session and the user answers that message (for example "mo
 
 ## Message kinds
 
-Each session has its own group, so a message in it is for that session. A bare `?` there asks that session for its status. Messages anywhere else reach no session.
+Each session has its own group, so a message in it is for that session. A bare `?` there asks that session for its status. In a Claude Code session walkie answers it from a copy of the conversation, so a `STATUS` item comes there only from a `?` in a swipe-reply or a caption. Messages anywhere else reach no session.
 
 What to do for each kind (after the restart in the [Claude Code](claude-code.md) guidance without `Monitor`, or in the [OMP](omp.md) guidance):
 

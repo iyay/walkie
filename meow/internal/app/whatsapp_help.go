@@ -7,7 +7,6 @@ import (
 
 	"walkie/internal/chatgroups"
 	"walkie/internal/delivery"
-	"walkie/internal/installer"
 	"walkie/internal/launcher"
 	"walkie/internal/lifecycle"
 	"walkie/internal/report"
@@ -22,6 +21,15 @@ func takesNew(harness string) bool {
 	return ok || harness == "Codex"
 }
 
+// statusLine is the help line of "?". who is the agent, and copied is what a copy is made of. Only a
+// Claude Code conversation can be copied, so in any other harness the agent answers itself.
+func statusLine(harness, who, copied string) string {
+	if harness == "Claude Code" {
+		return "- `?` asks a copy of " + copied + " for a short status; " + who + " keeps working and does not see it."
+	}
+	return "- `?` asks " + who + " for a short status."
+}
+
 // sessionHelp is the help a session group gets. It comes in titled blocks with a blank line
 // between them, since one long list was hard to read on a phone. A word shows only where it
 // works. workspace says whether the session sits in a community, where a new group starts an
@@ -30,7 +38,7 @@ func sessionHelp(harness string, feedback, workspace bool) string {
 	commands := []string{
 		"*Commands*",
 		"Send the word alone. Each word also works without its slash, except " + slashOnlyWords(harness, workspace) + ".",
-		"- `?` asks the agent for a short status.",
+		statusLine(harness, "the agent", "this conversation"),
 		"- `/stop` pauses this session; the group stays.",
 		"- `/resume` wakes a paused session.",
 		"- `/close` closes this session; the agent keeps running in its terminal.",
@@ -129,7 +137,7 @@ func announcementHelp(harness string, feedback bool) string {
 		"Messages here go to the dispatcher, which runs this project's agents.",
 		"A permission prompt that waits here ends with a code. Type `allow <code>` or `deny <code>`, like `allow 5k7q`. `allow <n>` or `deny <n>` with the session number works only when one prompt of that session waits; if it does not, walkie points you to the waiting prompt, and you type the code on its last line.",
 		"Send the word alone:",
-		"- `?` asks the dispatcher for a short status."}
+		statusLine(harness, "the dispatcher", "the dispatcher")}
 	if takesNew(harness) {
 		lines = append(lines, "- `/new` starts a fresh conversation for the dispatcher.")
 	}
@@ -166,7 +174,7 @@ func (s *server) answerHelp(m wire.InMsg, st delivery.SessionState) bool {
 		return false
 	}
 	if !announcement && n != 0 {
-		harness := installer.CanonicalHarness(strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(s.dir, n), "harness")))
+		harness := s.harnessOf(n)
 		inWorkspace := strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(s.dir, n), "workspace")) != ""
 		_, err := report.NewFeedbackStore(s.dir).Config()
 		s.background(func() { s.groupNote(m.Chat, sessionHelp(harness, err == nil, inWorkspace)) })
@@ -182,7 +190,7 @@ func (s *server) answerHelp(m wire.InMsg, st delivery.SessionState) bool {
 	if !ok {
 		return false
 	}
-	harness := installer.CanonicalHarness(strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(s.dir, st.Announcement[m.Chat]), "harness")))
+	harness := s.harnessOf(st.Announcement[m.Chat])
 	_, ferr := report.NewFeedbackStore(s.dir).Config()
 	s.background(func() { s.groupNote(m.Chat, announcementHelp(harness, ferr == nil)) })
 	return true

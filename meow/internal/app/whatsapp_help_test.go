@@ -60,7 +60,7 @@ func TestHelpInASessionGroupListsItsWords(t *testing.T) {
 // feedback off. The test compares it whole, so the old one-wall text cannot come back.
 const sessionHelpWithWorkspace = "*Commands*\n" +
 	"Send the word alone. Each word also works without its slash, except `/rename`, `/context`, `/compact`, `/btw` and `/takeover`.\n" +
-	"- `?` asks the agent for a short status.\n" +
+	"- `?` asks a copy of this conversation for a short status; the agent keeps working and does not see it.\n" +
 	"- `/stop` pauses this session; the group stays.\n" +
 	"- `/resume` wakes a paused session.\n" +
 	"- `/close` closes this session; the agent keeps running in its terminal.\n" +
@@ -146,6 +146,10 @@ func TestHelpNamesNewOnlyForAHarnessThatTakesIt(t *testing.T) {
 		s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help"})
 		if got := strings.Contains(lastLine(wa), "/new"); got != want {
 			t.Errorf("%s: /new listed %v, want %v: %q", harness, got, want, lastLine(wa))
+		}
+		// Only a Claude Code conversation can be copied, so elsewhere the agent answers the "?".
+		if got := strings.Contains(lastLine(wa), "- `?` asks the agent for a short status."); got != (harness != "Claude Code") {
+			t.Errorf("%s: the agent answers a ? %v: %q", harness, got, lastLine(wa))
 		}
 	}
 }
@@ -237,11 +241,11 @@ func TestHelpInTheAnnouncement(t *testing.T) {
 	never := []string{"`/close`", "`/rename", "*Gestures/Actions*", "Swipe reply"}
 	rows := []row{
 		{name: "Claude Code with feedback", harnessFile: "claude code", record: "OpenCode", feedback: true,
-			has: []string{"`/new`", "`/context`", "`/compact [instructions]`", "`/btw <question>`", "`/steer <message>`", "`/feedback <your thoughts>`"}},
+			has: []string{"`?` asks a copy of the dispatcher for a short status", "`/new`", "`/context`", "`/compact [instructions]`", "`/btw <question>`", "`/steer <message>`", "`/feedback <your thoughts>`"}},
 		{name: "Claude Code without feedback", harnessFile: "Claude Code", record: "Codex",
 			has: []string{"`/new`", "`/context`", "`/compact [instructions]`", "`/btw <question>`", "`/steer <message>`"}, lacks: []string{"`/feedback"}},
 		{name: "Codex takes /new only", harnessFile: "codex", record: "Claude Code", feedback: true,
-			has: []string{"`/new`", "`/feedback <your thoughts>`"}, lacks: []string{"`/context`", "`/compact", "`/btw", "`/steer"}},
+			has: []string{"`?` asks the dispatcher for a short status", "`/new`", "`/feedback <your thoughts>`"}, lacks: []string{"`/context`", "`/compact", "`/btw", "`/steer"}},
 		{name: "OpenCode takes none of them", harnessFile: "opencode", record: "Claude Code",
 			lacks: []string{"`/new`", "`/context`", "`/compact", "`/btw", "`/steer", "`/feedback"}},
 	}
