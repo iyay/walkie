@@ -9,6 +9,8 @@ What walkie reads, stores and sends, and what it counts.
 - Voice notes are transcribed on your Mac by the macOS Speech framework.
 - Keep the whole state folder private: `meow.db` is a login to your account. The folder also holds your message text (`inbox.jsonl`, `queue.jsonl`, `delivered-orders.jsonl`) and attachments (`media/`) as separate files.
 
+- After `walkie shell on`, the output of a `!<command>` goes to the WhatsApp group as it is, secrets too. The command and its output wait in the state folder until the reply is sent, and are deleted then, also when it cannot be sent. No agent, log or usage count gets them.
+
 ## Keep pushes private
 
 An ntfy topic is public: anyone who knows its name reads the pushes. A push shows the session number, project folder and first line of the message; the agent keeps client names and secrets out of it and the lines after. The push carries the group's invite link, so topic readers get it. Joining needs admin approval, but the link may still show the group's details, including the creating account's number.

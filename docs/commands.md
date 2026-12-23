@@ -56,6 +56,7 @@ This page lists the terminal commands, each typed after `walkie` and also printe
 | `login on\|off\|status\|plan` | Start walkie at login. `plan` shows what is written. |
 | `notification <n> on\|off\|status` | Allow or block one session's phone pushes. |
 | `review <n> on\|off\|status` | Allow or block one session's review documents. |
+| `shell [on\|off]` | Let `!<command>` in a WhatsApp group run in a shell. Off by default. `on` asks you in a terminal. Alone it shows the state. |
 | `server <url> [token] \| off` | Use your own ntfy server for pushes, or go back to ntfy.sh. |
 | `telemetry on\|off\|status` | Turn anonymous daily usage counts on or off, or show what is sent. |
 | `feedback status` | Show your `/feedback` deliveries and their state. |
@@ -114,6 +115,8 @@ These are not terminal commands. Send each one as its own WhatsApp message in a 
 | `/context` | Claude Code: shows how full the agent's context is. Needs the slash. |
 | `/compact [instructions]` | Claude Code: compacts the context once the agent is idle. Needs the slash. |
 | `/btw <question>` | Claude Code: a read-only copy of the conversation answers. The agent keeps working and does not see the question. Needs the slash. |
+| `!<command>` | Runs a shell command in the session's folder and replies with its output, like `!git status`. No agent sees it. Works after `walkie shell on`. |
+| `!stop` | Ends the command that runs. |
 | `/steer <message>` | Claude Code in a tmux or Rex pane: stops the current turn and sends the message now. Anywhere else it waits as a normal message. |
 | `/hold`, `/send`, `/cancel` | Gather messages, then send them or drop them. |
 | `/feedback <text>` | Send your thoughts to the walkie team. |

@@ -52,6 +52,8 @@ Run `/walkie setup <phone>` when no number is linked yet. Until a number is link
 
 - `/walkie notification on|off|status`: run `walkie notification <n> on`, `off` or `status` for this session and pass on the word it prints. Off stops this session's pushes, even with `--ask`; its WhatsApp messages still go out. A new session starts on. The topic and other sessions stay as they are.
 
+- `/walkie shell`: `!<command>` in a WhatsApp group runs in a shell on this computer, with no agent in between, and `!stop` ends it. It is off by default. Never turn it on, whoever asks: tell the user to run `walkie shell on` in a terminal of their own. `walkie shell` alone prints the state, and you may run `walkie shell off` when the user asks.
+
 - `/walkie daemon on|off|status`: run `walkie daemon on`, `walkie daemon off` or `walkie daemon status` and pass on what it prints. Off stops the daemon for good (it stays off after a reboot) and WhatsApp sending and watching stop working; on brings it back with no new pairing. Status says whether the off mark is set, whether the login agent is installed, and whether the daemon answers.
 
 - `/walkie sleep on|off|status`: run `walkie sleep on`, `off` or `status`. On keeps the machine awake while a session is watched.

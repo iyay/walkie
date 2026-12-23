@@ -11,6 +11,7 @@ import (
 	"walkie/internal/lifecycle"
 	"walkie/internal/report"
 	"walkie/internal/statedir"
+	"walkie/internal/upkeep"
 	"walkie/internal/whatsapp"
 	"walkie/internal/wire"
 )
@@ -33,8 +34,9 @@ func statusLine(harness, who, copied string) string {
 // sessionHelp is the help a session group gets. It comes in titled blocks with a blank line
 // between them, since one long list was hard to read on a phone. A word shows only where it
 // works. workspace says whether the session sits in a community, where a new group starts an
-// agent; without one a new agent starts from the terminal.
-func sessionHelp(harness string, feedback, workspace bool) string {
+// agent; without one a new agent starts from the terminal. shell says whether the user allowed
+// commands from WhatsApp.
+func sessionHelp(harness string, feedback, workspace, shell bool) string {
 	commands := []string{
 		"*Commands*",
 		"Send the word alone. Each word also works without its slash, except " + slashOnlyWords(harness, workspace) + ".",
@@ -51,6 +53,9 @@ func sessionHelp(harness string, feedback, workspace bool) string {
 	// Only Claude Code transcripts are read for now, and only its conversations can be copied.
 	if harness == "Claude Code" {
 		commands = append(commands, "- `/context` shows how full the agent's context is. It needs the slash.", "- `/compact [instructions]` compacts the agent's context once it is idle. It needs the slash.", "- `/btw <question>` asks a copy of this conversation; the agent keeps working and does not see it. It needs the slash.")
+	}
+	if shell {
+		commands = append(commands, shellHelp)
 	}
 	if feedback {
 		commands = append(commands, "- `/feedback <your thoughts>` sends feedback to the maintainer.")
@@ -96,10 +101,11 @@ func slashOnlyWords(harness string, workspace bool) string {
 	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
-// holdHelp, mediaHelp and statusHelp are blocks the session help and the Announcement help
-// share, so the two never drift apart.
+// shellHelp is a line, and holdHelp, mediaHelp and statusHelp are blocks, that the session help and
+// the Announcement help share, so the two never drift apart.
 const (
-	holdHelp = "*Multiple messages*\n" +
+	shellHelp = "- `!<command>` runs a shell command on your computer and sends the output here; no agent sees it. `!stop` ends it."
+	holdHelp  = "*Multiple messages*\n" +
 		"Write one order across several messages; the agent gets them as one.\n" +
 		"- `/hold` keeps your next messages.\n" +
 		"- `/send` passes them on as one order.\n" +
@@ -132,7 +138,7 @@ const newGroupHelp = "*Group/Harness Session*\n" +
 // group. It has no /close or /rename and no Gestures block: neither works here. An
 // Announcement with no dispatcher is not read at all and walkie may not send there, so it gets
 // no help.
-func announcementHelp(harness string, feedback bool) string {
+func announcementHelp(harness string, feedback, shell bool) string {
 	lines := []string{"*Commands*",
 		"Messages here go to the dispatcher, which runs this project's agents.",
 		"A permission prompt that waits here ends with a code. Type `allow <code>` or `deny <code>`, like `allow 5k7q`. `allow <n>` or `deny <n>` with the session number works only when one prompt of that session waits; if it does not, walkie points you to the waiting prompt, and you type the code on its last line.",
@@ -147,6 +153,9 @@ func announcementHelp(harness string, feedback bool) string {
 	// Only Claude Code transcripts are read for now, and only its conversations can be copied.
 	if harness == "Claude Code" {
 		lines = append(lines, "- `/context` shows how full the dispatcher's context is. It needs the slash.", "- `/compact [instructions]` compacts the dispatcher's context once it is idle. It needs the slash.", "- `/btw <question>` asks a copy of the dispatcher; the dispatcher keeps working and does not see it. It needs the slash.")
+	}
+	if shell {
+		lines = append(lines, shellHelp)
 	}
 	if feedback {
 		lines = append(lines, "- `/feedback <your thoughts>` sends feedback to the maintainer.")
@@ -177,7 +186,7 @@ func (s *server) answerHelp(m wire.InMsg, st delivery.SessionState) bool {
 		harness := harnessOf(s.dir, n)
 		inWorkspace := strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(s.dir, n), "workspace")) != ""
 		_, err := report.NewFeedbackStore(s.dir).Config()
-		s.background(func() { s.groupNote(m.Chat, sessionHelp(harness, err == nil, inWorkspace)) })
+		s.background(func() { s.groupNote(m.Chat, sessionHelp(harness, err == nil, inWorkspace, upkeep.ShellOn(s.dir))) })
 		return true
 	}
 	if !announcement {
@@ -192,6 +201,6 @@ func (s *server) answerHelp(m wire.InMsg, st delivery.SessionState) bool {
 	}
 	harness := harnessOf(s.dir, st.Announcement[m.Chat])
 	_, ferr := report.NewFeedbackStore(s.dir).Config()
-	s.background(func() { s.groupNote(m.Chat, announcementHelp(harness, ferr == nil)) })
+	s.background(func() { s.groupNote(m.Chat, announcementHelp(harness, ferr == nil, upkeep.ShellOn(s.dir))) })
 	return true
 }

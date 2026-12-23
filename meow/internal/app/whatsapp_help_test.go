@@ -54,6 +54,20 @@ func TestHelpInASessionGroupListsItsWords(t *testing.T) {
 			}
 		}
 	}
+	// A shell command works for every harness, but only once the user allowed it on the computer.
+	for _, harness := range []string{"Claude Code", "Codex", "OMP", "pi", "OpenCode"} {
+		s, wa, dir, g := helpRig(t, harness)
+		for _, on := range []bool{false, true} {
+			if on {
+				allowShell(t, dir)
+			}
+			s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help"})
+			text := lastLine(wa)
+			if strings.Contains(text, "- `!<command>` ") != on || strings.Contains(text, "`!stop`") != on {
+				t.Fatalf("%s: with the switch on %v the help is %q", harness, on, text)
+			}
+		}
+	}
 }
 
 // sessionHelpWithWorkspace is the whole help a Claude Code session in a workspace gets with
@@ -108,7 +122,7 @@ const sessionHelpWithWorkspace = "*Commands*\n" +
 var newGroupHelpText = "*Group/Harness Session*" + strings.SplitN(sessionHelpWithWorkspace, "*Group/Harness Session*", 2)[1]
 
 func TestSessionHelpComesInSixBlocks(t *testing.T) {
-	if got := sessionHelp("Claude Code", false, true); got != sessionHelpWithWorkspace {
+	if got := sessionHelp("Claude Code", false, true, false); got != sessionHelpWithWorkspace {
 		t.Fatalf("help:\n%s\nwant:\n%s", got, sessionHelpWithWorkspace)
 	}
 }
@@ -116,7 +130,7 @@ func TestSessionHelpComesInSixBlocks(t *testing.T) {
 // A session with no workspace has no community, so a new agent starts from the terminal and
 // the description words, which only phone groups read, are left out.
 func TestSessionHelpWithNoWorkspaceStartsFromTheTerminal(t *testing.T) {
-	got := sessionHelp("Claude Code", false, false)
+	got := sessionHelp("Claude Code", false, false, false)
 	head, _, _ := strings.Cut(sessionHelpWithWorkspace, "*Group/Harness Session*")
 	// /takeover is shown only with a workspace, so the except line leaves it out.
 	head = strings.Replace(head, ", `/btw` and `/takeover`", " and `/btw`", 1)
@@ -234,20 +248,20 @@ func TestHelpInTheAnnouncement(t *testing.T) {
 	// help reads it. The workspace record spells it another way and must not count.
 	type row struct {
 		name, harnessFile, record string
-		feedback                  bool
+		feedback, shell           bool
 		has, lacks                []string
 	}
 	always := []string{"`?`", "`/stop`", "`/resume`", "`/help`", "`/exit`", "Send it twice", "`allow <code>`", "*Multiple messages*", "`/hold`", "*Media*", "*Agent status*", "*Group/Harness Session*", "`/start`", "`/takeover`"}
 	never := []string{"`/close`", "`/rename", "*Gestures/Actions*", "Swipe reply"}
 	rows := []row{
-		{name: "Claude Code with feedback", harnessFile: "claude code", record: "OpenCode", feedback: true,
-			has: []string{"`?` asks a copy of the dispatcher for a short status", "`/new`", "`/context`", "`/compact [instructions]`", "`/btw <question>`", "`/steer <message>`", "`/feedback <your thoughts>`"}},
+		{name: "Claude Code with feedback", harnessFile: "claude code", record: "OpenCode", feedback: true, shell: true,
+			has: []string{"`?` asks a copy of the dispatcher for a short status", "`/new`", "`/context`", "`/compact [instructions]`", "`/btw <question>`", "`/steer <message>`", "`/feedback <your thoughts>`", "`!<command>`", "`!stop`"}},
 		{name: "Claude Code without feedback", harnessFile: "Claude Code", record: "Codex",
-			has: []string{"`/new`", "`/context`", "`/compact [instructions]`", "`/btw <question>`", "`/steer <message>`"}, lacks: []string{"`/feedback"}},
+			has: []string{"`/new`", "`/context`", "`/compact [instructions]`", "`/btw <question>`", "`/steer <message>`"}, lacks: []string{"`/feedback", "`!"}},
 		{name: "Codex takes /new only", harnessFile: "codex", record: "Claude Code", feedback: true,
 			has: []string{"`?` asks the dispatcher for a short status", "`/new`", "`/feedback <your thoughts>`"}, lacks: []string{"`/context`", "`/compact", "`/btw", "`/steer"}},
-		{name: "OpenCode takes none of them", harnessFile: "opencode", record: "Claude Code",
-			lacks: []string{"`/new`", "`/context`", "`/compact", "`/btw", "`/steer", "`/feedback"}},
+		{name: "OpenCode takes none of them", harnessFile: "opencode", record: "Claude Code", shell: true,
+			has: []string{"`!<command>`", "`!stop`"}, lacks: []string{"`/new`", "`/context`", "`/compact", "`/btw", "`/steer", "`/feedback"}},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
@@ -261,6 +275,9 @@ func TestHelpInTheAnnouncement(t *testing.T) {
 			}
 			if r.feedback {
 				writeFeedbackConfig(t, dir)
+			}
+			if r.shell {
+				allowShell(t, dir)
 			}
 			s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "h", Text: "help"})
 			for n := 1; n <= 2; n++ {
@@ -400,7 +417,7 @@ func TestSessionHelpNamesEveryWordThatNeedsItsSlash(t *testing.T) {
 		harness             string
 		feedback, workspace bool
 	}{{"Claude Code", true, true}, {"Claude Code", false, false}, {"Codex", true, false}, {"pi", false, true}} {
-		help := sessionHelp(tc.harness, tc.feedback, tc.workspace)
+		help := sessionHelp(tc.harness, tc.feedback, tc.workspace, true)
 		var want []string
 		for _, m := range shown.FindAllStringSubmatch(help, -1) {
 			if !bareWordCaught(t, m[1]) {

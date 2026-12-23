@@ -94,7 +94,7 @@ Managed Codex launches use `--no-daemon` only when Codex supports it; the walkie
 
 ## Words walkie answers in a group
 
-Send `/help` alone to list every word; the full list is in [Commands](commands.md). The reply never reaches the agent. Words work with or without the slash, except `?` and `keluar` (no slash) and `/rename`, `/context`, `/compact`, `/btw` and `/takeover` (slash only).
+Send `/help` alone to list every word; the full list is in [Commands](commands.md). The reply never reaches the agent. Words work with or without the slash, except `?`, `!<command>` and `keluar` (no slash) and `/rename`, `/context`, `/compact`, `/btw` and `/takeover` (slash only).
 
 | Word | Result |
 |---|---|
@@ -103,8 +103,24 @@ Send `/help` alone to list every word; the full list is in [Commands](commands.m
 | `/context` | Claude Code: how full the context is, like `Context: 102k / 200k (50%)` |
 | `/compact [instructions]` | Claude Code: types `/compact` into the idle agent's pane |
 | `/btw <question>` | Claude Code: a read-only copy of the conversation answers; the agent keeps working and does not see it |
+| `!<command>` | The output of a shell command, like `!git status`; no agent sees it |
+| `!stop` | Ends the command that runs |
 
 `/new` resets an idle Codex CLI in its own tab. It needs a tmux or Rex pane walkie owns and reads, with no draft, dialog, running turn or pending `/hold` package. See [Codex instructions](../references/codex.md#new-conversation-in-the-same-tab).
+
+## Run a shell command from the phone
+
+`!<command>` is off until you run `walkie shell on` in a terminal of your own and answer `y`. One switch serves every session on the computer, and `walkie shell off` works from anywhere. Whoever can write as you on WhatsApp can then run what you can run, and walkie asks nothing first.
+
+- Write the `!` right before the command. `! important` and `!!!` go to the agent.
+- It runs with `bash -c` in the folder the session started in, every time, so a `cd` does not last. There are no aliases and no input: a command that asks for a password fails or waits until the limit.
+- One command runs at a time per session, for at most 10 minutes. `!stop` ends it. It also ends with its session, on a takeover and when the daemon stops.
+- The reply shows the exit code, the time and the output. A long output keeps its end. `!<command> > out.txt` keeps all of it on the computer.
+- After more than 30 seconds a push follows. It says the exit code and the time only.
+- A message that comes more than 2 minutes late, a scheduled one and a forward never run.
+- `walkie update`, `install`, `login` and `daemon` are refused, since they can stop the daemon that runs your command.
+
+The output goes to WhatsApp as it is, so `!env` shows your secrets in the group.
 
 ## Start a session from a phone group
 
