@@ -13,6 +13,7 @@ walkie gives each of your coding agent sessions its own WhatsApp group, so you c
 - It works with Claude Code, Codex, OpenCode, omp and pi, and several sessions can run at once.
 - While you are away, a Claude Code, Codex, OpenCode or omp permission prompt comes to WhatsApp for you to answer.
 - Voice notes become text on your Mac. Photos and documents reach the agent.
+- A message you schedule in WhatsApp reaches the agent at its time.
 - The daemon talks to WhatsApp, so it works with the Mac locked and needs no desktop app.
 
 walkie is not an agent. It is a channel into the session you already run.
