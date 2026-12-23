@@ -747,115 +747,91 @@ func TestInsideComparesRealPaths(t *testing.T) {
 	})
 }
 
-func TestRecoverRefusesARelativeBackupInsideAStateFolderReachedByALink(t *testing.T) {
-	dir := legacyState(t)
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	seams := upkeep.MigrationSeams{
-		Now:           time.Now,
-		FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
-		DaemonRunning: func(string) bool { return false },
-	}
-	state, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: dir, To: dir, BackupDir: t.TempDir()}, seams, &c.Env)
-	if err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	inner := filepath.Join(dir, "kept.tar.gz")
-	data, _ := os.ReadFile(state.Backup)
-	if err := os.WriteFile(inner, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(t.TempDir(), "linked")
-	if err := os.Symlink(dir, link); err != nil {
-		t.Fatal(err)
-	}
-	chdirAs(t, link)
-	if _, _, err := upkeep.RecoverWith(upkeep.RecoverOptions{Dir: link, Backup: "kept.tar.gz"}, seams, &c.Env); err == nil || !strings.Contains(err.Error(), "inside") {
-		t.Fatalf("a relative backup inside the linked state folder: %v", err)
-	}
-	if _, err := os.Stat(inner); err != nil {
-		t.Fatalf("the backup was deleted by a refused recover: %v", err)
-	}
-}
-
-func TestMigrationRefusesARelativeBackupFolderInsideTheStateFolderThroughALink(t *testing.T) {
-	dir := legacyState(t)
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	seams := upkeep.MigrationSeams{
-		Now:           time.Now,
-		FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
-		DaemonRunning: func(string) bool { return false },
-	}
-	link := filepath.Join(t.TempDir(), "linked")
-	if err := os.Symlink(dir, link); err != nil {
-		t.Fatal(err)
-	}
-	chdirAs(t, link)
-	_, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: dir, To: dir, BackupDir: "backups"}, seams, &c.Env)
-	if err == nil || !errors.Is(err, upkeep.ErrMigrationRefused) || !strings.Contains(err.Error(), "inside") {
-		t.Fatalf("a backup folder inside the state folder through a link: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "backups")); !os.IsNotExist(err) {
-		t.Fatalf("a refused migration made the backup folder: %v", err)
-	}
-}
-
-func TestRecoverRefusesADotDotBackupInsideTheStateFolderFromALinkedWorkingFolder(t *testing.T) {
-	dir := legacyState(t)
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	seams := upkeep.MigrationSeams{
-		Now:           time.Now,
-		FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
-		DaemonRunning: func(string) bool { return false },
-	}
-	state, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: dir, To: dir, BackupDir: t.TempDir()}, seams, &c.Env)
-	if err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	inner := filepath.Join(dir, "kept.tar.gz")
-	data, _ := os.ReadFile(state.Backup)
-	if err := os.WriteFile(inner, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(dir, "sub"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	// The working folder is a link to a folder under the state folder, so ../ means the
-	// state folder itself, though the link's own parent is somewhere else.
-	link := filepath.Join(t.TempDir(), "linked")
-	if err := os.Symlink(filepath.Join(dir, "sub"), link); err != nil {
-		t.Fatal(err)
-	}
-	chdirAs(t, link)
-	if _, _, err := upkeep.RecoverWith(upkeep.RecoverOptions{Dir: dir, Backup: "../kept.tar.gz"}, seams, &c.Env); err == nil || !errors.Is(err, upkeep.ErrMigrationRefused) || !strings.Contains(err.Error(), "inside") {
-		t.Fatalf("a ../ backup inside the state folder: %v", err)
-	}
-	if _, err := os.Stat(inner); err != nil {
-		t.Fatalf("the backup was deleted by a refused recover: %v", err)
+func TestRecoverRefusesABackupInsideTheStateFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		linkTo    string // the folder under the state folder that the working folder links to
+		dirIsLink bool   // recover is given the link as the state folder
+		backup    string
+	}{
+		{name: "a relative path inside a state folder reached by a link", linkTo: ".", dirIsLink: true, backup: "kept.tar.gz"},
+		// The working folder is a link to a folder under the state folder, so ../ means the
+		// state folder itself, though the link's own parent is somewhere else.
+		{name: "a ../ path from a linked working folder", linkTo: "sub", backup: "../kept.tar.gz"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := legacyState(t)
+			c := &cli{Env: clienv.Env{Dir: dir}}
+			seams := upkeep.MigrationSeams{
+				Now:           time.Now,
+				FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
+				DaemonRunning: func(string) bool { return false },
+			}
+			state, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: dir, To: dir, BackupDir: t.TempDir()}, seams, &c.Env)
+			if err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			inner := filepath.Join(dir, "kept.tar.gz")
+			data, _ := os.ReadFile(state.Backup)
+			if err := os.WriteFile(inner, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, tc.linkTo), 0700); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(t.TempDir(), "linked")
+			if err := os.Symlink(filepath.Join(dir, tc.linkTo), link); err != nil {
+				t.Fatal(err)
+			}
+			chdirAs(t, link)
+			opts := upkeep.RecoverOptions{Dir: dir, Backup: tc.backup}
+			if tc.dirIsLink {
+				opts.Dir = link
+			}
+			if _, _, err := upkeep.RecoverWith(opts, seams, &c.Env); err == nil || !errors.Is(err, upkeep.ErrMigrationRefused) || !strings.Contains(err.Error(), "inside") {
+				t.Fatalf("a backup inside the state folder: %v", err)
+			}
+			if _, err := os.Stat(inner); err != nil {
+				t.Fatalf("the backup was deleted by a refused recover: %v", err)
+			}
+		})
 	}
 }
 
-func TestMigrationRefusesADotDotBackupFolderInsideTheStateFolderFromALinkedWorkingFolder(t *testing.T) {
-	dir := legacyState(t)
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	seams := upkeep.MigrationSeams{
-		Now:           time.Now,
-		FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
-		DaemonRunning: func(string) bool { return false },
-	}
-	if err := os.Mkdir(filepath.Join(dir, "sub"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(t.TempDir(), "linked")
-	if err := os.Symlink(filepath.Join(dir, "sub"), link); err != nil {
-		t.Fatal(err)
-	}
-	chdirAs(t, link)
-	_, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: dir, To: dir, BackupDir: "../bk"}, seams, &c.Env)
-	if err == nil || !errors.Is(err, upkeep.ErrMigrationRefused) || !strings.Contains(err.Error(), "inside") {
-		t.Fatalf("a ../ backup folder inside the state folder: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "bk")); !os.IsNotExist(err) {
-		t.Fatalf("a refused migration made the backup folder: %v", err)
+func TestMigrationRefusesABackupFolderInsideTheStateFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		linkTo string // the folder under the state folder that the working folder links to
+		backup string
+		made   string // the folder, under the state folder, that must not be made
+	}{
+		{name: "a relative path through a link", linkTo: ".", backup: "backups", made: "backups"},
+		{name: "a ../ path from a linked working folder", linkTo: "sub", backup: "../bk", made: "bk"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := legacyState(t)
+			c := &cli{Env: clienv.Env{Dir: dir}}
+			seams := upkeep.MigrationSeams{
+				Now:           time.Now,
+				FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
+				DaemonRunning: func(string) bool { return false },
+			}
+			if err := os.MkdirAll(filepath.Join(dir, tc.linkTo), 0700); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(t.TempDir(), "linked")
+			if err := os.Symlink(filepath.Join(dir, tc.linkTo), link); err != nil {
+				t.Fatal(err)
+			}
+			chdirAs(t, link)
+			_, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: dir, To: dir, BackupDir: tc.backup}, seams, &c.Env)
+			if err == nil || !errors.Is(err, upkeep.ErrMigrationRefused) || !strings.Contains(err.Error(), "inside") {
+				t.Fatalf("a backup folder inside the state folder: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, tc.made)); !os.IsNotExist(err) {
+				t.Fatalf("a refused migration made the backup folder: %v", err)
+			}
+		})
 	}
 }
 

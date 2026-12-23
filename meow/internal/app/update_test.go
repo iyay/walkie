@@ -703,59 +703,43 @@ func TestIntegrationsRefreshCommandIsHidden(t *testing.T) {
 	}
 }
 
-func TestUpdateCommandRefusedRollbackRefreshesNothing(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	clearHarnessEnv(t)
-	home := wiringtest.HarnessHome(t, ".config/opencode")
-	t.Setenv("HOME", home)
-	if code, errText := runUpdateCommand(t, dir, "--bundle", updateBundleWithPlugin(t, "1.0.0")); code != 0 {
-		t.Fatalf("update: exit %d: %s", code, errText)
-	}
-	if _, _, err := wiring.InstallIntegrations(home, []string{"OpenCode"}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	// The current version's file now differs from the installed plugin, so a refresh would show.
-	asset := filepath.Join(releases.AppVersionsDir(home), "1.0.0", "integrations", "opencode", "walkie.ts")
-	if err := os.WriteFile(asset, []byte("plugin changed\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+func TestUpdateCommandRefusalRefreshesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args func(t *testing.T) []string
+		want string
+	}{
+		// No previous version is recorded, so the rollback is refused.
+		{name: "a rollback with no previous version", args: func(*testing.T) []string { return []string{"--rollback"} }, want: "no previous version"},
+		// The same version again is refused, and that is not a rollback.
+		{name: "the version that is already current", args: func(t *testing.T) []string { return []string{"--bundle", updateBundleWithPlugin(t, "1.0.0")} }, want: "already the current version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, dir := newTestServer(t)
+			clearHarnessEnv(t)
+			home := wiringtest.HarnessHome(t, ".config/opencode")
+			t.Setenv("HOME", home)
+			if code, errText := runUpdateCommand(t, dir, "--bundle", updateBundleWithPlugin(t, "1.0.0")); code != 0 {
+				t.Fatalf("update: exit %d: %s", code, errText)
+			}
+			if _, _, err := wiring.InstallIntegrations(home, []string{"OpenCode"}); err != nil {
+				t.Fatalf("install: %v", err)
+			}
+			// The current version's file now differs from the installed plugin, so a refresh would show.
+			asset := filepath.Join(releases.AppVersionsDir(home), "1.0.0", "integrations", "opencode", "walkie.ts")
+			if err := os.WriteFile(asset, []byte("plugin changed\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
 
-	// No previous version is recorded, so the rollback is refused.
-	code, errText := runUpdateCommand(t, dir, "--rollback")
-	if code != 1 || !strings.Contains(errText, "no previous version") {
-		t.Fatalf("rollback: exit %d: %q", code, errText)
-	}
-	plugin := filepath.Join(home, ".config", "opencode", "plugins", "walkie.ts")
-	if data, _ := os.ReadFile(plugin); string(data) != "plugin 1.0.0\n" {
-		t.Fatalf("a refused rollback touched the plugin: %q", data)
-	}
-}
-
-func TestUpdateCommandRefusedUpdateRefreshesNothing(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	clearHarnessEnv(t)
-	home := wiringtest.HarnessHome(t, ".config/opencode")
-	t.Setenv("HOME", home)
-	if code, errText := runUpdateCommand(t, dir, "--bundle", updateBundleWithPlugin(t, "1.0.0")); code != 0 {
-		t.Fatalf("update: exit %d: %s", code, errText)
-	}
-	if _, _, err := wiring.InstallIntegrations(home, []string{"OpenCode"}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	// The current version's file now differs from the installed plugin, so a refresh would show.
-	asset := filepath.Join(releases.AppVersionsDir(home), "1.0.0", "integrations", "opencode", "walkie.ts")
-	if err := os.WriteFile(asset, []byte("plugin changed\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	// The same version again is refused, and that is not a rollback.
-	code, errText := runUpdateCommand(t, dir, "--bundle", updateBundleWithPlugin(t, "1.0.0"))
-	if code != 1 || !strings.Contains(errText, "already the current version") {
-		t.Fatalf("repeat update: exit %d: %q", code, errText)
-	}
-	plugin := filepath.Join(home, ".config", "opencode", "plugins", "walkie.ts")
-	if data, _ := os.ReadFile(plugin); string(data) != "plugin 1.0.0\n" {
-		t.Fatalf("a refused update touched the plugin: %q", data)
+			code, errText := runUpdateCommand(t, dir, tc.args(t)...)
+			if code != 1 || !strings.Contains(errText, tc.want) {
+				t.Fatalf("refusal: exit %d: %q", code, errText)
+			}
+			plugin := filepath.Join(home, ".config", "opencode", "plugins", "walkie.ts")
+			if data, _ := os.ReadFile(plugin); string(data) != "plugin 1.0.0\n" {
+				t.Fatalf("a refused command touched the plugin: %q", data)
+			}
+		})
 	}
 }
 
