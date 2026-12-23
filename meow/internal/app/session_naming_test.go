@@ -105,12 +105,25 @@ func TestNameSessionRenamesThePane(t *testing.T) {
 	}
 }
 
-// Agent has no rename command, so nothing is typed and one line says why.
-func TestNameSessionSkipsAgent(t *testing.T) {
-	r := newNamingRig(t, "Agent", idleClaude)
-	log := captureStderr(t, func() { r.name(t) })
-	if len(r.typed) != 0 || strings.Count(log, "\n") != 1 || !strings.Contains(log, "Agent") {
-		t.Fatalf("typed %q, log %q, want nothing typed and one line", r.typed, log)
+// A harness that takes no name gets nothing typed, and one log line says why. Agent has no
+// rename command. OpenCode has no screen walkie can read as idle, so its line must not say the
+// pane stayed busy.
+func TestNameSessionSkipsAHarnessWithNoRename(t *testing.T) {
+	for _, tc := range []struct {
+		harness string
+		want    string // the words the log line holds
+		not     string // the words it must not hold
+	}{
+		{harness: "Agent", want: "Agent"},
+		{harness: "OpenCode", want: "cannot rename", not: "stayed busy"},
+	} {
+		t.Run(tc.harness, func(t *testing.T) {
+			r := newNamingRig(t, tc.harness, idleClaude)
+			log := captureStderr(t, func() { r.name(t) })
+			if len(r.typed) != 0 || strings.Count(log, "\n") != 1 || !strings.Contains(log, tc.want) || (tc.not != "" && strings.Contains(log, tc.not)) {
+				t.Fatalf("typed %q, log %q, want one skip line", r.typed, log)
+			}
+		})
 	}
 }
 
@@ -215,16 +228,6 @@ func TestNameSessionReadsACodexPaneIdle(t *testing.T) {
 	r.name(t)
 	if len(r.typed) != 1 || r.typed[0] != "/rename #1 ouranos" {
 		t.Fatalf("typed %q, want the rename in the idle Codex pane", r.typed)
-	}
-}
-
-// OpenCode has no screen walkie can read as idle, so nothing is typed and one line says it is
-// skipped, never that the pane stayed busy.
-func TestNameSessionSkipsOpenCode(t *testing.T) {
-	r := newNamingRig(t, "OpenCode", idleClaude)
-	log := captureStderr(t, func() { r.name(t) })
-	if len(r.typed) != 0 || strings.Count(log, "\n") != 1 || !strings.Contains(log, "cannot rename") || strings.Contains(log, "stayed busy") {
-		t.Fatalf("typed %q, log %q, want one skip line", r.typed, log)
 	}
 }
 

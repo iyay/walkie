@@ -117,31 +117,40 @@ func TestRerouteWatchHoldsADeadOriginsReply(t *testing.T) {
 	}
 }
 
-func TestRerouteWatchLiveOriginQueuesAsBefore(t *testing.T) {
-	f := newRerouteWatchFixture(t)
-	f.alive["thread-1"] = true
-	f.alive["thread-2"] = true
-	if code, out, errOut := runTestCLI(t, f.dir, "watch", "1"); code != 0 {
-		t.Fatalf("watch: exit %d (%q %q)", code, out, errOut)
-	}
-	if calls := f.calls(t); len(calls) != 1 || !strings.Contains(calls[0], "--thread thread-1") {
-		t.Fatalf("calls %q, want one queue to the live origin", calls)
-	}
-	if _, err := delivery.NewRerouteStore(f.dir).Load("item-1"); err == nil {
-		t.Fatal("a live origin's reply was held")
-	}
-}
-
-func TestRerouteWatchNoLiveSessionQueuesToTheOriginOnce(t *testing.T) {
-	f := newRerouteWatchFixture(t)
-	if code, out, errOut := runTestCLI(t, f.dir, "watch", "1"); code != 0 {
-		t.Fatalf("watch: exit %d (%q %q)", code, out, errOut)
-	}
-	if calls := f.calls(t); len(calls) != 1 || !strings.Contains(calls[0], "--thread thread-1") {
-		t.Fatalf("calls %q, want the one fallback queue to the origin", calls)
-	}
-	if _, err := delivery.NewRerouteStore(f.dir).Load("item-1"); err == nil {
-		t.Fatal("a reply with nowhere else to go was also offered")
+// A reply is queued to its own thread, once and not held, in each case where no other session
+// should be asked to take it.
+func TestRerouteWatchQueuesToTheOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		alive  []string
+		noHome bool // session #1 has no recorded home
+	}{
+		{name: "the origin lives", alive: []string{"thread-1", "thread-2"}},
+		{name: "no session lives"},
+		// A session from before homes were recorded cannot be checked, so it is not treated
+		// as dead: its reply is queued to its own thread, as it always was.
+		{name: "the origin has no recorded home", alive: []string{"thread-2"}, noHome: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRerouteWatchFixture(t)
+			for _, thread := range tc.alive {
+				f.alive[thread] = true
+			}
+			if tc.noHome {
+				if err := os.Remove(filepath.Join(f.dir, "sessions", "1", "codex-home")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if code, out, errOut := runTestCLI(t, f.dir, "watch", "1"); code != 0 {
+				t.Fatalf("watch: exit %d (%q %q)", code, out, errOut)
+			}
+			if calls := f.calls(t); len(calls) != 1 || !strings.Contains(calls[0], "--thread thread-1") {
+				t.Fatalf("calls %q, want one queue to the origin", calls)
+			}
+			if _, err := delivery.NewRerouteStore(f.dir).Load("item-1"); err == nil {
+				t.Fatal("the reply was held")
+			}
+		})
 	}
 }
 
@@ -230,25 +239,6 @@ func TestRerouteWatchAnItemWithNoOfferIsOfferedAgain(t *testing.T) {
 	it, _ := rs.Load("item-1")
 	if len(it.ActiveOffers()) != 1 || it.ActiveOffers()[0].Notice == "" {
 		t.Fatalf("offers %+v, want one offer with a notice", it.Offers)
-	}
-}
-
-func TestRerouteWatchUnboundOriginQueuesAsBefore(t *testing.T) {
-	// A session from before homes were recorded cannot be checked, so it is not treated as
-	// dead: its reply is queued to its own thread, as it always was.
-	f := newRerouteWatchFixture(t)
-	f.alive["thread-2"] = true
-	if err := os.Remove(filepath.Join(f.dir, "sessions", "1", "codex-home")); err != nil {
-		t.Fatal(err)
-	}
-	if code, out, errOut := runTestCLI(t, f.dir, "watch", "1"); code != 0 {
-		t.Fatalf("watch: exit %d (%q %q)", code, out, errOut)
-	}
-	if calls := f.calls(t); len(calls) != 1 || !strings.Contains(calls[0], "--thread thread-1") {
-		t.Fatalf("calls %q, want one queue to its own thread", calls)
-	}
-	if _, err := delivery.NewRerouteStore(f.dir).Load("item-1"); err == nil {
-		t.Fatal("an unbound origin's reply was held")
 	}
 }
 

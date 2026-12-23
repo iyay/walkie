@@ -456,11 +456,14 @@ func TestWatchGuardStopStillBlocksWithALastBatchFile(t *testing.T) {
 	}
 }
 
-func TestWatchGuardIsAKnownCommand(t *testing.T) {
-	dir := t.TempDir()
-	code, out, _ := runTestCLI(t, dir, "watch-guard")
-	if code != 0 || out != "" {
-		t.Fatalf("watch-guard with empty input: exit %d, output %q; want exit 0 and no output", code, out)
+func TestHookCommandWithEmptyInputStaysSilent(t *testing.T) {
+	for _, command := range []string{"watch-guard", "resume-hint"} {
+		t.Run(command, func(t *testing.T) {
+			code, out, _ := runTestCLI(t, t.TempDir(), command)
+			if code != 0 || out != "" {
+				t.Fatalf("%s with empty input: exit %d, output %q; want exit 0 and no output", command, code, out)
+			}
+		})
 	}
 }
 
@@ -538,14 +541,6 @@ func TestResumeHintLeavesPauseAndIdleMarksAlone(t *testing.T) {
 				t.Fatalf("the %s mark is gone: %v", mark, err)
 			}
 		})
-	}
-}
-
-func TestResumeHintIsAKnownCommand(t *testing.T) {
-	dir := t.TempDir()
-	code, out, _ := runTestCLI(t, dir, "resume-hint")
-	if code != 0 || out != "" {
-		t.Fatalf("resume-hint with empty input: exit %d, output %q; want exit 0 and no output", code, out)
 	}
 }
 

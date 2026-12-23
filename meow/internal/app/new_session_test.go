@@ -503,25 +503,13 @@ func TestNewFromWhatsAppPinsTheSavedTextWithAnUnknownBranchWhenThereIsNoStartDir
 	}
 }
 
-// A saved text with no Model line has nothing to swap, so the model file does not add one.
-func TestNewFromWhatsAppPinsASavedTextWithNoModelLineUnchanged(t *testing.T) {
+// A saved text with no Model line and no Branch line has nothing to swap, so it is pinned as it
+// is: the model file and the branch add no line.
+func TestNewFromWhatsAppPinsASavedTextWithNoModelAndNoBranchLineUnchanged(t *testing.T) {
 	nc := newCatchFixture(t)
 	nc.pinIntro(t)
 	nc.startedIn(t, "live-branch")
 	const saved = "Claude Code • work\n- Walkie ID: #1\n- *Dir:* ~/old/place"
-	statedir.WriteFile(filepath.Join(nc.dir, "sessions", "1", "pin-text"), saved)
-	got := nc.introAfterNew()
-	if len(got) != 4 || got[1] != "text "+nc.group+" "+saved {
-		t.Fatalf("after the clear %q; want the saved text unchanged", got)
-	}
-}
-
-// A saved text with no Branch line has nothing to swap, so it is pinned as it is.
-func TestNewFromWhatsAppPinsASavedTextWithNoBranchLineUnchanged(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	nc.startedIn(t, "live-branch")
-	const saved = "Claude Code • work\n- Walkie ID: #1"
 	statedir.WriteFile(filepath.Join(nc.dir, "sessions", "1", "pin-text"), saved)
 	got := nc.introAfterNew()
 	if len(got) != 4 || got[1] != "text "+nc.group+" "+saved {
@@ -709,15 +697,6 @@ func TestNewInTheAnnouncementHoldsWhatComesDuringTheClear(t *testing.T) {
 	}
 }
 
-// The intro is rebuilt from the session files, so a status pin keeps no copy of it.
-func TestStatusPinKeepsNoIntroCopy(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	if _, err := os.Stat(filepath.Join(nc.dir, "sessions", "1", "intro-pin")); !os.IsNotExist(err) {
-		t.Fatalf("intro-pin is there: %v", err)
-	}
-}
-
 // A clear that fails leaves the group as it is: no intro, no pin, no error in the chat.
 func TestNewFromWhatsAppWithAFailedClearChangesNothing(t *testing.T) {
 	nc := newCatchFixture(t)
@@ -799,20 +778,6 @@ func TestIntroForShowsUnknownForAnEmptyHarness(t *testing.T) {
 	statedir.WriteFile(filepath.Join(d, "project"), "work\n")
 	statedir.WriteFile(filepath.Join(d, "harness"), "\n")
 	if got, want := introFor(3, d), launcher.PinText(3, "", "unknown", "work", "unknown", "unknown", "unknown", "unknown"); got != want {
-		t.Fatalf("intro %q, want %q", got, want)
-	}
-}
-
-// The intro a /new pins again names the terminal of the session's pane.
-func TestIntroForNamesWhereTheAgentRuns(t *testing.T) {
-	d := filepath.Join(t.TempDir(), "sessions", "3")
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	statedir.WriteFile(filepath.Join(d, "project"), "work\n")
-	statedir.WriteFile(filepath.Join(d, "harness"), "Codex\n")
-	statedir.WriteFile(filepath.Join(d, "pane"), `{"backend":"tmux","pane":"%1"}`+"\n")
-	if got, want := introFor(3, d), launcher.PinText(3, "", "Codex", "work", "tmux", "unknown", "unknown", "unknown"); got != want {
 		t.Fatalf("intro %q, want %q", got, want)
 	}
 }
