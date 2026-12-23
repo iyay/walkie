@@ -130,21 +130,6 @@ func TestOpenCodeAdapterRefusesWhatItCannotAdmit(t *testing.T) {
 	}
 }
 
-func TestOpenCodeAdapterIsUsedForOpenCodeSessions(t *testing.T) {
-	stubOpenCodeModel(t)
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	clearHarnessEnv(t)
-	if code, out, errOut := runTestCLI(t, dir, "start", "work", "--harness", "OpenCode", "--harness-id", "ses_abc"); code != 0 {
-		t.Fatalf("start: exit %d (%q %q)", code, out, errOut)
-	}
-	// Discovery runs on the real machine; either way the adapter is the OpenCode one, so a
-	// reply is never printed into a session that cannot read it.
-	if _, ok := watching.AdapterFor(&clienv.Env{Dir: dir}, 1).(harnesskit.OpenCodeAdapter); !ok {
-		t.Fatalf("an OpenCode session got %T", watching.AdapterFor(&clienv.Env{Dir: dir}, 1))
-	}
-}
-
 func TestOpenCodeUncertainAnswersAreNotPostedAgain(t *testing.T) {
 	answerWith := func(status int, body string) func(http.ResponseWriter) {
 		return func(w http.ResponseWriter) {

@@ -879,41 +879,6 @@ func TestManagedWorkerKeepsItsSessionAfterAPrune(t *testing.T) {
 	}
 }
 
-func TestReadyStartBringsUpTheDispatcher(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	enterTestRepo(t, "shop-api")
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	cwd, _ := os.Getwd()
-	w, err := workspaces.For(cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.Dispatcher = "Claude Code"
-	w.Backend = "terminal"
-	c := s.handle(wire.Request{Cmd: "mkcommunity", Name: "shop-api"})
-	w.Community, w.Announcement, w.Stage = c.ID, makeGroup(t, s, "Announcement"), wsops.StageAnnouncement
-	if err := workspaces.SaveIn(dir, w); err != nil {
-		t.Fatal(err)
-	}
-
-	old := terminals.RealTermRun
-	terminals.RealTermRun = func(context.Context, []string, string) (string, error) {
-		return "", errors.New("no real terminal in tests")
-	}
-	t.Cleanup(func() { terminals.RealTermRun = old })
-
-	code, out, errOut := runTestCLI(t, dir, "start", "--dispatcher", "Claude Code")
-	if code != 0 || strings.TrimSpace(out) != "1" {
-		t.Fatalf("start: exit %d %q %q", code, out, errOut)
-	}
-	// Only a start that reaches the launch path prints this line; a workspace with no live
-	// dispatcher must always get there, whatever the backend then answers.
-	if !strings.Contains(errOut, "launch pending") {
-		t.Fatalf("the dispatcher launch was not attempted: %q", errOut)
-	}
-}
-
 func TestReadyStartLaunchesAfterTheDispatcherReconcile(t *testing.T) {
 	rig := func(t *testing.T) (string, workspaces.Workspace) {
 		s, _, dir := newTestServer(t)

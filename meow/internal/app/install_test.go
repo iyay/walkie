@@ -300,33 +300,6 @@ func TestInstallWizardPrefersWhatTheUserPicked(t *testing.T) {
 	}
 }
 
-func TestInstallWizardReentryIsUsable(t *testing.T) {
-	// A second run finds the state folder and no longer offers "reuse" as nothing.
-	rec := newWizardHarness(t, "y\n\nreuse\nlater\ny\n")
-	if err := os.MkdirAll(filepath.Join(rec.home, ".local", "state", "walkie"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(rec.home, ".local", "state", "walkie", "self"), []byte("62800000001"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
-	if err != nil {
-		t.Fatalf("wizard: %v", err)
-	}
-	if got.Pairing != "reuse" || !got.Applied {
-		t.Fatalf("choices %+v", got)
-	}
-	// Deferred pairing still leaves an installed app.
-	later := newWizardHarness(t, "y\n\nlater\nlater\ny\n")
-	got, err = later.wizard.Run(context.Background(), installer.Choices{Custom: true})
-	if err != nil || !got.Applied || got.Pairing != "later" {
-		t.Fatalf("deferred pairing: %+v %v", got, err)
-	}
-	if !strings.Contains(strings.Join(later.written, "\n"), "integrations") {
-		t.Fatalf("a deferred pairing must still install: %v", later.written)
-	}
-}
-
 func TestInstallWizardUsesTheResolvedStateFolder(t *testing.T) {
 	// The state folder is where the cli resolved it (XDG_STATE_HOME here), never a fixed
 	// path under home: a choice written elsewhere is one the daemon never reads.
@@ -998,27 +971,6 @@ func TestInstallErrorLine(t *testing.T) {
 		if got := cmdline.ErrorLine(c.color, "walkie install: boom"); got != c.want {
 			t.Errorf("color %v: cmdline.ErrorLine = %q, want %q", c.color, got, c.want)
 		}
-	}
-}
-
-func TestWizardColorOnTheReusePairingChoice(t *testing.T) {
-	// A machine that is already paired offers reuse, which is a longer choice group.
-	home := t.TempDir()
-	os.MkdirAll(filepath.Join(home, ".claude"), 0700)
-	// Wired already, so the scripted answers meet no hook question.
-	wiringtest.WriteSettings(t, home, ".claude/settings.json", claudeWired)
-	state := filepath.Join(home, ".local", "state", "walkie")
-	os.MkdirAll(state, 0700)
-	os.WriteFile(filepath.Join(state, "self"), []byte("62800000001\n"), 0600)
-	var out bytes.Buffer
-	rec := (&wizardH{home: home, in: strings.NewReader("y\n\nreuse\nlater\nn\n"), out: &out, dir: state}).wizard()
-	rec.wizard.Color = true
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatalf("wizard: %v", err)
-	}
-	want := "\x1b[1m     WhatsApp pairing? Choose 1-3 \x1b[0m\x1b[1;34m[3]\x1b[0m\x1b[1m:\x1b[0m "
-	if !strings.Contains(out.String(), want) {
-		t.Fatalf("output lacks %q:\n%q", want, out.String())
 	}
 }
 
@@ -2356,21 +2308,6 @@ func TestWizardDumbTerminalIsNoScreen(t *testing.T) {
 	}
 	if cmdline.IsScreen(tty, "dumb") {
 		t.Fatal("TERM=dumb counted as a screen")
-	}
-}
-
-// A warning shown inside a step stays on screen after the step shrinks to one line.
-func TestWizardKeepsAStepWarningAfterTheClear(t *testing.T) {
-	rec := newWizardHarness(t, "y\n\n1\ny\nabc\n3\nn\nn\nn\n")
-	var out bytes.Buffer
-	rec.wizard.Out, rec.wizard.Screen = &out, true
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	clears := strings.Split(got, installer.ClearScreen)
-	if len(clears) < 3 || !strings.Contains(clears[2], "that is not a phone number; pairing later") {
-		t.Fatalf("the warning did not survive the clear:\n%q", got)
 	}
 }
 

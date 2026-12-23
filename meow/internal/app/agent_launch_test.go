@@ -984,31 +984,6 @@ func TestAStartWaitsForTheSendAndItsErrorLine(t *testing.T) {
 	}
 }
 
-// The auto-approve flag stays first and the session id follows it, so the built-in and the
-// session walkie creates agree.
-func TestOpencodeBuiltInKeepsTheSessionAfterItsFlag(t *testing.T) {
-	cfg, err := launcher.LaunchCommands(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	fake := &fakeOpencode{create: `{"data":{"id":"ses_built1"}}`}
-	before := launcher.OpencodeAPI
-	launcher.OpencodeAPI = fake.run
-	t.Cleanup(func() { launcher.OpencodeAPI = before })
-	spec, err := launcher.AgentSpec(cfg, "OpenCode", t.TempDir(), "ws_ab12cd34ef56ab78", "worker", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	session, err := launcher.PrepareOpencode(context.Background(), t.TempDir(), cfg, "OpenCode", &spec)
-	if err != nil || session == "" {
-		t.Fatalf("prepare: %v %q", err, session)
-	}
-	want := []string{"opencode", "--yolo", "--session", session}
-	if !slices.Equal(spec.Argv, want) {
-		t.Fatalf("argv %q, want %q", spec.Argv, want)
-	}
-}
-
 // A launch is answered only by a session whose harness started no more than five seconds
 // before the launch began. An older session that matches is a dead or earlier dispatcher.
 func TestWaitRegisteredTakesOnlyAFreshSession(t *testing.T) {

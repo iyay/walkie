@@ -314,6 +314,10 @@ func TestStartDispatcherChoiceRequired(t *testing.T) {
 		recorded(t, r, func(w *workspaces.Workspace) { w.Dispatcher = statedir.NoDispatcher })
 		code, out, errOut := runTestCLI(t, r.dir, "start")
 		worker(t, r, code, out, errOut)
+		// A workspace with no dispatcher has none to name as live.
+		if strings.Contains(errOut, "is live as session") {
+			t.Fatalf("start: %q, want a plain join", errOut)
+		}
 		if saved, _ := workspaces.LoadIn(r.dir, r.w.ID); saved.Dispatcher != statedir.NoDispatcher || saved.DispatcherSession != 0 {
 			t.Fatalf("record changed: %+v", saved)
 		}
@@ -932,23 +936,6 @@ func TestStartSkipsTheQuestionForASavedDispatcher(t *testing.T) {
 				t.Fatalf("start: exit %d %q %q, want the caller bound as dispatcher", code, out, errOut)
 			}
 		})
-	}
-}
-
-// A workspace made with no dispatcher never asks and never says one is live.
-func TestStartWithNoDispatcherSaysNothingLive(t *testing.T) {
-	r := newCoordRig(t, true)
-	w, err := workspaces.LoadIn(r.dir, r.w.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.Dispatcher = statedir.NoDispatcher
-	if err := workspaces.SaveIn(r.dir, w); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runTestCLI(t, r.dir, "start")
-	if code != 0 || strings.Contains(errOut, "is live as session") || strings.Contains(errOut, "DISPATCHER CHOICE REQUIRED") {
-		t.Fatalf("start: exit %d %q %q, want a plain join", code, out, errOut)
 	}
 }
 

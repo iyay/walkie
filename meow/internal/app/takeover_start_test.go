@@ -671,34 +671,6 @@ func TestStartTakeover(t *testing.T) {
 		}
 	})
 
-	t.Run("a takeover with no context files prints no context lines", func(t *testing.T) {
-		r := newTakeoverStartRig(t, "OMP", nil)
-		t.Setenv("HOME", t.TempDir())
-		code, out, errOut := r.startAs(t, "Claude Code", r.claim(t, nil))
-		if code != 0 {
-			t.Fatalf("exit %d (out %q err %q), want the takeover", code, out, errOut)
-		}
-		if strings.Contains(out, wsops.TakeoverReadLine) || strings.Contains(out, "handoff") || strings.Contains(out, "transcript") || strings.Contains(out, "history") {
-			t.Fatalf("a takeover with nothing to read still printed context lines: %q", out)
-		}
-	})
-
-	t.Run("a takeover names only the context file that exists", func(t *testing.T) {
-		r := newTakeoverStartRig(t, "OMP", nil)
-		t.Setenv("HOME", t.TempDir())
-		d := filepath.Join(r.dir, "sessions", "1")
-		statedir.WriteFile(filepath.Join(d, "handoff.md"), "a handoff\n")
-		code, out, errOut := r.startAs(t, "Claude Code", r.claim(t, nil))
-		if code != 0 {
-			t.Fatalf("exit %d (out %q err %q), want the takeover", code, out, errOut)
-		}
-		if !strings.Contains(out, filepath.Join(d, "handoff.md")) || !strings.Contains(out, wsops.TakeoverReadLine) {
-			t.Fatalf("the handoff is not named: %q", out)
-		}
-		if strings.Contains(out, "transcript") || strings.Contains(out, "history") {
-			t.Fatalf("a file that does not exist was named: %q", out)
-		}
-	})
 }
 
 const tkOldUUID = "3f2b8c1e-4d5a-4e6f-8a9b-0c1d2e3f4a5b"

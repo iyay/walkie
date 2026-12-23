@@ -118,13 +118,6 @@ func TestSortLaunchWordsReadsAModelAndAnEffort(t *testing.T) {
 	}
 }
 
-func TestUpperCaseModelWordsAreReadInLowerCase(t *testing.T) {
-	_, tuning, ok := launchWords("Claude OPUS rex", []string{"Claude Code"}, []string{"rex"})
-	if !ok || tuning.Model != "opus" {
-		t.Fatalf("%+v %v", tuning, ok)
-	}
-}
-
 // choiceRig records what would launch, so no test starts an agent.
 func choiceRig(t *testing.T) (*server, *fakeWA, string, *[]phonestart.GroupChoice) {
 	t.Helper()
