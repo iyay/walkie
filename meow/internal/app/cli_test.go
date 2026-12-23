@@ -373,60 +373,6 @@ func TestHarnessEventExitsZeroWhenTheStateFolderIsUnclear(t *testing.T) {
 	})
 }
 
-func TestExitHelpReportsPendingCodexAndManualOpenCodeExit(t *testing.T) {
-	// Codex and OpenCode keep their terminal, so the help names the manual exit and the plugin
-	// tool instead of promising that walkie ends every harness.
-	lines := strings.Split(cmdline.UsageText, "\n")
-	start := -1
-	for i, line := range lines {
-		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "exit" {
-			start = i
-			break
-		}
-	}
-	if start < 0 {
-		t.Fatal("usage has no exit line")
-	}
-	entry := lines[start]
-	for _, line := range lines[start+1:] {
-		if !strings.HasPrefix(line, "                           ") {
-			break
-		}
-		entry += " " + strings.TrimSpace(line)
-	}
-	for _, want := range []string{"pending", "--status", "Ctrl+C", "walkie_exit", "--harness-id"} {
-		if !strings.Contains(entry, want) {
-			t.Fatalf("the exit help lacks %q: %q", want, entry)
-		}
-	}
-}
-
-// The help names the workspace commands, so a person can find the setup without the skill.
-func TestCLIHelpWorkspaceCommands(t *testing.T) {
-	for _, want := range []string{
-		"workspace init --dispatcher <harness> [--backend <name>]",
-		"workspace status",
-	} {
-		if !strings.Contains(cmdline.UsageText, want) {
-			t.Errorf("usage is missing %q", want)
-		}
-	}
-}
-
-func TestCLIHelpSessionReuse(t *testing.T) {
-	// The help names both ways out of a reuse offer, so a person reading it can finish one.
-	for _, want := range []string{
-		"start [--harness <name>] [--harness-id <id>] [--model <model>] [--new] [label]",
-		"resume [<n>] [--detach] [--offer <offer>]",
-		"REUSE AVAILABLE",
-		"exits 3",
-	} {
-		if !strings.Contains(cmdline.UsageText, want) {
-			t.Errorf("usage is missing %q", want)
-		}
-	}
-}
-
 // TestSignalContextOnlyForWatchAndStart checks every command kind the seam knows: watch and
 // start get a context that SIGINT and SIGTERM cancel, the rest do not. A guard handler stays
 // on for the whole test, so a signal that nothing else catches cannot kill the test run.

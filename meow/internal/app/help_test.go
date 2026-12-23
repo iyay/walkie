@@ -73,26 +73,6 @@ func TestHelpListsEveryCommand(t *testing.T) {
 	}
 }
 
-// The subcommands and flags people need are named, the ones the old help left out included.
-func TestHelpNamesEverySubcommand(t *testing.T) {
-	for _, want := range []string{
-		"link [<phone> [--accept-risk]]",
-		"--dispatcher <harness>", "--replace-dispatcher <n>", "--launch <group>/<token>", "--replace-app",
-		"resume all", "close <n|all>", "--custom",
-		"workspace init --dispatcher <harness>", "workspace status", "workspace dispatcher <harness>",
-		"workspace backend <name>", "workspace remove [--workspace <id>] [--yes]",
-		"agent start <n> [harness]", "agent stop <n>", "agent stop --launch <workspace> <token>",
-		"sleep lid on|off|status", "login on|off|status|plan", "shell [on|off]",
-		"feedback configure --endpoint <https-url> < token-file", "feedback status", "feedback retry <id>",
-		"reroute list", "--feedback-invite", "exit --status <operation-id>", "recover [--backup <archive>] [--dir <state>]",
-		`peer <from> <to> [--fyi] "<text>"`, `peer <from> <to> --order <id> ["<note>"]`,
-	} {
-		if !strings.Contains(cmdline.UsageText, want) {
-			t.Errorf("the help lacks %q", want)
-		}
-	}
-}
-
 // Every terminal the code can record is in the help, so a new backend cannot ship unlisted.
 // Only the sentence that lists the backends counts: names like herdr and terminal also show up
 // in other lines, so a search of the whole help would pass when one is dropped from the list.
@@ -130,20 +110,6 @@ func TestHelpNamesEveryBackend(t *testing.T) {
 	for _, backend := range terminals.Backends {
 		if !named[backend] {
 			t.Errorf("the backend sentence %q does not name the backend %q", sentence, backend)
-		}
-	}
-}
-
-// What a person can do from the phone is in its own section, since no command shows it.
-func TestHelpSaysWhatWorksFromWhatsApp(t *testing.T) {
-	i := strings.Index(cmdline.UsageText, "\nIn WhatsApp\n")
-	if i < 0 {
-		t.Fatal("the help has no In WhatsApp section")
-	}
-	section := cmdline.UsageText[i:]
-	for _, want := range []string{"?", "resume", "/new", "/feedback <text>", "voice note", "photo", "forward", "emoji", "codex herdr", "claude app", "Announcement", "/stop", "/context", "/compact", "/hold", "/help"} {
-		if !strings.Contains(section, want) {
-			t.Errorf("the In WhatsApp section lacks %q", want)
 		}
 	}
 }

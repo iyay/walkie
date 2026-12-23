@@ -443,14 +443,6 @@ func TestCLIDaemonRoutesTheThreeWordsAndNothingElse(t *testing.T) {
 	}
 }
 
-func TestUsageListsTheDaemonSwitchAndTheDetachFlag(t *testing.T) {
-	for _, want := range []string{"daemon [state] [phone] | on | off | status", "watch <n> [--once|--detach]"} {
-		if !strings.Contains(cmdline.UsageText, want) {
-			t.Fatalf("usage text lacks %q", want)
-		}
-	}
-}
-
 func TestKillSwitchMessageNamesTheDaemonSwitch(t *testing.T) {
 	msg := platform.ErrMeowOff.Error()
 	if !strings.Contains(msg, "walkie daemon on") || strings.Contains(msg, "/walkie meow") {

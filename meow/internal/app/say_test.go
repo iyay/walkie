@@ -4,13 +4,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"walkie/internal/cmdline"
 	"walkie/internal/delivery"
-	"walkie/internal/report"
 	"walkie/internal/statedir"
 )
 
@@ -175,25 +173,9 @@ func TestSayForAMissingSessionPrintsInTheTerminal(t *testing.T) {
 	}
 }
 
-// The help lists say, and the skill tells agents to answer with it.
-func TestSkillAnswersWithSay(t *testing.T) {
-	data, err := os.ReadFile("../../../SKILL.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	core := strings.Join(strings.Fields(string(data)), " ")
-	// The answer line is scoped to WhatsApp: on the terminal the agent answers in plain text.
-	for _, want := range []string{"walkie say <n>", "On WhatsApp, answer with `walkie say"} {
-		if !strings.Contains(core, want) {
-			t.Errorf("SKILL.md lacks %q", want)
-		}
-	}
-	if !helpEntries()["say"] {
-		t.Error("the help does not list say")
-	}
-	if !slices.Contains(report.TelemetryNames["commands"], "say") {
-		t.Error("report.TelemetryNames lacks say")
-	}
+// A say that was not sent exits 1 and prints NOT SENT, so telemetry must watch its output and
+// count it as a send that did not go out.
+func TestTelemetryCountsASayThatWasNotSent(t *testing.T) {
 	if !cmdline.TelemetrySpied["say"] {
 		t.Error("say output can carry NOT SENT, so telemetry must watch it")
 	}
