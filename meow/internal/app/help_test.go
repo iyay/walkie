@@ -71,7 +71,7 @@ func TestHelpNamesEverySubcommand(t *testing.T) {
 		"workspace init --dispatcher <harness>", "workspace status", "workspace dispatcher <harness>",
 		"workspace backend <name>", "workspace remove [--workspace <id>] [--yes]",
 		"agent start <n> [harness]", "agent stop <n>", "agent stop --launch <workspace> <token>",
-		"sleep lid on|off|status", "login on|off|status|plan",
+		"sleep lid on|off|status", "login on|off|status|plan", "shell [on|off]",
 		"feedback configure --endpoint <https-url> < token-file", "feedback status", "feedback retry <id>",
 		"reroute list", "--feedback-invite", "exit --status <operation-id>", "recover [--backup <archive>] [--dir <state>]",
 		`peer <from> <to> [--fyi] "<text>"`, `peer <from> <to> --order <id> ["<note>"]`,

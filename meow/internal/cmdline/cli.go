@@ -105,6 +105,7 @@ Settings
   login on|off|status|plan          start walkie at login; plan shows what is written
   notification <n> on|off|status    allow or block one session's phone pushes
   review <n> on|off|status          allow or block one session's review documents
+  shell [on|off]                    let !<command> in a WhatsApp group run in a shell
   server <url> [token] | off        your own ntfy server for pushes, or ntfy.sh again
   telemetry on|off|status           anonymous daily usage counts, or what is sent
   feedback status                   your /feedback deliveries and their state
@@ -331,6 +332,8 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		return outbound.Notification(&c.Env, args[1:])
 	case "review":
 		return outbound.Review(&c.Env, args[1:])
+	case "shell":
+		return upkeep.ShellSwitch(&c.Env, args[1:])
 	case "server":
 		return outbound.Server(&c.Env, args[1:])
 	case "link":
