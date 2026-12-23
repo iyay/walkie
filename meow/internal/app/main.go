@@ -1151,6 +1151,7 @@ func ServeMain(dir, phone string) error {
 	s.backfillLeft()
 	// Before any message comes in, so a new /btw is never taken for one the last daemon lost.
 	s.tellLostSideQuestions()
+	s.settleLostShells()
 	// Old received files and inbox lines go now. A failed prune is only reported: it must
 	// never stop the daemon.
 	if err := upkeep.PruneReceived(dir, time.Now()); err != nil {

@@ -44,6 +44,8 @@ const (
 type shellCommands struct {
 	run func(context.Context, launcher.ShellCommand) (launcher.ShellResult, error)
 	now func() time.Time
+	// shellLook and shellStopGrace, or less in a test.
+	look, stopGrace time.Duration
 
 	mu      sync.Mutex
 	running map[int]*shellRun // by session
@@ -51,30 +53,54 @@ type shellCommands struct {
 
 // shellRun is one command that runs.
 type shellRun struct {
-	text string // what bash gets
-	ran  string // the same when the phone had changed it, else empty
-	sent int64  // when the user sent it
-	end  context.CancelCauseFunc
+	dir    string // the session folder
+	text   string // what bash gets
+	ran    string // the same when the phone had changed it, else empty
+	sent   int64  // when the user sent it
+	end    context.CancelCauseFunc
+	record shellRecord
 }
 
-// begin makes r the running command of session n. When one runs already, it gives that one.
-func (c *shellCommands) begin(n int, r *shellRun) (busy *shellRun) {
+// begin records r on disk and makes it the running command of session n. When one runs already, it
+// gives that one.
+func (c *shellCommands) begin(n int, r *shellRun) (busy *shellRun, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if busy = c.running[n]; busy != nil {
-		return busy
+		if busy.recorded() {
+			return busy, nil
+		}
+		// The session of that command is gone, and a new one has its number.
+		busy.end(errShellSession)
+	}
+	if err := r.record.save(r.dir); err != nil {
+		return nil, err
 	}
 	if c.running == nil {
 		c.running = map[int]*shellRun{}
 	}
 	c.running[n] = r
-	return nil
+	return nil, nil
 }
 
-func (c *shellCommands) finish(n int) {
+// holds says whether session n is still the one that r was sent in.
+func (c *shellCommands) holds(n int, r *shellRun) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.running[n] == r && r.recorded()
+}
+
+// finish forgets r. Its record stays when the next daemon has something to say about it.
+func (c *shellCommands) finish(n int, r *shellRun) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running[n] != r {
+		return
+	}
 	delete(c.running, n)
+	if !r.record.Ended {
+		dropShellRecord(r.dir)
+	}
 }
 
 // stop ends the command of session n and says whether there was one. sent is when the user asked:
@@ -88,6 +114,15 @@ func (c *shellCommands) stop(n int, sent int64) bool {
 	}
 	r.end(errShellStopped)
 	return true
+}
+
+// leave ends the command of session n without a word, since another agent has the session now.
+func (c *shellCommands) leave(n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r := c.running[n]; r != nil {
+		r.end(errShellSession)
+	}
 }
 
 // claim notes on disk that the command of message id is taken, and says no when it was before. It
@@ -109,7 +144,7 @@ func (c *shellCommands) claim(d, id string) (bool, error) {
 		return false, nil
 	}
 	seen = append(seen, id)
-	return true, statedir.WriteFile(file, strings.Join(seen[max(0, len(seen)-shellSeenMax):], "\n")+"\n")
+	return true, statedir.WriteFileSynced(file, []byte(strings.Join(seen[max(0, len(seen)-shellSeenMax):], "\n")+"\n"))
 }
 
 // shellRefusal is why the command of m may not run, or nothing. dir is the state folder.
@@ -128,67 +163,93 @@ func shellRefusal(dir string, m wire.InMsg, command string, now time.Time) strin
 	return ""
 }
 
-// catchShell runs the command of a ! message for session n, or says why it does not. The command
-// runs in the background: the agent and the next messages do not wait for it.
+// catchShell runs the command of a ! message for session n or ends the one that runs, and says why
+// when it does not.
 func (s *server) catchShell(n int, m wire.InMsg, command string) {
-	refuse := func(why string) {
-		if err := s.queueOwn(shellRequest(m.Chat, "!: "+why), time.Now()); err != nil {
-			fmt.Fprintln(os.Stderr, "walkie: shell command:", err)
-		}
+	why := ""
+	if !isShellStop(command) {
+		why = s.takeShell(n, m, command)
+	} else if !s.shell.stop(n, m.Time) {
+		why = "nothing is running."
 	}
-	if isShellStop(command) {
-		if !s.shell.stop(n, m.Time) {
-			refuse("nothing is running.")
-		}
+	if why == "" {
 		return
 	}
-	first, err := s.shell.claim(statedir.SessionDir(s.dir, n), m.ID)
+	if err := s.queueOwn(shellRequest(m.Chat, "!: "+why), time.Now()); err != nil {
+		fmt.Fprintln(os.Stderr, "walkie: shell command:", err)
+	}
+}
+
+// takeShell starts the command of m, or gives the reason why not. It gives none for a message that
+// came before, since the user has that answer. The command runs in the background: the agent and
+// the next messages do not wait for it.
+func (s *server) takeShell(n int, m wire.InMsg, command string) (why string) {
+	const unsaved = "walkie cannot save that this command was taken, so it did not run."
+	d := statedir.SessionDir(s.dir, n)
+	first, err := s.shell.claim(d, m.ID)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "walkie: shell command:", err)
-		refuse("walkie cannot save that this command was taken, so it did not run.")
-		return
+		return unsaved
 	}
 	if !first {
-		return
+		return ""
 	}
-	r := &shellRun{text: asTyped(command), sent: m.Time}
+	r := &shellRun{dir: d, text: asTyped(command), sent: m.Time}
 	if r.text != command {
 		r.ran = r.text
 	}
+	r.record = shellRecord{Chat: m.Chat, ID: m.ID, Line: brief.FirstLine(r.text)}
 	if why := shellRefusal(s.dir, m, r.text, s.shell.now()); why != "" {
-		refuse(why)
-		return
+		return why
 	}
 	ctx, end := context.WithCancelCause(context.Background())
 	r.end = end
-	if busy := s.shell.begin(n, r); busy != nil {
+	busy, err := s.shell.begin(n, r)
+	if err != nil {
 		end(nil)
-		refuse(fmt.Sprintf(`still running "%s". Send !stop to end it.`, brief.FirstLine(busy.text)))
-		return
+		fmt.Fprintln(os.Stderr, "walkie: shell command:", err)
+		return unsaved
+	}
+	if busy != nil {
+		end(nil)
+		return fmt.Sprintf(`still running "%s". Send !stop to end it.`, brief.FirstLine(busy.text))
 	}
 	// Counted, so a daemon that stops waits until the command is ended.
 	s.posts.Add(1)
 	s.background(func() {
 		defer s.posts.Done()
-		defer s.shell.finish(n)
+		defer s.shell.finish(n, r)
 		defer end(nil)
 		s.runShell(ctx, n, m, r)
 	})
+	return ""
 }
 
-// runShell runs the command and sends what comes of it as a reply to the message. The message
-// never keeps its 💭: it becomes a ✅, or goes away when the command could not run.
+// runShell runs the command and sends what comes of it. No result goes out when the daemon stops,
+// since the next one tells the group, and none for a session that ended or changed hands.
 func (s *server) runShell(ctx context.Context, n int, m wire.InMsg, r *shellRun) {
 	s.react(m.Chat, m.ID, orderbook.ThinkingEmoji)
 	ctx, cancel := context.WithTimeout(ctx, shellLimit)
 	defer cancel()
-	read := func(name string) string {
-		return strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(s.dir, n), name))
-	}
+	go s.watchShell(ctx, r)
+	read := func(name string) string { return strings.TrimSpace(statedir.SessionFile(r.dir, name)) }
 	got, err := s.shell.run(ctx, launcher.ShellCommand{
 		Text: r.text, Dir: read("start-dir"), Path: read("path"),
-		Grace: func(error) time.Duration { return shellGrace },
+		Started: r.started, Grace: s.shellPatience,
 	})
+	switch {
+	case errors.Is(got.Cut, errShellSession) || !s.shell.holds(n, r):
+		s.dropShellMark(m.Chat, m.ID)
+	case errors.Is(got.Cut, errDaemonStops):
+		r.note(func(rec *shellRecord) { rec.Ended = true })
+	default:
+		s.answerShell(n, m, r, got, err)
+	}
+}
+
+// answerShell sends the result as a reply to the message. The message never keeps its 💭: it
+// becomes a ✅, or goes away when the command could not run.
+func (s *server) answerShell(n int, m wire.InMsg, r *shellRun, got launcher.ShellResult, err error) {
 	req := shellRequest(m.Chat, shellReply(got, r.ran))
 	mark := orderbook.CloseEmojis["done"]
 	if err != nil {
@@ -201,7 +262,7 @@ func (s *server) runShell(ctx context.Context, n int, m wire.InMsg, r *shellRun)
 	req.Parts[sideQuestionMarkPart] = mark
 	if err := s.queueOwn(req, time.Now()); err != nil {
 		fmt.Fprintln(os.Stderr, "walkie: shell command:", err)
-		s.queueReaction(orderbook.ReactJob{Chat: m.Chat, Target: m.ID, Emoji: orderbook.NoEmoji, Move: true})
+		s.dropShellMark(m.Chat, m.ID)
 		// It never got into the outbox. The user hears of it like of one that failed there, without
 		// the error, which can hold a path.
 		outbound.SetAside(s.dir, &s.orders, s.out, delivery.OutboxItem{Req: req}, delivery.ReadSessions(s.dir, time.Now()), "the outbox did not take it")()

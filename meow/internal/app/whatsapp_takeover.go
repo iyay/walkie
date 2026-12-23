@@ -112,7 +112,10 @@ func (s *server) catchTakeover(m wire.InMsg, st delivery.SessionState) bool {
 		if err := wsops.LaunchTakeover(s.dir, w, claim); err != nil {
 			s.takeovers.End(n, claim.Token)
 			s.groupNote(m.Chat, "*walkie:* the takeover of #"+fmt.Sprint(n)+" did not launch: "+brief.Line(err.Error()))
+			return
 		}
+		// The new agent has the session from here, so a ! command of the old one ends.
+		s.shell.leave(n)
 	})
 	return true
 }

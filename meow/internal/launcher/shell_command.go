@@ -3,6 +3,7 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,8 +22,9 @@ type ShellCommand struct {
 	Text, Dir, Path string
 	// Started hears the id of bash, which is the id of its process group too.
 	Started func(pid int)
-	// Grace is how long the command gets to end by itself after SIGTERM, by why it is cut.
-	Grace func(why error) time.Duration
+	// Grace is asked for when the command is cut and got SIGTERM. When it fires, what is left of the
+	// command is killed.
+	Grace func() <-chan time.Time
 
 	outputWait time.Duration // shellOutputWait, or less in a test
 }
@@ -93,7 +95,7 @@ func RunShell(ctx context.Context, c ShellCommand) (ShellResult, error) {
 
 // waitShell returns once bash and its group ended. The error is why ctx cut the command, and nil
 // when it ended by itself.
-func waitShell(ctx context.Context, cmd *exec.Cmd, grace func(error) time.Duration) (cut error) {
+func waitShell(ctx context.Context, cmd *exec.Cmd, grace func() <-chan time.Time) (cut error) {
 	pid, ended := cmd.Process.Pid, make(chan struct{})
 	go func() {
 		// The caller reads how it ended from cmd.ProcessState.
@@ -104,7 +106,7 @@ func waitShell(ctx context.Context, cmd *exec.Cmd, grace func(error) time.Durati
 	case <-ended:
 	case <-ctx.Done():
 		cut = context.Cause(ctx)
-		endGroup(pid, grace(cut))
+		EndGroup(pid, grace())
 		<-ended
 	}
 	// Nothing the command left behind may stay. It is no error that most of the time nothing is
@@ -140,17 +142,27 @@ func shellCmd(c ShellCommand) *exec.Cmd {
 // does for Claude Code.
 var otherSessionVars = []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID", "PI_SESSION_ID"}
 
-// endGroup asks a process group to end, and kills what is left of it after grace. bash can end
+// EndGroup asks a process group to end, and kills what is left of it once kill fires. bash can end
 // before the program it runs, so the whole group is waited for.
-func endGroup(pid int, grace time.Duration) {
+func EndGroup(pid int, kill <-chan time.Time) {
 	// A failed signal means the group is gone, which is what is wanted.
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	for end := time.Now().Add(grace); time.Now().Before(end); time.Sleep(groupPoll) {
-		if syscall.Kill(-pid, 0) != nil {
+	look := time.NewTicker(groupPoll)
+	defer look.Stop()
+	for GroupRuns(pid) {
+		select {
+		case <-kill:
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
 			return
+		case <-look.C:
 		}
 	}
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
+}
+
+// GroupRuns says whether a process group still has a process, also one of another user.
+func GroupRuns(pid int) bool {
+	err := syscall.Kill(-pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // exitCode is the exit code as a shell shows it: 128 and the signal for one a signal ended.

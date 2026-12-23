@@ -171,7 +171,7 @@ func newServer(dir, phone string, wa whatsapp.Service, limit *delivery.Limiter) 
 	s.adoptLaunch = s.launchPendingGroup
 	s.background = func(f func()) { go f() }
 	s.side.limit = sideQuestionLimit
-	s.shell.run, s.shell.now = launcher.RunShell, time.Now
+	s.shell.run, s.shell.now, s.shell.look, s.shell.stopGrace = launcher.RunShell, time.Now, shellLook, shellStopGrace
 	s.unwatchedTimer = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	s.sayStarted = s.tellStarted
 	s.effortPauses = func() func() bool { return pausesWithin(s.quit, effortWait, effortPause) }

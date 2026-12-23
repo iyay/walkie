@@ -159,16 +159,16 @@ func TestRunShellEndsTheWholeGroup(t *testing.T) {
 					stop(errStopped)
 				}()
 			}
-			var asked error
+			asked := false
 			got, err := RunShell(ctx, ShellCommand{
 				Text: tc.text, Dir: dir, Path: systemPath, outputWait: 100 * time.Millisecond,
-				Grace: func(why error) time.Duration { asked = why; return tc.grace },
+				Grace: func() <-chan time.Time { asked = true; return time.After(tc.grace) },
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.cut && (!errors.Is(got.Cut, errStopped) || !errors.Is(asked, errStopped)) || !tc.cut && got.Cut != nil {
-				t.Fatalf("cut %v, grace asked for %v", got.Cut, asked)
+			if tc.cut && !errors.Is(got.Cut, errStopped) || !tc.cut && got.Cut != nil || asked != tc.cut {
+				t.Fatalf("cut %v, a grace was asked for: %v", got.Cut, asked)
 			}
 			if string(got.Output) != tc.out {
 				t.Fatalf("output %q, want %q", got.Output, tc.out)
