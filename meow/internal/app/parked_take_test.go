@@ -549,8 +549,10 @@ func TestWorkspaceGroupTakesAParkedGroupBeforeCreate(t *testing.T) {
 	if got := parkedTexts(wa); !slices.Contains(got, "text "+parked+" "+note) {
 		t.Fatalf("park notes %v, want one naming workspace %q", got, w.Name)
 	}
-	if calls := fakeCalls(wa); !slices.Contains(calls, "rename "+parked+" @2 next") {
-		t.Fatalf("the taken group was not renamed: %v", calls)
+	// One rename only: a second one would change the group on the phone for nothing.
+	renames := slices.DeleteFunc(fakeCalls(wa), func(c string) bool { return !strings.HasPrefix(c, "rename ") })
+	if !slices.Equal(renames, []string{"rename " + parked + " @2 next"}) {
+		t.Fatalf("renames of the take %v, want one", renames)
 	}
 	cur, err := workspaces.LoadIn(s.dir, w.ID)
 	if err != nil || !slices.Contains(cur.Groups, parked) {

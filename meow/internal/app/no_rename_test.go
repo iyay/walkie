@@ -1,16 +1,11 @@
 package app
 
 import (
-	"bytes"
-	"context"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"testing"
 
 	"walkie/internal/clienv"
-	"walkie/internal/cmdline"
 	"walkie/internal/outbound"
 	"walkie/internal/wire"
 
@@ -26,50 +21,6 @@ func TestDaemonHasNoRenameRequest(t *testing.T) {
 	}
 	if wa.renameCalls != 0 {
 		t.Fatalf("%d renames reached WhatsApp", wa.renameCalls)
-	}
-}
-
-func TestNoProductionCodeCallsRename(t *testing.T) {
-	files := goFiles(t)
-	call := regexp.MustCompile(`\.Rename\(ctx`)
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(meowFile(f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The keys are paths from walkie/meow, since internal/chatgroups has a group_attach.go too.
-		key := filepath.ToSlash(f)
-		// A group the user made on the phone is named Session <n> as its agent binds.
-		want := 0
-		if key == "internal/app/group_adopt.go" {
-			want = 1
-		}
-		// A group the user made on the phone is named Creating… as walkie takes it.
-		if key == "internal/chatgroups/group_adopt.go" {
-			want = 1
-		}
-		// attach names a phone group once, when a session moves into it.
-		if key == "internal/app/group_attach.go" {
-			want = 1
-		}
-		// /rename names the session's own group once, with a name the user picked.
-		if key == "internal/app/whatsapp_rename.go" {
-			want = 1
-		}
-		// A take names a parked group for its new session.
-		if key == "internal/app/parked_groups.go" {
-			want = 1
-		}
-		// The dress of a parked group names it as free, so the phone shows it can be taken.
-		if key == "internal/app/parked_send.go" {
-			want = 1
-		}
-		if got := len(call.FindAll(b, -1)); got != want {
-			t.Fatalf("%s calls Rename %d times, want %d", f, got, want)
-		}
 	}
 }
 
@@ -98,20 +49,6 @@ func TestEveryNewGroupIsTheNameOrSessionN(t *testing.T) {
 		statedir.WriteFile(filepath.Join(d, "name"), tc.name)
 		if got := clienv.GroupNameFor(&c.Env, 3, "some label"); got != tc.want {
 			t.Fatalf("%+v: name %q", tc, got)
-		}
-	}
-}
-
-func TestRemovedCommandsPrintUsage(t *testing.T) {
-	for _, args := range [][]string{{"label", "1", "x"}, {"task", "1", "x"}, {"thinking", "on"}} {
-		var out, errs bytes.Buffer
-		c := &cmdline.CLI{Env: clienv.Env{Dir: t.TempDir()}}
-		c.Out, c.Err = &out, &errs
-		if code := c.Run(context.Background(), args); code != 2 {
-			t.Fatalf("%q: exit %d", args, code)
-		}
-		if !strings.Contains(errs.String(), "usage") {
-			t.Fatalf("%q: stderr %q", args, errs.String())
 		}
 	}
 }

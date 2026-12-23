@@ -79,7 +79,8 @@ type Backend interface {
 // tabRenamer is a backend that can put a name on one tab. Not every backend can: herdr-app has
 // no rename command. Terminal.app can only through the tty and window its pane record holds.
 type tabRenamer interface {
-	// RenameTab is not called Rename: TestNoProductionCodeCallsRename keeps that name for group renames.
+	// RenameTab is not called Rename: Rename on the WhatsApp link renames a group, and a reader
+	// must not take one for the other.
 	// others are the panes other walkie sessions record, so a tab one of them shares keeps its name.
 	RenameTab(ctx context.Context, pane PaneRecord, name string, others []PaneRecord) error
 }
