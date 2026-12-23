@@ -31,8 +31,9 @@ func buildRelease(t *testing.T, version, target string) (string, string) {
 	return lines[0], lines[len(lines)-1]
 }
 
-// runReleaseBuild runs release/build.sh into out and gives back what it printed.
-func runReleaseBuild(out, version, target string) ([]byte, error) {
+// runReleaseBuild runs release/build.sh into out and gives back what it printed. A value in
+// env comes last, so it wins over the ones set here.
+func runReleaseBuild(out, version, target string, env ...string) ([]byte, error) {
 	script := filepath.Join("../../..", "release", "build.sh")
 	cmd := exec.Command("sh", script)
 	cmd.Env = append(os.Environ(),
@@ -42,6 +43,7 @@ func runReleaseBuild(out, version, target string) ([]byte, error) {
 		// A package built on this machine must not pretend the Swift helpers were compiled.
 		"SKIP_HELPERS=1",
 	)
+	cmd.Env = append(cmd.Env, env...)
 	return cmd.CombinedOutput()
 }
 
@@ -89,7 +91,9 @@ done
 while [ $# -gt 0 ]; do
   case $1 in *.swift) [ -f "$1" ] || exit 1 ;; esac
   if [ "$1" = -o ]; then
-    printf '#!/bin/sh\n# NSSpeechRecognitionUsageDescription\necho disclaimed\n' > "$2"
+    usage='# NSSpeechRecognitionUsageDescription'
+    [ -z "$NO_USAGE_TEXT" ] || usage=
+    printf '#!/bin/sh\n%s\necho disclaimed\n' "$usage" > "$2"
     chmod +x "$2"
   fi
   shift
@@ -117,24 +121,23 @@ func TestReleaseSignsTheSpeechHelper(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name, signFails string
+		name, env, says string
 	}{
-		{name: "signed"},
-		{name: "signing fails", signFails: "1"},
+		{name: "signed", env: "SIGN_FAILS="},
+		{name: "signing fails", env: "SIGN_FAILS=1", says: "codesign could not sign"},
+		{name: "no usage text", env: "NO_USAGE_TEXT=1", says: "the speech helper has no Speech usage text"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := t.TempDir()
-			cmd := exec.Command("sh", filepath.Join("../../..", "release", "build.sh"))
-			cmd.Env = append(os.Environ(),
+			said, err := runReleaseBuild(out, "9.9.9", "darwin/arm64",
 				"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"VERSION=9.9.9", "TARGET=darwin/arm64", "OUT="+out, "SKIP_HELPERS=", "SIGN_FAILS="+tc.signFails,
+				"SKIP_HELPERS=", "SIGN_FAILS=", "NO_USAGE_TEXT=", tc.env,
 				// A collector named on this machine has no part in this check.
 				"WALKIE_TELEMETRY_ENDPOINT=", "WALKIE_FEEDBACK_ENDPOINT=", "WALKIE_FEEDBACK_TOKEN=")
-			said, err := cmd.CombinedOutput()
 			archives, _ := filepath.Glob(filepath.Join(out, "*.tar.gz"))
-			if tc.signFails != "" {
-				if err == nil || len(archives) != 0 || !strings.Contains(string(said), "codesign could not sign") {
-					t.Fatalf("a failed signing: err %v, archives %v, said %q", err, archives, said)
+			if tc.says != "" {
+				if err == nil || len(archives) != 0 || !strings.Contains(string(said), tc.says) {
+					t.Fatalf("%s: err %v, archives %v, said %q", tc.name, err, archives, said)
 				}
 				return
 			}
