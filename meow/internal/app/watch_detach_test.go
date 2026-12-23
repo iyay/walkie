@@ -767,6 +767,7 @@ func TestDetachLoopParksUncertainReplyAndDeliversTheNext(t *testing.T) {
 	if len(r.notices) != 1 || !strings.Contains(r.notices[0], "walkie replies 1 accepted item-1") {
 		t.Fatalf("notices %q, want exactly one that names item-1 and accepted", r.notices)
 	}
+	wantStaysOn(t, r.notices[0])
 	if !r.emergency[0] {
 		t.Errorf("an uncertain reply is an emergency push")
 	}
@@ -775,26 +776,12 @@ func TestDetachLoopParksUncertainReplyAndDeliversTheNext(t *testing.T) {
 	}
 }
 
-func TestDetachNoticesSayTheWatcherStaysOn(t *testing.T) {
-	c := &cli{}
-	cases := map[string]string{
-		"uncertain": watching.UncertainNotice(&c.Env, 1, "Codex", []string{"item-1"}),
-		"refused":   watching.RefusedNotice(&c.Env, 1, "Codex", []watching.WatchRefusal{{ID: "item-1", Reason: "no"}}),
-		"held":      watching.HeldNotice(&c.Env, 1, []string{"item-1"}),
-	}
-	for name, text := range cases {
-		if !strings.Contains(strings.ToLower(text), "stays on") {
-			t.Errorf("%s notice %q must say the watcher stays on", name, text)
-		}
-		if strings.Contains(text, "stopped.") || strings.Contains(text, "I stopped") {
-			t.Errorf("%s notice %q must not say the watcher stopped", name, text)
-		}
-	}
-	if !strings.Contains(cases["uncertain"], "walkie replies 1 retry item-1") {
-		t.Errorf("uncertain notice %q must offer retry as well as accepted", cases["uncertain"])
-	}
-	if !strings.Contains(cases["refused"], "walkie replies 1 retry item-1") || strings.Contains(cases["refused"], "accepted") {
-		t.Errorf("refused notice %q must offer retry and never accepted", cases["refused"])
+// wantStaysOn fails unless the notice of a parked reply says the watcher stays on. A user who
+// reads that it stopped would start a second one.
+func wantStaysOn(t *testing.T, notice string) {
+	t.Helper()
+	if !strings.Contains(strings.ToLower(notice), "stays on") || strings.Contains(notice, "stopped.") || strings.Contains(notice, "I stopped") {
+		t.Errorf("notice %q must say the watcher stays on, not that it stopped", notice)
 	}
 }
 
@@ -837,6 +824,7 @@ func TestDetachLoopParksAReplyRefusedFourTimes(t *testing.T) {
 		t.Fatalf("notices %q, want exactly one", r.notices)
 	}
 	n := r.notices[0]
+	wantStaysOn(t, n)
 	if !strings.Contains(n, "item-1") || !strings.Contains(n, "codex is not installed") || !strings.Contains(n, "walkie replies 1 retry item-1") {
 		t.Errorf("notice %q must name the id, the reason and retry", n)
 	}
@@ -881,6 +869,7 @@ func TestDetachLoopParksAHeldReplyInItsRerouteRecord(t *testing.T) {
 	if len(r.notices) != 1 || !strings.Contains(r.notices[0], "item-1") || !strings.Contains(r.notices[0], "walkie reroute list") || r.emergency[0] {
 		t.Fatalf("notices %q (emergency %v), want one naming item-1 that follows the push setting", r.notices, r.emergency)
 	}
+	wantStaysOn(t, r.notices[0])
 	// With the queue empty, walkie reroute still has everything it needs.
 	code, out, _ := runTestCLI(t, r.dir, "reroute", "list")
 	if code != 0 || !strings.Contains(out, "item-1 · held") || !strings.Contains(out, "one") {

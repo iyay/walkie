@@ -286,6 +286,18 @@ func TestNotificationSessionPermission(t *testing.T) {
 			t.Fatalf("after off: #1 %q #2 %q", status("1"), status("2"))
 		}
 	})
+	t.Run("a send pushes by its own session's setting", func(t *testing.T) {
+		// Here #1 is off and #2 is on, so only the send of #2 may ring the phone.
+		n := pushTo(t, dir)
+		for _, session := range []string{"1", "2"} {
+			if code, out, errOut := runTestCLI(t, dir, "send", session, "work done", "--ask"); code != 0 {
+				t.Fatalf("send %s: exit %d (%q %q)", session, code, out, errOut)
+			}
+		}
+		if got := n.got(); len(got) != 1 || !strings.HasPrefix(got[0].title, "#2 ") {
+			t.Fatalf("pushes %+v, want one, for #2", got)
+		}
+	})
 	t.Run("the setting survives a stop and a resume", func(t *testing.T) {
 		runTestCLI(t, dir, "stop", "1")
 		old := lifecycle.ResumeExec
@@ -435,8 +447,10 @@ func TestNotificationFlagRules(t *testing.T) {
 		flags        []string
 		sessionOff   bool
 		topicOff     bool
-		wantPush     bool
-		wantHigh     bool
+		// noTopic removes the saved topic, so the user never asked for pushes.
+		noTopic  bool
+		wantPush bool
+		wantHigh bool
 	}
 	at := func(d time.Duration) *string { s := flagStamp(d); return &s }
 	raw := func(s string) *string { return &s }
@@ -470,6 +484,7 @@ func TestNotificationFlagRules(t *testing.T) {
 		{name: "session off blocks done", last: at(10 * time.Minute), flags: []string{"--done"}, sessionOff: true},
 		{name: "session off blocks notify", last: at(10 * time.Minute), flags: []string{"--notify"}, sessionOff: true},
 		{name: "topic off blocks ask", flags: []string{"--ask"}, topicOff: true},
+		{name: "no saved topic blocks ask", flags: []string{"--ask"}, noTopic: true},
 		{name: "topic off blocks notify", last: at(10 * time.Minute), flags: []string{"--notify"}, topicOff: true},
 		{name: "emergency pushes high despite session off", last: at(time.Second), flags: []string{"--notify-emergency"}, sessionOff: true, wantPush: true, wantHigh: true},
 		{name: "emergency with done pushes once", last: at(time.Second), flags: []string{"--notify-emergency", "--done"}, wantPush: true, wantHigh: true},
@@ -501,6 +516,11 @@ func TestNotificationFlagRules(t *testing.T) {
 			}
 			if tc.topicOff {
 				topicState(t, dir, "off")
+			}
+			if tc.noTopic {
+				if err := os.Remove(filepath.Join(dir, "topic")); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			code, out, errOut := runTestCLI(t, dir, append([]string{"send", "1", "hello"}, tc.flags...)...)

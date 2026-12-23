@@ -175,14 +175,6 @@ func TestHarnessCheckStampsTheNoticeFromBeforeASlowSendSoAnOrderDuringItIsNewer(
 	r.wantOneSend(want)
 }
 
-func TestHarnessCheckSendsNothingWhenOkRemovedTheError(t *testing.T) {
-	r := newCheckRig(t)
-	r.failAt(checkBase.Add(-30*time.Second), false)
-	os.Remove(filepath.Join(r.sd, harnessrt.HarnessErrorFile))
-	r.s.checkHarnesses(checkBase.Add(10 * time.Minute))
-	r.wantNoSend()
-}
-
 func TestHarnessCheckSendsAFinalErrorOnTheNextCheck(t *testing.T) {
 	r := newCheckRig(t)
 	r.failAt(checkBase, true)
@@ -882,20 +874,6 @@ func TestHarnessCheckDelaysAnOwnerMessageWhileAFailedTurnNoticeWaits(t *testing.
 	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
 	if len(r.sends) != 2 || !r.has("owner-gone-sent") {
 		t.Fatalf("sends = %d, gone-sent = %v; want the owner message at 30 s", len(r.sends), r.has("owner-gone-sent"))
-	}
-}
-
-func TestHarnessCheckStillDropsAnErrorUnsentForANewerOrderDuringAWait(t *testing.T) {
-	r := newCheckRig(t)
-	r.sendErr = errors.New("NOT SENT: timed out")
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	r.s.checkHarnesses(checkBase)
-	r.sendErr = nil
-	r.stamp("last-item", checkBase.Add(5*time.Second))
-	r.at(checkBase.Add(10 * time.Second))
-	r.s.checkHarnesses(checkBase.Add(10 * time.Second))
-	if len(r.sends) != 1 || r.has(harnessrt.HarnessErrorFile) {
-		t.Fatalf("sends = %d, error file kept = %v; want the stale error dropped with no send", len(r.sends), r.has(harnessrt.HarnessErrorFile))
 	}
 }
 

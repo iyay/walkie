@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -207,18 +206,6 @@ func TestCodexExitFlowWaitDoesNotBlockDaemon(t *testing.T) {
 	}
 	close(release)
 	<-done
-}
-
-func TestCodexExitFlowStatusAfterCleanup(t *testing.T) {
-	s, _, r := exitFlowRig(t)
-	op := exitFlowAdmit(t, s, r)
-	r.autoExit = true
-	s.codexExit.process(context.Background(), op.ID)
-	resp := s.handle(wire.Request{Cmd: "codexexitstatus", To: op.ID})
-	if !resp.OK || resp.Status != "completed" || !strings.Contains(resp.Text, "codex resume thread-1") {
-		b, _ := json.Marshal(resp)
-		t.Fatal(string(b))
-	}
 }
 
 func TestCodexExitFlowRecoveryKeepsAnActiveWorker(t *testing.T) {

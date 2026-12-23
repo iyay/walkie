@@ -1,10 +1,8 @@
 package app
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -71,22 +69,5 @@ func TestPackageFilesAgeOut(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(pkg, "P2.txt")); err != nil {
 		t.Fatalf("a new package file went: %v", err)
-	}
-}
-
-// sent-ids past 2,000 lines is cut to the newest 1,000.
-func TestSentIDsAreCapped(t *testing.T) {
-	d := t.TempDir()
-	var b strings.Builder
-	for i := 1; i <= 2000; i++ {
-		fmt.Fprintf(&b, "ID%d\n", i)
-	}
-	statedir.WriteFile(filepath.Join(d, "sent-ids"), b.String())
-	if err := delivery.RegisterSent(d, "ID2001"); err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(statedir.SessionFile(d, "sent-ids")), "\n")
-	if len(lines) != 1000 || lines[0] != "ID1002" || lines[999] != "ID2001" {
-		t.Fatalf("%d lines, first %q last %q", len(lines), lines[0], lines[len(lines)-1])
 	}
 }

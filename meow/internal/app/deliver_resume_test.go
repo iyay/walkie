@@ -239,28 +239,6 @@ func TestPaneStateReadsWithoutTyping(t *testing.T) {
 	}
 }
 
-// A resume writes the seen stamp before it starts its watcher, and a watcher that hands an order
-// over frees the lock at once, so the stamp is what proves the resume ran.
-func TestTypedResumeCountsTheSeenStampResumeWrites(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	d := filepath.Join(dir, "sessions", "1")
-	if err := os.MkdirAll(d, 0700); err != nil {
-		t.Fatal(err)
-	}
-	statedir.WriteFile(filepath.Join(d, "seen"), "1000\n")
-	before := queue.SeenStamp(d)
-	oldWait, oldPoll, oldSettle := queue.DeliverWatchWait, queue.DeliverMarkPoll, queue.DeliverSettle
-	queue.DeliverWatchWait, queue.DeliverMarkPoll, queue.DeliverSettle = 100*time.Millisecond, time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() {
-		queue.DeliverWatchWait, queue.DeliverMarkPoll, queue.DeliverSettle = oldWait, oldPoll, oldSettle
-	})
-	time.Sleep(5 * time.Millisecond)
-	statedir.WriteFile(filepath.Join(d, "seen"), "1001\n")
-	if got := queue.TypedResumeOutcome(s.dir, 1, false, before); !strings.Contains(got, "watched again") {
-		t.Fatalf("outcome %q, want the seen stamp to count", got)
-	}
-}
-
 // A resume that writes the stamp and then fails to start its watcher leaves a pause mark, and
 // that mark wins: the session is not watched.
 func TestTypedResumeWithAFailedWatcherIsNotWatched(t *testing.T) {

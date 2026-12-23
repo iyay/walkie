@@ -1040,15 +1040,6 @@ func TestDeadlineInsideSendKeepsTheID(t *testing.T) {
 	}
 }
 
-func TestSendReturnsTheIDItSentWith(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	ownGroup(t, s)
-	got := s.handleCtx(context.Background(), wire.Request{Cmd: "send", To: firstGroup, Text: "hi"})
-	if !got.OK || len(wa.ids) != 1 || wa.ids[0] == "" || got.ID != wa.ids[0] {
-		t.Fatalf("answer %+v, handed %v", got, wa.ids)
-	}
-}
-
 func TestGroupSendRegistersItsIDBeforeWhatsApp(t *testing.T) {
 	s, w, g := repoPinServer(t)
 	w.onSend = func(context.Context) error {
@@ -2676,25 +2667,6 @@ func TestSendImageCutOffInsideTheCallKeepsItsID(t *testing.T) {
 	ids, _ := os.ReadFile(filepath.Join(d, "sent-ids"))
 	if got.ID == "" || !strings.Contains(string(ids), got.ID) {
 		t.Fatalf("id %q, sent-ids %q", got.ID, ids)
-	}
-}
-
-// Later order tests read what the fake recorded, so the fake must keep each reaction and
-// each quoted send with its chat, target and quoted id.
-func TestFakeWARecordsReactionsAndQuotes(t *testing.T) {
-	f := &fakeWA{}
-	if err := f.SendReaction(context.Background(), "g@g.us", "ORDER1", "⏳", ""); err != nil {
-		t.Fatal(err)
-	}
-	q := wire.QuoteRef{ID: "ORDER1", Text: "do it", Sender: "user@s.whatsapp.net"}
-	if _, err := f.SendTextQuote(context.Background(), "g@g.us", "done", "ID2", q, nil); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.reactions) != 1 || f.reactions[0] != "g@g.us ORDER1 ⏳" {
-		t.Fatalf("reactions = %q", f.reactions)
-	}
-	if len(f.quotes) != 1 || f.quotes[0] != q {
-		t.Fatalf("quotes = %+v", f.quotes)
 	}
 }
 

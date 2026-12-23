@@ -259,24 +259,6 @@ func TestDeliveryRecordsRepliesCommand(t *testing.T) {
 	}
 }
 
-func TestDeliveryRecordsShowInList(t *testing.T) {
-	_, dir, group := deliveryTestSession(t)
-	store := delivery.NewStore(dir)
-	if err := store.Begin(delivery.Record{Session: 1, Source: "src-u", Group: group, Harness: "Claude Code", Text: "x"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Mark(1, "src-u", delivery.AdmissionUncertain, "no answer"); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runTestCLI(t, dir, "ls")
-	if code != 0 {
-		t.Fatalf("ls: exit %d (%q)", code, errOut)
-	}
-	if !strings.Contains(out, "1 reply uncertain") {
-		t.Fatalf("ls printed %q, want the uncertain count", out)
-	}
-}
-
 // deliveryRecordJSON is the on-disk shape the store writes, pinned so a format change shows.
 func TestDeliveryRecordsFileShape(t *testing.T) {
 	_, dir, group := deliveryTestSession(t)

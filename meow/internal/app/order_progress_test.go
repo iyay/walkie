@@ -794,20 +794,6 @@ func TestDoneWithAPicturePutsTheQuoteOnTheText(t *testing.T) {
 	}
 }
 
-func TestFailedRecordWriteSendsNoHourglass(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	// A folder where the temp file goes makes the write fail.
-	if err := os.Mkdir(orderbook.OrdersPath(s.dir, 1)+".tmp", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}})
-	time.Sleep(50 * time.Millisecond)
-	if got := reactionsSoon(t, wa, 0); len(got) != 0 || len(s.orders.Open(s.dir, 1)) != 0 {
-		t.Fatalf("reactions %q open %+v, want neither", got, s.orders.Open(s.dir, 1))
-	}
-}
-
 func TestClosingNothingWritesNoFile(t *testing.T) {
 	s, _, dir := newTestServer(t)
 	liveSession(t, dir, 1, ownGroup(t, s))

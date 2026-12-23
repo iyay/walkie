@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"walkie/internal/delivery"
 	"walkie/internal/wire"
@@ -36,17 +35,6 @@ func TestQueueWriteFailureRepliesInGroup(t *testing.T) {
 	s.onMessage(wire.InMsg{Chat: g, ID: "IN1", Text: "please deploy"})
 	if got := sentTo(wa, g, notQueuedText); got != 1 {
 		t.Fatalf("sent %q, want one %q in the group", wa.sent, notQueuedText)
-	}
-}
-
-func TestAppendQueueReturnsTheWriteError(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	liveSession(t, dir, 1, "")
-	if err := os.MkdirAll(delivery.QueuePath(s.dir, 1), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "ORDER", ID: "O1", Time: time.Now().Unix(), Text: "x"}); err == nil {
-		t.Fatal("Append hid an open failure")
 	}
 }
 

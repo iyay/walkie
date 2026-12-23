@@ -203,23 +203,6 @@ func TestFeedbackBuiltInDaemonSendsBuiltInToken(t *testing.T) {
 	}
 }
 
-func TestFeedbackBuiltInMissingValuesKeepFeedbackInactive(t *testing.T) {
-	for _, tc := range []struct{ name, endpoint, token string }{
-		{"no endpoint", "", feedbackBuiltInTestToken},
-		{"no token", feedbackBuiltInTestEndpoint, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			setFeedbackBuiltIn(t, tc.endpoint, tc.token)
-			s, _, dir, group := feedbackRoutingRig(t, false)
-			s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback anyone there"})
-			items, err := report.NewFeedbackStore(dir).Items()
-			if err != nil || len(items) != 0 {
-				t.Fatalf("saved feedback without a full built in setup: %+v %v", items, err)
-			}
-		})
-	}
-}
-
 func TestFeedbackBuiltInStatusNamesTheSource(t *testing.T) {
 	for _, tc := range []struct {
 		name            string

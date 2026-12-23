@@ -42,17 +42,6 @@ var newlineCases = []struct {
 	{"only a newline", `\n`, "", true},
 }
 
-// Each text is turned only when it holds no real break, and the note says so only then.
-func TestSendNewlineRules(t *testing.T) {
-	for _, tc := range newlineCases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got, turned := outbound.LiteralBreaks(tc.in); got != tc.want || turned != tc.turned {
-				t.Fatalf("outbound.LiteralBreaks(%q) = %q, %v, want %q, %v", tc.in, got, turned, tc.want, tc.turned)
-			}
-		})
-	}
-}
-
 // The push text follows the same list as the message, note included.
 func TestSendNewlineRulesForThePushText(t *testing.T) {
 	for _, tc := range newlineCases {

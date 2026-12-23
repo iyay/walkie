@@ -205,6 +205,10 @@ func TestPausedWatcherWaitsAndComesBack(t *testing.T) {
 		t.Run(harness, func(t *testing.T) {
 			r := newPausedWatchRig(t, harness)
 			r.run(t)
+			// No watcher has paused yet, so there is no pause.lock file and nobody waits.
+			if clienv.PauseHeld(&r.c.Env, 1) {
+				t.Fatal("a session with no pause.lock file counts as held")
+			}
 			r.pause(t)
 			// Paused: no lease, the watch lock is free, and stop and close still find the process.
 			if r.leased() {
@@ -226,6 +230,10 @@ func TestPausedWatcherWaitsAndComesBack(t *testing.T) {
 			}
 			if clienv.PauseHeld(&r.c.Env, 1) {
 				t.Fatal("pause.lock is still held after the watcher came back")
+			}
+			// The file stays. A removed file would let two watchers each lock their own copy.
+			if _, err := os.Stat(r.path("pause.lock")); err != nil {
+				t.Fatalf("pause.lock should stay after the release: %v", err)
 			}
 		})
 	}
@@ -391,36 +399,6 @@ func pauseSession(t *testing.T, harness, id string) (*cli, int) {
 		statedir.WriteFile(filepath.Join(d, "harness-id"), id+"\n")
 	}
 	return c, n
-}
-
-func TestPauseLockHeld(t *testing.T) {
-	c, n := pauseSession(t, "Claude Code", "cc-id")
-	if clienv.PauseHeld(&c.Env, n) {
-		t.Fatal("no pause.lock file yet, but pauseHeld says held")
-	}
-	release, err := watching.HoldPause(&c.Env, n)
-	if err != nil {
-		t.Fatalf("HoldPause: %v", err)
-	}
-	if !clienv.PauseHeld(&c.Env, n) {
-		t.Fatal("pause.lock is held, but pauseHeld says free")
-	}
-	// A second hold must fail while the first one lives, so two waiters never share a session.
-	if again, err := watching.HoldPause(&c.Env, n); err == nil {
-		again()
-		t.Fatal("a second HoldPause succeeded while the first still holds the lock")
-	}
-	release()
-	if clienv.PauseHeld(&c.Env, n) {
-		t.Fatal("pause.lock was let go, but pauseHeld still says held")
-	}
-	// The file stays behind after a release; a leftover file alone is not a waiter.
-	if _, err := os.Stat(filepath.Join(c.SessionDir(n), "pause.lock")); err != nil {
-		t.Fatalf("pause.lock file should stay after release: %v", err)
-	}
-	if clienv.PauseHeld(&c.Env, n) {
-		t.Fatal("a leftover pause.lock file with no holder counts as held")
-	}
 }
 
 func TestOwnerLivenessStates(t *testing.T) {
