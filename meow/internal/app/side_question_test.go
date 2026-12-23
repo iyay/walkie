@@ -74,6 +74,16 @@ func TestSideQuestion(t *testing.T) {
 			}
 		}
 	}
+	write := func(name, text string) func(*testing.T, *server, string, string) {
+		return func(t *testing.T, _ *server, dir, _ string) {
+			if err := statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), name), text); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	hold := func(_ *testing.T, s *server, _, group string) {
+		s.onMessage(wire.InMsg{Chat: group, ID: "H", Text: "/hold"})
+	}
 	for _, c := range []struct {
 		name   string
 		body   string // what the fake claude runs; empty means it repeats the question
@@ -87,15 +97,9 @@ func TestSideQuestion(t *testing.T) {
 		{name: "on the next line", msg: wire.InMsg{Text: "/btw\nwhich branch?"}, want: "*btw:* which branch?", marks: []string{"💭", "✅"}},
 		{name: "a question that starts like a flag", msg: wire.InMsg{Text: "/btw --version"}, want: "*btw:* --version", marks: []string{"💭", "✅"}},
 		{name: "while the session is paused", msg: wire.InMsg{Text: "/btw which branch?"}, want: "*btw:* which branch?", marks: []string{"💭", "✅"},
-			before: func(t *testing.T, _ *server, dir, _ string) {
-				if err := statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "stop"), ""); err != nil {
-					t.Fatal(err)
-				}
-			}},
+			before: write("stop", "")},
 		{name: "while a hold is open", msg: wire.InMsg{Text: "/btw which branch?"}, want: "*btw:* which branch?", marks: []string{"💭", "✅"},
-			before: func(_ *testing.T, s *server, _, group string) {
-				s.onMessage(wire.InMsg{Chat: group, ID: "H", Text: "/hold"})
-			}},
+			before: hold},
 		{name: "at a full reaction cap the closing mark still goes", msg: wire.InMsg{Text: "/btw which branch?"}, want: "*btw:* which branch?", marks: []string{"✅"},
 			before: func(_ *testing.T, s *server, _, group string) {
 				s.orders.PerHour = 0
@@ -105,19 +109,11 @@ func TestSideQuestion(t *testing.T) {
 
 		{name: "the word alone", msg: wire.InMsg{Text: "/btw "}, want: `/btw: write the question after the word, like "/btw which branch is this on?"`},
 		{name: "another harness", msg: wire.InMsg{Text: "/btw which branch?"}, want: "/btw: not yet for Codex",
-			before: func(t *testing.T, _ *server, dir, _ string) {
-				if err := statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "harness"), "Codex\n"); err != nil {
-					t.Fatal(err)
-				}
-			}},
+			before: write("harness", "Codex\n")},
 		{name: "no conversation yet", msg: wire.InMsg{Text: "/btw which branch?"}, want: "/btw: this session has no conversation yet.",
 			marks: []string{"💭", ""}, before: remove("harness-id")},
 		{name: "a conversation with no file", msg: wire.InMsg{Text: "/btw which branch?"}, want: "/btw: walkie cannot find this session's conversation.",
-			marks: []string{"💭", ""}, before: func(t *testing.T, _ *server, dir, _ string) {
-				if err := statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "harness-id"), "gone-456\n"); err != nil {
-					t.Fatal(err)
-				}
-			}},
+			marks: []string{"💭", ""}, before: write("harness-id", "gone-456\n")},
 		{name: "no claude on the PATH", msg: wire.InMsg{Text: "/btw which branch?"}, want: "/btw: claude is not on this session's PATH.",
 			marks: []string{"💭", ""}, before: remove("path")},
 		{name: "claude fails", body: "echo 'no login' >&2; exit 1", msg: wire.InMsg{Text: "/btw which branch?"}, want: "/btw: could not answer: no login", marks: []string{"💭", ""}},
@@ -132,6 +128,15 @@ func TestSideQuestion(t *testing.T) {
 		{name: "a voice note is an order", msg: wire.InMsg{Text: "/btw what is this?", Voice: bytes}},
 		{name: "a file is an order", msg: wire.InMsg{Text: "/btw what is this?", Attachment: &wire.Attachment{Kind: "document", Name: "a.txt"}}},
 		{name: "a reaction goes to the agent", msg: wire.InMsg{Text: "/btw what is this?", Kind: "reaction", Target: "SENT1"}},
+
+		{name: "a bare ? asks for the status", msg: wire.InMsg{Text: " ? "}, want: "*btw:* status", marks: []string{"💭", "✅"}},
+		{name: "a bare ? while the session is paused", msg: wire.InMsg{Text: "?"}, want: "*btw:* status", marks: []string{"💭", "✅"}, before: write("stop", "")},
+		{name: "a bare ? while a hold is open", msg: wire.InMsg{Text: "?"}, want: "*btw:* status", marks: []string{"💭", "✅"}, before: hold},
+		{name: "a bare ? goes to an agent of another harness", msg: wire.InMsg{Text: "?"}, before: write("harness", "Codex\n")},
+		{name: "a bare ? goes to an agent of an unknown harness", msg: wire.InMsg{Text: "?"}, before: remove("harness")},
+		{name: "a ? as a swipe-reply goes to the agent", msg: wire.InMsg{Text: "?", Quoted: "SENT1"}},
+		{name: "a forwarded ? goes to the agent", msg: wire.InMsg{Text: "?", Forwarded: true}},
+		{name: "a ? under a photo goes to the agent", msg: wire.InMsg{Text: "?", Image: bytes}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, wa, dir, g := helpRig(t, "Claude Code")
@@ -181,19 +186,21 @@ func TestSideQuestion(t *testing.T) {
 		})
 	}
 
-	t.Run("in the Announcement a copy of the dispatcher answers", func(t *testing.T) {
-		s, wa, dir, ws := announcementGroupRig(t)
-		s.background = func(f func()) { f() }
-		giveClaude(t, dir, 2, echoQuestion)
-		s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "Q", Text: "/btw which branch?"})
-		sendQueued(t, s, ws.Announcement)
-		if got := lastLine(wa); got != "text "+ws.Announcement+" *btw:* which branch?" {
-			t.Fatalf("reply %q", got)
-		}
-		if one, two := readQueue(t, dir, 1), readQueue(t, dir, 2); len(one)+len(two) != 0 {
-			t.Fatalf("queued %+v and %+v", one, two)
-		}
-	})
+	for text, asked := range map[string]string{"/btw which branch?": "which branch?", "?": "status"} {
+		t.Run("in the Announcement a copy of the dispatcher answers "+text, func(t *testing.T) {
+			s, wa, dir, ws := announcementGroupRig(t)
+			s.background = func(f func()) { f() }
+			giveClaude(t, dir, 2, echoQuestion)
+			s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "Q", Text: text})
+			sendQueued(t, s, ws.Announcement)
+			if got := lastLine(wa); got != "text "+ws.Announcement+" *btw:* "+asked {
+				t.Fatalf("reply %q", got)
+			}
+			if one, two := readQueue(t, dir, 1), readQueue(t, dir, 2); len(one)+len(two) != 0 {
+				t.Fatalf("queued %+v and %+v", one, two)
+			}
+		})
+	}
 
 	t.Run("an Announcement with no dispatcher stays silent", func(t *testing.T) {
 		s, wa, dir, ws := announcementGroupRig(t)
@@ -309,8 +316,10 @@ func TestSideQuestion(t *testing.T) {
 `+echoQuestion)
 		s.onMessage(wire.InMsg{Chat: g, ID: "Q1", Text: "/btw first"})
 		s.onMessage(wire.InMsg{Chat: g, ID: "Q2", Text: "/btw second"})
+		s.onMessage(wire.InMsg{Chat: g, ID: "S2", Text: "?"})
 		sendQueued(t, s, g)
-		if got := wa.sentLines(); !slices.Equal(got, []string{"text " + g + " /btw: still answering the last one; send this again after it."}) {
+		refused := "text " + g + " /btw: still answering the last one; send this again after it."
+		if got := wa.sentLines(); !slices.Equal(got, []string{refused, refused}) {
 			t.Fatalf("while the first runs: %q", got)
 		}
 		if err := os.WriteFile(filepath.Join(bin, "go"), nil, 0o600); err != nil {

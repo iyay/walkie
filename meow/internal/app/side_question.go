@@ -59,11 +59,36 @@ func sideQuestionWord(m wire.InMsg) (string, bool) {
 	return strings.TrimSpace(text[end:]), strings.EqualFold(text[:end], "/btw")
 }
 
+// statusWord says whether a message is a bare "?".
+func statusWord(m wire.InMsg) bool {
+	return typedAlone(m) && strings.TrimSpace(m.Text) == "?"
+}
+
+// catchStatusQuestion answers a bare "?" as if the user had typed "/btw status". Only a Claude Code
+// conversation can be copied, so it leaves the "?" of any other session to the agent.
+func (s *server) catchStatusQuestion(n int, m wire.InMsg) bool {
+	if s.harnessOf(n) != "Claude Code" {
+		return false
+	}
+	s.mu.Lock()
+	account, _ := s.wa.Self()
+	s.mu.Unlock()
+	// This "?" is never routed, so nothing else keeps the status tip from a user who knows it.
+	delivery.NoteOnboardingUse(s.dir, account, "status")
+	s.catchSideQuestion(n, m, "status")
+	return true
+}
+
+// harnessOf is the harness session n runs, by its full name.
+func (s *server) harnessOf(n int) string {
+	return installer.CanonicalHarness(strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(s.dir, n), "harness")))
+}
+
 // catchSideQuestion answers a /btw for session n from a copy of its conversation, or says why it
 // cannot. The copy works in the background: the agent and the next messages do not wait for it.
 func (s *server) catchSideQuestion(n int, m wire.InMsg, question string) {
 	refuse := func(why string) { s.replyToSideQuestion(m.Chat, "/btw: "+why, nil) }
-	harness := installer.CanonicalHarness(strings.TrimSpace(statedir.SessionFile(statedir.SessionDir(s.dir, n), "harness")))
+	harness := s.harnessOf(n)
 	switch {
 	case harness != "Claude Code":
 		refuse("not yet for " + brief.OrUnknown(harness))

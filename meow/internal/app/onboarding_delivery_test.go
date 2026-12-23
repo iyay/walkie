@@ -360,6 +360,7 @@ func TestOnboardingFeatureUseHidesTheTips(t *testing.T) {
 		control string
 	}{
 		{"status", wire.InMsg{Kind: "message", Text: "?"}, "status", "photo"},
+		{"status from a copy", wire.InMsg{Kind: "message", Text: "?"}, "status", "photo"},
 		{"photo", wire.InMsg{Kind: "message", Text: "look", Image: func(context.Context) ([]byte, error) { return nil, nil }}, "photo", "status"},
 		{"voice", wire.InMsg{Kind: "message", Voice: func(context.Context) ([]byte, error) { return nil, nil }}, "voice", "status"},
 		{"document", wire.InMsg{Kind: "message", Text: "read it", Attachment: &wire.Attachment{Kind: "document", Name: "report.pdf"}}, "document", "status"},
@@ -371,6 +372,11 @@ func TestOnboardingFeatureUseHidesTheTips(t *testing.T) {
 				// prove nothing.
 				statedir.WriteFile(filepath.Join(dir, "transcriber"), "say-it\n")
 			}
+			if tc.name == "status from a copy" {
+				// Claude Code's "?" never becomes a routed item, so its use shows only here.
+				statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "harness"), "Claude Code\n")
+				s.background = func(f func()) { f() }
+			}
 			// A binding on another group, so this session's group is still unspent and the
 			// lookup really lists the catalog.
 			user, _ := s.wa.Self()
@@ -380,6 +386,9 @@ func TestOnboardingFeatureUseHidesTheTips(t *testing.T) {
 			m := tc.msg
 			m.ID, m.Chat, m.Time = "USE-"+tc.name, g, time.Now().Unix()
 			s.onMessage(m)
+			if tc.name == "status from a copy" && len(readQueue(t, dir, 1)) != 0 {
+				t.Fatal("the agent got the \"?\", so no copy was asked")
+			}
 			r := s.handle(wire.Request{Cmd: "onboarding", To: "1"})
 			if !r.OK {
 				t.Fatal(r.Error)
