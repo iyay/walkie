@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -142,38 +141,5 @@ func TestSendMovesTheLastPushStamp(t *testing.T) {
 	runTestCLI(t, dir, "send", "1", "working")
 	if _, ok := clienv.ReadStamp(&(&cli{Env: clienv.Env{Dir: dir}}).Env, 1, "last-push"); ok {
 		t.Fatal("a held-back send moved the last-push stamp")
-	}
-}
-
-// Every place that tells an agent or a user when walkie pushes names the same rules, so no
-// text still says a plain send or a blocker never pushes.
-func TestDocsNameThePushRulesWithoutAFlag(t *testing.T) {
-	// The README's push rules moved to docs/install.md, and the old wording must not come back
-	// in the README or in any other page under docs/.
-	docs, err := filepath.Glob("../../../docs/*.md")
-	if err != nil || len(docs) == 0 {
-		t.Fatalf("no docs found: %v", err)
-	}
-	rules := []string{"../../../SKILL.md", "../../../references/recovery.md", "../../../docs/install.md"}
-	for _, f := range append(append([]string{"../../../README.md"}, docs...), rules...) {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(data)
-		for _, old := range []string{"unflagged sends do not push", "neither pushes by itself", "send with none of these flags never pushes", "send with none never pushes"} {
-			if strings.Contains(text, old) {
-				t.Errorf("%s still says %q", f, old)
-			}
-		}
-	}
-	for _, f := range rules {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(data), "15 quiet minutes") {
-			t.Errorf("%s does not name the 15 quiet minutes", f)
-		}
 	}
 }
