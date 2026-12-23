@@ -36,7 +36,7 @@ type QuietCarrier interface {
 // A reaction or a swipe-reply also names the message it is on, so an answer is never read
 // against the wrong question.
 func ReplyLine(item delivery.Routed, rec delivery.Record) string {
-	text := OneLineText(rec.Text)
+	text := MarkScheduled(item, OneLineText(rec.Text))
 	switch {
 	case item.Kind == "REACTION" && item.Target != "":
 		text += " on " + item.Target
@@ -53,6 +53,22 @@ func ReplyLine(item delivery.Routed, rec delivery.Record) string {
 		kind += "-FYI"
 	}
 	return fmt.Sprintf("%s | %s | %s | %s", kind, rec.Source, at, text)
+}
+
+// MarkScheduled adds to a text when the user wrote it, if they scheduled the message. The agent
+// may have asked something after that, and the text is no answer to it.
+func MarkScheduled(item delivery.Routed, text string) string {
+	if item.Written == 0 {
+		return text
+	}
+	written := time.Unix(item.Written, 0)
+	layout := "15:04"
+	if written.Format(time.DateOnly) != time.Unix(item.Time, 0).Format(time.DateOnly) {
+		layout = "2006-01-02 15:04"
+	}
+	// A photo's tag stays in front, where the agent looks for it.
+	tag := delivery.MediaTag.FindString(text)
+	return strings.TrimSpace(strings.TrimSpace(tag) + " [scheduled, written " + written.Format(layout) + "] " + text[len(tag):])
 }
 
 // lineBreaks turns every line break into the two characters \n, so a reply always prints as

@@ -210,3 +210,26 @@ func TestRouteKeepsTheQuotedMessage(t *testing.T) {
 		t.Fatalf("routed %+v, want one ORDER quoting Q1", got)
 	}
 }
+
+// The agent sees when the user wrote a scheduled message. A "?" asks about now, whenever it was
+// written, so it says nothing of that.
+func TestRouteKeepsWhenAScheduledMessageWasWritten(t *testing.T) {
+	const group = "120363000000000001@g.us"
+	st := SessionState{Group: map[string]int{group: 1}}
+	for _, tc := range []struct {
+		text      string
+		forwarded bool
+		kind      string
+		want      int64
+	}{
+		{"lanjut", false, "ORDER", 500},
+		{"lanjut", true, "REFERENCE", 500},
+		{"?", false, "STATUS", 0},
+	} {
+		got := Route(st, wire.InMsg{Kind: "message", Chat: group, ID: "M1", Text: tc.text, Time: 900, Written: 500, Forwarded: tc.forwarded})
+		one(t, got, 1, tc.kind, tc.text)
+		if got[0].Written != tc.want || got[0].Time != 900 {
+			t.Errorf("%s: written %d at %d, want %d at 900", tc.kind, got[0].Written, got[0].Time, tc.want)
+		}
+	}
+}

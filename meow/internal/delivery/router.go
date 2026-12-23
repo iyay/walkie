@@ -127,6 +127,9 @@ func Route(st SessionState, m wire.InMsg) []Routed {
 			kind = "REFERENCE"
 		}
 		r := Routed{Attachment: m.Attachment, N: n, Chat: m.Chat, Kind: kind, ID: m.ID, Time: m.Time, Text: m.Text, Forwarded: m.Forwarded}
+		if kind != "STATUS" {
+			r.Written = m.Written
+		}
 		if kind == "REACTION" {
 			r.Target = m.Target
 		} else {

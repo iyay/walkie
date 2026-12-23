@@ -18,6 +18,9 @@ type Routed struct {
 	ID   string `json:"id"`
 	Time int64  `json:"time,omitempty"`
 	Text string `json:"text,omitempty"`
+	// Written is when the user wrote a message they scheduled, and 0 for every other item. Time
+	// is then when it was due.
+	Written int64 `json:"written,omitempty"`
 	// Target is the message a reaction is on.
 	Target string `json:"target,omitempty"`
 	// Quoted is the message a swipe-reply quotes, so the agent knows which question it answers.
