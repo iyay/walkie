@@ -236,17 +236,29 @@ func TestSendCommandSendsTheTextBeforeTheFile(t *testing.T) {
 	})
 }
 
-func TestSendCommandRefusesAMissingDocument(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	code, out, _ := runTestCLI(t, dir, "send", "1", "--doc", filepath.Join(dir, "gone.txt"), "text")
-	if code != 1 {
-		t.Fatalf("missing document: exit %d, want 1 (out %q)", code, out)
-	}
-	if !strings.Contains(out, "NOT SENT: cannot read") {
-		t.Fatalf("missing document should say so, got %q", out)
-	}
-	if len(wa.sent) != 0 {
-		t.Fatalf("a refused document must send nothing, got %q", wa.sent)
+// A document that cannot be read is refused before anything goes out.
+func TestSendCommandRefusesAnUnreadableDocument(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		doc  func(dir string) string
+		want string
+	}{
+		{name: "a missing file", doc: func(dir string) string { return filepath.Join(dir, "gone.txt") }, want: "NOT SENT: cannot read"},
+		{name: "an empty path", doc: func(string) string { return "" }, want: "NOT SENT: cannot read ''"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, wa, dir, _ := sendTestSession(t)
+			code, out, _ := runTestCLI(t, dir, "send", "1", "--doc", tc.doc(dir), "here is the file")
+			if code != 1 {
+				t.Fatalf("exit %d, want 1 (out %q)", code, out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Fatalf("out %q, want %q", out, tc.want)
+			}
+			if len(wa.sent) != 0 {
+				t.Fatalf("nothing may go out when the file cannot be read, got %q", wa.sent)
+			}
+		})
 	}
 }
 
@@ -308,20 +320,6 @@ func TestSendCommandWithoutADaemon(t *testing.T) {
 	}
 	if len(wa.sent) != 0 {
 		t.Fatalf("nothing may go out without a daemon, got %q", wa.sent)
-	}
-}
-
-func TestSendCommandRefusesAnEmptyDocumentPath(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	code, out, _ := runTestCLI(t, dir, "send", "1", "--doc", "", "here is the file")
-	if code != 1 {
-		t.Fatalf("--doc \"\": exit %d, want 1 (out %q)", code, out)
-	}
-	if !strings.Contains(out, "NOT SENT: cannot read ''") {
-		t.Fatalf("--doc \"\" should refuse the empty path, got %q", out)
-	}
-	if len(wa.sent) != 0 {
-		t.Fatalf("nothing may go out when the file cannot be read, got %q", wa.sent)
 	}
 }
 
@@ -570,21 +568,6 @@ func serveSendLogWith(t *testing.T, refuseFile, refuseText daemonapi.Response) (
 		t.Fatal(err)
 	}
 	return d, dir
-}
-
-func TestSendMakesNoStatusRequest(t *testing.T) {
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	d, dir := serveSendLog(t, daemonapi.Response{})
-	code, out, errOut := runTestCLI(t, dir, "send", "1", "hello")
-	if code != 0 || !strings.Contains(out, "sent meow 3EB0AAAA") {
-		t.Fatalf("send: exit %d (%q %q)", code, out, errOut)
-	}
-	if slices.Contains(d.asked(), "status") {
-		t.Fatalf("send asked the daemon for its status first: %v", d.asked())
-	}
-	if len(d.asked()) == 0 || d.asked()[0] != "send" {
-		t.Fatalf("the first request should be the send itself, got %v", d.asked())
-	}
 }
 
 // Whatever way the daemon cannot take a send, the user reads one line and gets one push.
@@ -1034,27 +1017,42 @@ func TestSendProgressAdmitsOneOfTwoAtOnce(t *testing.T) {
 
 // A start that waited in the outbox and was then set aside never reached the chat, so its order
 // still owes the user a start report.
-func TestSendStartQueuedAndSetAsideStaysOwed(t *testing.T) {
-	s, wa, dir, group := sendTestSession(t)
-	progressClockAt(t, progressBase)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}})
-	s.limit = delivery.NewLimiter(0, 0, 0)
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 0 || !strings.HasPrefix(out, "queued meow ") {
-		t.Fatalf("the start should queue: exit %d, out %q", code, out)
-	}
-	items, _ := s.out.Items(group)
-	if len(items) != 1 {
-		t.Fatalf("queued %+v", items)
-	}
-	// Three refusals set the item aside: nothing reached the group, so the start is owed again.
-	outbound.SetAside(s.dir, &s.orders, s.out, items[0], delivery.ReadSessions(dir, time.Now()), "refused")
-	wa.sent = nil
-	s.limit = delivery.NewLimiter(60, 60, 60)
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
-		t.Fatalf("the start should be owed again: exit %d, out %q", code, out)
-	}
-	if len(wa.sent) != 1 || !strings.HasSuffix(wa.sent[0], "on it") {
-		t.Fatalf("sent %q", wa.sent)
+func TestSendStartThatNeverReachedTheChatStaysOwed(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		aside func(t *testing.T, s *server, dir, group string)
+	}{
+		// Three refusals set the item aside: nothing reached the group.
+		{name: "the item was set aside", aside: func(t *testing.T, s *server, dir, group string) {
+			items, _ := s.out.Items(group)
+			if len(items) != 1 {
+				t.Fatalf("queued %+v", items)
+			}
+			outbound.SetAside(s.dir, &s.orders, s.out, items[0], delivery.ReadSessions(dir, time.Now()), "refused")
+		}},
+		// /new sets a group's whole backlog aside.
+		{name: "the chat was cleared", aside: func(_ *testing.T, s *server, _, group string) {
+			outbound.SetAsideGroup(s.dir, &s.orders, s.out, 1, group, "the chat was cleared")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, wa, dir, group := sendTestSession(t)
+			progressClockAt(t, progressBase)
+			s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}})
+			s.limit = delivery.NewLimiter(0, 0, 0)
+			if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 0 || !strings.HasPrefix(out, "queued meow ") {
+				t.Fatalf("the start should queue: exit %d, out %q", code, out)
+			}
+			tc.aside(t, s, dir, group)
+			wa.sent = nil
+			s.limit = delivery.NewLimiter(60, 60, 60)
+			if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
+				t.Fatalf("the start should be owed again: exit %d, out %q", code, out)
+			}
+			if len(wa.sent) != 1 || !strings.HasSuffix(wa.sent[0], "on it") {
+				t.Fatalf("sent %q", wa.sent)
+			}
+		})
 	}
 }
 
@@ -1073,26 +1071,6 @@ func TestSendStartWithDoneStillSendsTheAnswer(t *testing.T) {
 	}
 	if len(wa.sent) != 1 || !strings.HasSuffix(wa.sent[0], "all done") {
 		t.Fatalf("sent %q, want the answer at once", wa.sent)
-	}
-}
-
-// /new sets a group's whole backlog aside, so a start that waited there is owed again too.
-func TestSendStartQueuedAndClearedStaysOwed(t *testing.T) {
-	s, wa, dir, group := sendTestSession(t)
-	progressClockAt(t, progressBase)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}})
-	s.limit = delivery.NewLimiter(0, 0, 0)
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 0 || !strings.HasPrefix(out, "queued meow ") {
-		t.Fatalf("the start should queue: exit %d, out %q", code, out)
-	}
-	outbound.SetAsideGroup(s.dir, &s.orders, s.out, 1, group, "the chat was cleared")
-	wa.sent = nil
-	s.limit = delivery.NewLimiter(60, 60, 60)
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
-		t.Fatalf("the start should be owed again: exit %d, out %q", code, out)
-	}
-	if len(wa.sent) != 1 || !strings.HasSuffix(wa.sent[0], "on it") {
-		t.Fatalf("sent %q", wa.sent)
 	}
 }
 

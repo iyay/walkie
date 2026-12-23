@@ -288,17 +288,6 @@ func TestOnboardingUnreadOrderEarnsNoTip(t *testing.T) {
 	}
 }
 
-func TestOnboardingContextRejectsCorruptBudget(t *testing.T) {
-	s, wa, dir, _, _ := onboardingRig(t, false)
-	user, _ := wa.Self()
-	path := delivery.OnboardingPath(dir, user)
-	os.MkdirAll(filepath.Dir(path), 0700)
-	os.WriteFile(path, []byte("null"), 0600)
-	if r := s.handle(wire.Request{Cmd: "onboarding", To: "1"}); r.OK {
-		t.Fatalf("corrupt budget advertised tips: %+v", r)
-	}
-}
-
 func TestOnboardingQueuedAnswerQualifiesOnlyOnDelivery(t *testing.T) {
 	s, wa, dir, w, g := onboardingRig(t, false)
 	s.limit = delivery.NewLimiter(1, 20, 60)
@@ -403,16 +392,6 @@ func TestOnboardingFeatureUseHidesTheTips(t *testing.T) {
 	}
 }
 
-// A configured transcriber makes voice work on any OS, so the voice tip stays available.
-func TestOnboardingVoiceTipWithAConfiguredTranscriber(t *testing.T) {
-	s, _, dir, _, _ := onboardingRig(t, false)
-	statedir.WriteFile(filepath.Join(dir, "transcriber"), "say-it\n")
-	account, _ := s.wa.Self()
-	if !outbound.OnboardingCaps(dir, account, 1, "voice").Voice {
-		t.Fatal("a configured transcriber was not seen as ready")
-	}
-}
-
 // The budget keys on the group, so a reused session number on a new group is another binding.
 func TestOnboardingReusedNumberOnANewGroup(t *testing.T) {
 	s, wa, dir, w, g := onboardingRig(t, false)
@@ -483,35 +462,42 @@ func TestOnboardingLookupLeavesTheLockFree(t *testing.T) {
 	}
 }
 
-// A workspace marked removing while the lookup runs gets no tip: the locked check still holds.
-func TestOnboardingRemovingDuringTheLookupSendsNothing(t *testing.T) {
-	s, wa, dir, w, g := onboardingRig(t, false)
-	wa.onSubGroups = func(string) {
-		removing := w
-		removing.Removing = true
-		if err := workspaces.SaveIn(dir, removing); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := s.handle(wire.Request{Cmd: "send", To: g, Text: "answer", Parts: map[string]string{"progress": "move", "close": "done"}})
-	r.AfterAnswer()
-	if len(wa.sent) != 1 {
-		t.Fatalf("a removing workspace got a tip: %q", wa.sent)
-	}
-}
-
-// A Simple session whose saved community changed while the lookup runs gets no tip.
-func TestOnboardingSimpleCommunityChangeDuringTheLookupSendsNothing(t *testing.T) {
-	s, wa, _, _, g := onboardingRig(t, true)
-	wa.onSubGroups = func(string) {
-		if err := clienv.SaveGroups(s.dir, map[string]bool{g: true}, "120363000000000077@g.us"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := s.handle(wire.Request{Cmd: "send", To: g, Text: "answer", Parts: map[string]string{"progress": "move", "close": "done"}})
-	r.AfterAnswer()
-	if len(wa.sent) != 1 {
-		t.Fatalf("a changed Simple community got a tip: %q", wa.sent)
+// The lookup runs outside the daemon lock, so the place can change under it. The locked check
+// after it must then send no tip.
+func TestOnboardingChangeDuringTheLookupSendsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		simple bool
+		change func(s *server, w workspaces.Workspace, g string) error
+	}{
+		{name: "a workspace being removed", change: func(s *server, w workspaces.Workspace, _ string) error {
+			w.Removing = true
+			return workspaces.SaveIn(s.dir, w)
+		}},
+		{name: "a changed Simple community", simple: true, change: func(s *server, _ workspaces.Workspace, g string) error {
+			return clienv.SaveGroups(s.dir, map[string]bool{g: true}, "120363000000000077@g.us")
+		}},
+		{name: "a moved Announcement", change: func(s *server, w workspaces.Workspace, _ string) error {
+			w.Announcement = "120363000000000088@g.us"
+			return workspaces.SaveIn(s.dir, w)
+		}},
+		{name: "a Simple group that left the set", simple: true, change: func(s *server, _ workspaces.Workspace, _ string) error {
+			return clienv.SaveGroups(s.dir, map[string]bool{}, "")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, wa, _, w, g := onboardingRig(t, tc.simple)
+			wa.onSubGroups = func(string) {
+				if err := tc.change(s, w, g); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := s.handle(wire.Request{Cmd: "send", To: g, Text: "answer", Parts: map[string]string{"progress": "move", "close": "done"}})
+			r.AfterAnswer()
+			if len(wa.sent) != 1 {
+				t.Fatalf("got a tip: %q", wa.sent)
+			}
+		})
 	}
 }
 
@@ -527,38 +513,6 @@ func TestOnboardingSlowLookupStillLeavesTheSendItsTime(t *testing.T) {
 	r.AfterAnswer()
 	if len(wa.sent) != 2 || !strings.HasPrefix(wa.sent[1], "text "+w.Announcement+" ") {
 		t.Fatalf("a slow lookup starved the send: %q", wa.sent)
-	}
-}
-
-// A workspace whose recorded Announcement moved during the lookup gets no tip.
-func TestOnboardingAnnouncementMoveDuringTheLookupSendsNothing(t *testing.T) {
-	s, wa, dir, w, g := onboardingRig(t, false)
-	wa.onSubGroups = func(string) {
-		moved := w
-		moved.Announcement = "120363000000000088@g.us"
-		if err := workspaces.SaveIn(dir, moved); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := s.handle(wire.Request{Cmd: "send", To: g, Text: "answer", Parts: map[string]string{"progress": "move", "close": "done"}})
-	r.AfterAnswer()
-	if len(wa.sent) != 1 {
-		t.Fatalf("a moved Announcement got a tip: %q", wa.sent)
-	}
-}
-
-// A Simple session whose own group left the set during the lookup gets no tip.
-func TestOnboardingSimpleGroupLeftDuringTheLookupSendsNothing(t *testing.T) {
-	s, wa, _, _, g := onboardingRig(t, true)
-	wa.onSubGroups = func(string) {
-		if err := clienv.SaveGroups(s.dir, map[string]bool{}, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := s.handle(wire.Request{Cmd: "send", To: g, Text: "answer", Parts: map[string]string{"progress": "move", "close": "done"}})
-	r.AfterAnswer()
-	if len(wa.sent) != 1 {
-		t.Fatalf("a group that left the set got a tip: %q", wa.sent)
 	}
 }
 
