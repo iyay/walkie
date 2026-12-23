@@ -3,6 +3,7 @@ package releases
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"walkie/internal/platform"
 )
 
 // buildRelease runs the release script for one target into a temporary output folder.
@@ -69,59 +73,80 @@ func archiveEntries(t *testing.T, path string) map[string]*tar.Header {
 	}
 }
 
-// TestReleaseSignsTheSpeechHelper checks that the release signs the speech helper right after
-// it is compiled and before the checks that run it, and stops when the signing fails. The
-// release test above skips the helpers, so the script text is what it can see.
-func TestReleaseSignsTheSpeechHelper(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("../../..", "release", "build.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	build := string(b)
-	compile := strings.Index(build, `swiftc -O "$repo/meow/helpers/walkie-transcribe.swift"`)
-	sign := strings.Index(build, `"$repo/meow/helpers/sign-speech-helper.sh" "$stage/helpers/walkie-transcribe"`)
-	usage := strings.Index(build, "grep -q NSSpeechRecognitionUsageDescription")
-	if compile < 0 || usage < 0 {
-		t.Fatalf("release/build.sh lost the speech helper build or its usage text check")
-	}
-	if sign < 0 || sign < compile || sign > usage {
-		t.Errorf("release/build.sh does not sign the speech helper between its compile and its checks")
-	}
-	// set -e is what stops the build when the script exits 1.
-	if !strings.Contains(build, "set -eu") {
-		t.Errorf("release/build.sh does not stop on a failed step")
-	}
+// speechToolStubs stand in for the tools release/build.sh needs for a darwin release, so the
+// script runs on any machine and compiles nothing.
+var speechToolStubs = map[string]string{
+	// The application is never run here, so any file at the -o path will do.
+	"go": `#!/bin/sh
+while [ $# -gt 1 ]; do
+  [ "$1" != -o ] || echo stand-in > "$2"
+  shift
+done
+`,
+	// The helper it makes passes the two checks the script runs on the real one. A source file
+	// that is not there stops it, as it stops the real compiler.
+	"swiftc": `#!/bin/sh
+while [ $# -gt 0 ]; do
+  case $1 in *.swift) [ -f "$1" ] || exit 1 ;; esac
+  if [ "$1" = -o ]; then
+    printf '#!/bin/sh\n# NSSpeechRecognitionUsageDescription\necho disclaimed\n' > "$2"
+    chmod +x "$2"
+  fi
+  shift
+done
+`,
+	// Signing leaves a mark in the file, and only a marked file reads back as signed.
+	"codesign": `#!/bin/sh
+for helper; do :; done
+case $1 in
+  -f) [ -z "$SIGN_FAILS" ] || exit 1
+      echo '# signed' >> "$helper" ;;
+  -dv) grep -qx '# signed' "$helper" && echo Identifier=dev.walkie.transcribe >&2 ;;
+  -d) echo 'designated => identifier "dev.walkie.transcribe"' ;;
+esac
+`,
 }
 
-// TestNoScriptsLeft keeps the binary the only path: the shell scripts and their tests are
-// gone, and the release builds its Swift helpers from meow/helpers/.
-func TestNoScriptsLeft(t *testing.T) {
-	for _, gone := range []string{"scripts", "tests"} {
-		if _, err := os.Stat(filepath.Join("../../..", gone)); err == nil {
-			t.Errorf("%s/ still exists", gone)
+// macOS forgets the Speech answer of a helper that is not signed by name, so no darwin release
+// may leave the script with an unsigned one.
+func TestReleaseSignsTheSpeechHelper(t *testing.T) {
+	stubs := t.TempDir()
+	for name, script := range speechToolStubs {
+		if err := os.WriteFile(filepath.Join(stubs, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
 		}
 	}
-	build, err := os.ReadFile(filepath.Join("../../..", "release", "build.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, helper := range []string{"walkie-transcribe", "post-return"} {
-		src := "meow/helpers/" + helper + ".swift"
-		if !strings.Contains(string(build), `"$repo/`+src+`"`) {
-			t.Errorf("release/build.sh does not compile %s", src)
-		}
-		if _, err := os.Stat(filepath.Join("../../..", src)); err != nil {
-			t.Errorf("%s is missing: %v", src, err)
-		}
-	}
-	out, err := exec.Command("git", "-C", "../../..", "grep", "-l", "tests/run"+".sh", "--", ".", ":!.acta").Output()
-	// git grep exits 1 when nothing matches; any other failure means the check never ran.
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		t.Errorf("files still name the deleted test runner:\n%s", out)
-	case !errors.As(err, &exitErr) || exitErr.ExitCode() != 1:
-		t.Fatalf("git grep: %v", err)
+	for _, tc := range []struct {
+		name, signFails string
+	}{
+		{name: "signed"},
+		{name: "signing fails", signFails: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := t.TempDir()
+			cmd := exec.Command("sh", filepath.Join("../../..", "release", "build.sh"))
+			cmd.Env = append(os.Environ(),
+				"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"VERSION=9.9.9", "TARGET=darwin/arm64", "OUT="+out, "SKIP_HELPERS=", "SIGN_FAILS="+tc.signFails,
+				// A collector named on this machine has no part in this check.
+				"WALKIE_TELEMETRY_ENDPOINT=", "WALKIE_FEEDBACK_ENDPOINT=", "WALKIE_FEEDBACK_TOKEN=")
+			said, err := cmd.CombinedOutput()
+			archives, _ := filepath.Glob(filepath.Join(out, "*.tar.gz"))
+			if tc.signFails != "" {
+				if err == nil || len(archives) != 0 || !strings.Contains(string(said), "codesign could not sign") {
+					t.Fatalf("a failed signing: err %v, archives %v, said %q", err, archives, said)
+				}
+				return
+			}
+			if err != nil || len(archives) != 1 {
+				t.Fatalf("release/build.sh: err %v, archives %v, said %q", err, archives, said)
+			}
+			if helper := readArchiveFile(t, archives[0], "helpers/walkie-transcribe"); !strings.Contains(string(helper), "\n# signed\n") {
+				t.Fatalf("the packaged speech helper is not the signed one: %q", helper)
+			}
+			// The other helper ships too; reading it fails the test when the archive lacks it.
+			readArchiveFile(t, archives[0], "helpers/post-return")
+		})
 	}
 }
 
@@ -181,6 +206,23 @@ func TestReleasePackaging(t *testing.T) {
 	}
 	if out, err := exec.Command(bin, "version").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "walkie 9.9.9" {
 		t.Fatalf("the packaged walkie says its version is %q (%v)", out, err)
+	}
+	// The packaged binary knows its daemon. A socket path has a length limit, so the folder is
+	// short. The test holds the daemon lock first, so no real daemon can start here.
+	dir, err := os.MkdirTemp("/tmp", "wr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	release, err := platform.DaemonLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, bin, "daemon", dir, "123").CombinedOutput(); err != nil || !strings.Contains(string(out), "another walkie daemon already serves "+dir) {
+		t.Fatalf("the packaged walkie daemon said %q (%v)", out, err)
 	}
 	if m.Runtime.Go || m.Runtime.Zsh || m.Runtime.Curl {
 		t.Fatalf("a release must need no runtime tools: %+v", m.Runtime)

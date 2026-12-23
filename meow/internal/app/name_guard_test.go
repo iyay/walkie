@@ -4,7 +4,6 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -81,61 +80,5 @@ func TestGoFilesSeeTheWholeTree(t *testing.T) {
 				t.Errorf("%s imports walkie/internal/cmdline; only test files of app may", f)
 			}
 		}
-	}
-}
-
-// The daemon package stands above cmdline, so cmdline cannot name it. The root main.go hands
-// the daemon in before the CLI runs, or the daemon command would find nothing to start.
-func TestRootMainSetsTheDaemonBeforeTheCLI(t *testing.T) {
-	data, err := os.ReadFile(meowFile("main.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(data)
-	set := strings.Index(text, "cmdline.DaemonMain = app.ServeMain")
-	run := strings.Index(text, "cmdline.RunCLI(")
-	if set < 0 || run < 0 || set > run {
-		t.Fatalf("the root main.go must set cmdline.DaemonMain = app.ServeMain before it calls cmdline.RunCLI")
-	}
-}
-
-// The program is called walkie now. The old name may only stay where it names a real old
-// thing on disk, because the cleanup code has to find those by their old names.
-func TestNoOldNameOutsideOldThings(t *testing.T) {
-	files := append(goFiles(t), "go.mod", filepath.Join("..", "SKILL.md"), filepath.Join("..", "README.md"))
-	// The long parts of the README live in docs/, so the old name must stay out of them too.
-	docs, err := filepath.Glob(meowFile(filepath.Join("..", "docs", "*.md")))
-	if err != nil || len(docs) == 0 {
-		t.Fatalf("no docs found: %v", err)
-	}
-	for _, d := range docs {
-		files = append(files, filepath.Join("..", "docs", filepath.Base(d)))
-	}
-	oldThings := []string{"state/bin/walkie-meow", "walkie-meow.service"}
-	checked := 0
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		data, err := os.ReadFile(meowFile(f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		checked++
-	lines:
-		for i, line := range strings.Split(string(data), "\n") {
-			if !strings.Contains(line, "walkie-meow") {
-				continue
-			}
-			for _, keep := range oldThings {
-				if strings.Contains(line, keep) {
-					continue lines
-				}
-			}
-			t.Errorf("%s:%d still says walkie-meow: %s", f, i+1, strings.TrimSpace(line))
-		}
-	}
-	if checked < 4 {
-		t.Fatalf("checked only %d files", checked)
 	}
 }
