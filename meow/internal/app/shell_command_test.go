@@ -83,7 +83,7 @@ func allowShell(t *testing.T, dir string) {
 	}
 }
 
-const okReply = "*!* exit 0 · 1.0 s\n```\nok\n```"
+const okReply = "*!* exit 0 · 1.0 s\n> ```ok```"
 
 func TestShellCommand(t *testing.T) {
 	write := func(name, text string) func(*testing.T, *server, *fakeShell, string, string) {
@@ -114,7 +114,7 @@ func TestShellCommand(t *testing.T) {
 		{name: "for pi", msg: wire.InMsg{Text: "!git status"}, before: write("harness", "pi\n"), ran: "git status", want: okReply, marks: ended},
 		{name: "for OpenCode", msg: wire.InMsg{Text: "!git status"}, before: write("harness", "OpenCode\n"), ran: "git status", want: okReply, marks: ended},
 		{name: "120 seconds late", msg: wire.InMsg{Text: "!git status", Time: shellNow.Unix() - 120}, ran: "git status", want: okReply, marks: ended},
-		{name: "changed by the phone", msg: wire.InMsg{Text: "!echo “a”"}, ran: `echo "a"`, want: "*!* exit 0 · 1.0 s\nran: echo \"a\"\n```\nok\n```", marks: ended},
+		{name: "changed by the phone", msg: wire.InMsg{Text: "!echo “a”"}, ran: `echo "a"`, want: "*!* exit 0 · 1.0 s\nran: echo \"a\"\n> ```ok```", marks: ended},
 		{name: "bash cannot start", msg: wire.InMsg{Text: "!git status"}, ran: "git status", want: "!: could not run it: no such shell", marks: []string{"💭", ""},
 			before: func(_ *testing.T, _ *server, f *fakeShell, _, _ string) { f.err = errors.New("no such shell") }},
 
@@ -290,7 +290,7 @@ func runningRig(t *testing.T) (s *server, wa *fakeWA, f *fakeShell, dir, g strin
 
 func TestShellStop(t *testing.T) {
 	const nothing = "!: nothing is running."
-	stopped := "*!* stopped after 1.0 s\n```\nok\n```"
+	stopped := "*!* stopped after 1.0 s\n> ```ok```"
 	for _, c := range []struct {
 		name    string
 		msg     wire.InMsg

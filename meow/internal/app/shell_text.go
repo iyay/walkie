@@ -94,12 +94,8 @@ func shellReply(r launcher.ShellResult, ran string) string {
 	if output == "" {
 		return head
 	}
-	open, end := "\n```\n", "\n```"
-	if strings.Contains(output, "```") {
-		// A fence inside would end the block early.
-		open, end = "\n", ""
-	}
-	return head + open + lastLines(output, r.Dropped, wire.MaxText-utf8.RuneCountInString(head+open+end)) + end
+	head += "\n"
+	return head + lastQuotes(output, r.Dropped, wire.MaxText-utf8.RuneCountInString(head))
 }
 
 // shellEnd is how a command ended and how long it took.
@@ -134,12 +130,13 @@ func plainOutput(output []byte) string {
 	for i, line := range lines {
 		// A progress bar writes over its own line, and a terminal shows only the last state.
 		line = strings.TrimRight(line, "\r")
-		lines[i] = strings.Map(func(r rune) rune {
+		line = strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) && r != '\t' {
 				return -1
 			}
 			return r
 		}, line[strings.LastIndexByte(line, '\r')+1:])
+		lines[i] = strings.TrimRightFunc(line, unicode.IsSpace)
 	}
 	text = strings.Join(lines, "\n")
 	if strings.TrimSpace(text) == "" {
@@ -148,33 +145,60 @@ func plainOutput(output []byte) string {
 	return strings.Trim(text, "\n")
 }
 
-// leftOutRoom is kept free for the line that says how many lines are missing.
-const leftOutRoom = 40
+// quoted is one line of output as the chat shows it: a quote, in letters of one width so columns
+// stay straight. One fence around all lines would show wide gaps on a phone.
+func quoted(line string) string {
+	switch {
+	case line == "":
+		return "" // There is nothing to quote.
+	case strings.Contains(line, "```") || strings.HasPrefix(line, "`") || strings.HasSuffix(line, "`"):
+		// These would mix with the fence.
+		return "> " + line
+	}
+	return "> ```" + line + "```"
+}
 
-// lastLines is the end of text in at most room characters, since errors stand at the end. When
-// something is missing before it, the first line says how many lines. dropped of them were gone
-// before text was made.
-func lastLines(text string, dropped, room int) string {
-	runes := []rune(text)
-	if len(runes) > room || dropped > 0 && len(runes) > room-leftOutRoom {
-		cut := len(runes) - (room - leftOutRoom)
-		// Start at a whole line, unless that would leave out most of what fits.
-		for i := cut - 1; i < cut+room/2; i++ {
-			if runes[i] == '\n' {
-				cut = i + 1
-				break
-			}
+const (
+	// leftOutRoom is kept free for the line that says how many lines are missing.
+	leftOutRoom = 50
+	// quoteRoom is the most that a line needs around its text: the quote, the end of the line, and
+	// the mark of a cut line.
+	quoteRoom = len("> ``````\n") + 1
+)
+
+// lastQuotes is the end of text in at most room characters, each line quoted, since errors stand at
+// the end. When something is missing before it, the first line says how many lines. dropped of them
+// were gone before text was made.
+func lastQuotes(text string, dropped, room int) string {
+	lines := strings.Split(text, "\n")
+	quotes := make([]string, len(lines))
+	for i, line := range lines {
+		quotes[i] = quoted(line)
+	}
+	if all := strings.Join(quotes, "\n"); dropped == 0 && utf8.RuneCountInString(all) <= room {
+		return all
+	}
+	free, first := room-leftOutRoom, len(lines)
+	for ; first > 0; first-- {
+		need := utf8.RuneCountInString(quotes[first-1]) + 1
+		if need > free {
+			break
 		}
-		dropped += strings.Count(string(runes[:cut]), "\n")
-		runes = runes[cut:]
-	} else if dropped == 0 {
-		return text
+		free -= need
 	}
-	switch dropped {
+	shown := quotes[first:]
+	// Start at a whole line, unless that would leave out most of what fits.
+	if first > 0 && free > room/2 {
+		first--
+		line := []rune(lines[first])
+		shown = append([]string{quoted("…" + string(line[len(line)-(free-quoteRoom):]))}, shown...)
+	}
+	switch missing := dropped + first; missing {
 	case 0:
-		return "…\n" + string(runes)
 	case 1:
-		return "… 1 line before this\n" + string(runes)
+		shown = append([]string{"> … 1 line before this"}, shown...)
+	default:
+		shown = append([]string{fmt.Sprintf("> … %d lines before this", missing)}, shown...)
 	}
-	return fmt.Sprintf("… %d lines before this\n%s", dropped, string(runes))
+	return strings.Join(shown, "\n")
 }

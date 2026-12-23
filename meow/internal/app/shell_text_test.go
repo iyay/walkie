@@ -103,23 +103,24 @@ func TestShellReply(t *testing.T) {
 		has  []string
 		not  []string
 	}{
-		{name: "exit 0", r: launcher.ShellResult{Output: []byte("a\n\tb\n"), Took: 1234 * time.Millisecond}, want: "*!* exit 0 · 1.2 s\n```\na\n\tb\n```"},
-		{name: "another exit code", r: launcher.ShellResult{Output: []byte("no\n"), Exit: 7, Took: 14 * time.Second}, want: "*!* exit 7 · 14 s\n```\nno\n```"},
-		{name: "minutes", r: launcher.ShellResult{Output: []byte("ok"), Took: 4*time.Minute + 5*time.Second}, want: "*!* exit 0 · 4 min 5 s\n```\nok\n```"},
+		{name: "exit 0", r: launcher.ShellResult{Output: []byte("a\n\tb\n"), Took: 1234 * time.Millisecond}, want: "*!* exit 0 · 1.2 s\n> ```a```\n> ```\tb```"},
+		{name: "another exit code", r: launcher.ShellResult{Output: []byte("no\n"), Exit: 7, Took: 14 * time.Second}, want: "*!* exit 7 · 14 s\n> ```no```"},
+		{name: "minutes", r: launcher.ShellResult{Output: []byte("ok"), Took: 4*time.Minute + 5*time.Second}, want: "*!* exit 0 · 4 min 5 s\n> ```ok```"},
 		{name: "no output", r: launcher.ShellResult{Output: []byte(" \n\n"), Took: 100 * time.Millisecond}, want: "*!* exit 0 · 0.1 s, no output"},
 		{name: "changed by the phone", ran: "git log --oneline", r: launcher.ShellResult{Took: time.Second}, want: "*!* exit 0 · 1.0 s, no output\nran: git log --oneline"},
-		{name: "stopped", r: launcher.ShellResult{Output: []byte("half\n"), Exit: 143, Took: 14 * time.Second, Cut: errShellStopped}, want: "*!* stopped after 14 s\n```\nhalf\n```"},
+		{name: "stopped", r: launcher.ShellResult{Output: []byte("half\n"), Exit: 143, Took: 14 * time.Second, Cut: errShellStopped}, want: "*!* stopped after 14 s\n> ```half```"},
 		{name: "the limit", r: launcher.ShellResult{Exit: 143, Took: 10 * time.Minute, Cut: context.DeadlineExceeded}, want: "*!* stopped at the 10 minute limit, no output"},
-		{name: "color and other codes", r: launcher.ShellResult{Output: []byte("\x1b[1;31mred\x1b[0m \x1b]0;title\x07x\x00\x08y\r\nend")}, want: "*!* exit 0 · 0.0 s\n```\nred xy\nend\n```"},
-		{name: "a progress line", r: launcher.ShellResult{Output: []byte("10%\r50%\r100%\r\ndone\r")}, want: "*!* exit 0 · 0.0 s\n```\n100%\ndone\n```"},
-		{name: "broken UTF-8", r: launcher.ShellResult{Output: []byte("a\xff\xfeb")}, want: "*!* exit 0 · 0.0 s\n```\na\ufffdb\n```"},
-		{name: "a code fence in it", r: launcher.ShellResult{Output: []byte("```go\nx\n```\n")}, want: "*!* exit 0 · 0.0 s\n```go\nx\n```"},
-		{name: "too long", r: launcher.ShellResult{Output: []byte("first\n" + lines(1000) + "last\n")}, has: []string{" lines before this\n012345678\n", "\nlast\n```"}, not: []string{"first"}},
-		{name: "lines dropped before", r: launcher.ShellResult{Output: []byte("half a line\nlast\n"), Dropped: 41}, want: "*!* exit 0 · 0.0 s\n```\n… 41 lines before this\nhalf a line\nlast\n```"},
-		{name: "one line before", r: launcher.ShellResult{Output: []byte("last\n"), Dropped: 1}, want: "*!* exit 0 · 0.0 s\n```\n… 1 line before this\nlast\n```"},
-		{name: "one line over the limit", r: launcher.ShellResult{Output: []byte("first" + strings.Repeat("é", 5000) + "last")}, has: []string{"```\n…\né", "élast\n```"}, not: []string{"first", "before this"}},
-		{name: "a line over the limit and a short one", r: launcher.ShellResult{Output: []byte("first" + strings.Repeat("é", 5000) + "\nlast")}, has: []string{"```\n…\né", "é\nlast\n```"}, not: []string{"first"}},
-		{name: "a long command", ran: "echo " + strings.Repeat("x", 5000), r: launcher.ShellResult{Output: []byte(lines(1000))}, has: []string{"\nran: echo xxx", "012345678\n```"}},
+		{name: "color and other codes", r: launcher.ShellResult{Output: []byte("\x1b[1;31mred\x1b[0m \x1b]0;title\x07x\x00\x08y\r\nend")}, want: "*!* exit 0 · 0.0 s\n> ```red xy```\n> ```end```"},
+		{name: "a progress line", r: launcher.ShellResult{Output: []byte("10%\r50%\r100%\r\ndone\r")}, want: "*!* exit 0 · 0.0 s\n> ```100%```\n> ```done```"},
+		{name: "broken UTF-8", r: launcher.ShellResult{Output: []byte("a\xff\xfeb")}, want: "*!* exit 0 · 0.0 s\n> ```a\ufffdb```"},
+		{name: "backticks in it", r: launcher.ShellResult{Output: []byte("```go\nx `y` z\n`x` y\ny `x`\n")}, want: "*!* exit 0 · 0.0 s\n> ```go\n> ```x `y` z```\n> `x` y\n> y `x`"},
+		{name: "empty lines and spaces at the end", r: launcher.ShellResult{Output: []byte("a  \n\n \t\n  b\n")}, want: "*!* exit 0 · 0.0 s\n> ```a```\n\n\n> ```  b```"},
+		{name: "too long", r: launcher.ShellResult{Output: []byte("first\n" + lines(1000) + "last\n")}, has: []string{" lines before this\n> ```012345678```\n", "\n> ```last```"}, not: []string{"first"}},
+		{name: "lines dropped before", r: launcher.ShellResult{Output: []byte("half a line\nlast\n"), Dropped: 41}, want: "*!* exit 0 · 0.0 s\n> … 41 lines before this\n> ```half a line```\n> ```last```"},
+		{name: "one line before", r: launcher.ShellResult{Output: []byte("last\n"), Dropped: 1}, want: "*!* exit 0 · 0.0 s\n> … 1 line before this\n> ```last```"},
+		{name: "one line over the limit", r: launcher.ShellResult{Output: []byte("first" + strings.Repeat("é", 5000) + "last")}, has: []string{"s\n> ```…é", "élast```"}, not: []string{"first", "before this"}},
+		{name: "a line over the limit and a short one", r: launcher.ShellResult{Output: []byte("first" + strings.Repeat("é", 5000) + "\nlast")}, has: []string{"s\n> ```…é", "é```\n> ```last```"}, not: []string{"first"}},
+		{name: "a long command", ran: "echo " + strings.Repeat("x", 5000), r: launcher.ShellResult{Output: []byte(lines(1000))}, has: []string{"\nran: echo xxx", "\n> ```012345678```"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := shellReply(tc.r, tc.ran)
@@ -149,11 +150,11 @@ func TestShellReplyCountsWhatItLeavesOut(t *testing.T) {
 	got := shellReply(launcher.ShellResult{Output: []byte(strings.Repeat("012345678\n", 1000)), Dropped: 5}, "")
 	_, rest, _ := strings.Cut(got, "… ")
 	count, _, _ := strings.Cut(rest, " ")
-	shown := strings.Count(got, "012345678\n")
+	shown := strings.Count(got, "012345678")
 	if want := 1005 - shown; count != strconv.Itoa(want) {
 		t.Fatalf("it says %s lines are left out and shows %d of 1005", count, shown)
 	}
-	if shown < 300 {
+	if shown < 200 {
 		t.Fatalf("only %d lines shown, though more fit", shown)
 	}
 }
