@@ -1293,9 +1293,14 @@ func (s *server) onLoggedOut() {
 	s.mu.Lock()
 	delivery.AppendInbox(s.dir, wire.InMsg{Kind: "linkdropped", Time: time.Now().Unix()})
 	err := s.wa.ForgetSession()
+	// With no link WhatsApp cannot tell walkie that the user took a scheduled message back.
+	heldErr := delivery.ForgetScheduled(s.dir)
 	s.mu.Unlock()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "walkie: forget session:", err)
+	}
+	if heldErr != nil {
+		fmt.Fprintln(os.Stderr, "walkie: forget scheduled messages:", heldErr)
 	}
 	s.exit(1)
 }
@@ -1352,7 +1357,9 @@ func (s *server) onMessage(m wire.InMsg) {
 	if s.perms.WasAnswered(m.ID) {
 		return
 	}
-	if s.perms.AnswersPrompt(s.dir, m) || s.answersTypedPrompt(m) {
+	// The user wrote a scheduled message before they could see the prompt that is open now, so it
+	// answers none.
+	if m.Written == 0 && (s.perms.AnswersPrompt(s.dir, m) || s.answersTypedPrompt(m)) {
 		m.Kind = "message"
 		s.mu.Lock()
 		delivery.AppendInbox(s.dir, m)

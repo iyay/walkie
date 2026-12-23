@@ -75,6 +75,9 @@ type InMsg struct {
 	ID         string                                `json:"id,omitempty"`
 	Time       int64                                 `json:"time,omitempty"`
 	Text       string                                `json:"text,omitempty"`
+	// Written is when the user wrote a message they scheduled. Time is then when it was due. It
+	// is 0 for every other message.
+	Written int64 `json:"written,omitempty"`
 	// Target is the id of the message a reaction is on.
 	Target string `json:"target,omitempty"`
 	// Quoted is the stanza id of the message a reply quotes, so a swipe-reply finds its session.

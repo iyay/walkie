@@ -98,18 +98,23 @@ func (r *chatRig) reached() {
 // idle waits until every event put so far is finished, chat workers included.
 func (r *chatRig) idle() {
 	r.t.Helper()
+	waitIdle(r.t, r.in)
+}
+
+func waitIdle(t *testing.T, in *inbound) {
+	t.Helper()
 	deadline := time.After(5 * time.Second)
 	for {
-		r.in.mu.Lock()
-		left, lines := r.in.pending, len(r.in.lines)
-		r.in.mu.Unlock()
+		in.mu.Lock()
+		left, lines := in.pending, len(in.lines)
+		in.mu.Unlock()
 		if left == 0 && lines == 0 {
 			return
 		}
 		select {
-		case <-r.in.changed:
+		case <-in.changed:
 		case <-deadline:
-			r.t.Fatalf("events still pending: %d, chat lines %d", left, lines)
+			t.Fatalf("events still pending: %d, chat lines %d", left, lines)
 		}
 	}
 }

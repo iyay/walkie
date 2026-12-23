@@ -751,6 +751,10 @@ func eventHandler(s *server, cli *whatsmeow.Client, in *inbound, rec *recoveries
 			if v.Recovery {
 				rec.done(v.Name)
 			}
+		case *events.ScheduledMessagePost:
+			chat := v.ChatJID.ToNonAD().String()
+			// On a worker of the chat, since a scheduled photo is downloaded now.
+			in.putChat(chat, true, func() { s.onScheduledPost(cli, chat, v) })
 		case *events.Message:
 			chat := v.Info.Chat.ToNonAD().String()
 			user, lid := s.wa.Self()
@@ -770,6 +774,19 @@ func eventHandler(s *server, cli *whatsmeow.Client, in *inbound, rec *recoveries
 				in.putChat(chat, false, func() { s.onReaction(m) })
 				return
 			}
+			// Only the user's own scheduled message is opened. One of someone else is dropped as it is.
+			if locked := v.Message.GetConditionalRevealMessage(); locked != nil {
+				if !other {
+					in.putChat(chat, false, func() { s.holdScheduled(chat, v.Info, locked) })
+				}
+				return
+			}
+			if p := v.Message.GetProtocolMessage(); p.GetType() == waE2E.ProtocolMessage_MESSAGE_UNSCHEDULE {
+				if !other {
+					in.putChat(chat, false, func() { s.dropScheduled(chat, p.GetKey().GetID()) })
+				}
+				return
+			}
 			// An edit or a delete is not a new order. It goes on as its own kind of item, or is
 			// dropped when it names nothing to change.
 			if kind, target, text, ok := orderChange(v.Message); ok {
@@ -779,29 +796,8 @@ func eventHandler(s *server, cli *whatsmeow.Client, in *inbound, rec *recoveries
 				}
 				return
 			}
-			m := wire.InMsg{Chat: chat, ID: v.Info.ID, Time: v.Info.Timestamp.Unix(), Text: messageText(v.Message), Quoted: quotedID(v.Message), Other: other}
-			for _, ci := range []*waE2E.ContextInfo{v.Message.GetExtendedTextMessage().GetContextInfo(), v.Message.GetImageMessage().GetContextInfo(), v.Message.GetAudioMessage().GetContextInfo(), v.Message.GetVideoMessage().GetContextInfo(), v.Message.GetDocumentMessage().GetContextInfo()} {
-				m.Forwarded = m.Forwarded || ci.GetIsForwarded() || ci.GetForwardingScore() > 0
-			}
-			if img := v.Message.GetImageMessage(); img != nil {
-				m.Text = img.GetCaption()
-				m.Image = func(ctx context.Context) ([]byte, error) { return cli.Download(ctx, img) }
-			}
-			if au := v.Message.GetAudioMessage(); au != nil {
-				m.Voice = func(ctx context.Context) ([]byte, error) { return cli.Download(ctx, au) }
-			}
-			if video := v.Message.GetVideoMessage(); video != nil {
-				m.Text = video.GetCaption()
-				m.Attachment = &wire.Attachment{Kind: "video", MIME: video.GetMimetype()}
-				m.MediaSize = video.GetFileLength()
-				m.Media = func(ctx context.Context) ([]byte, error) { return cli.Download(ctx, video) }
-			}
-			if doc := v.Message.GetDocumentMessage(); doc != nil {
-				m.Text = doc.GetCaption()
-				m.Attachment = &wire.Attachment{Kind: "document", Name: doc.GetFileName(), MIME: doc.GetMimetype()}
-				m.MediaSize = doc.GetFileLength()
-				m.Media = func(ctx context.Context) ([]byte, error) { return cli.Download(ctx, doc) }
-			}
+			m := messageContent(cli, v.Message)
+			m.Chat, m.ID, m.Time, m.Other = chat, v.Info.ID, v.Info.Timestamp.Unix(), other
 			in.putMessage(s, m)
 		}
 	}
@@ -1075,22 +1071,6 @@ func changedText(m *waE2E.Message) string {
 	for _, caption := range []string{m.GetImageMessage().GetCaption(), m.GetVideoMessage().GetCaption(), m.GetDocumentMessage().GetCaption()} {
 		if caption != "" {
 			return caption
-		}
-	}
-	return ""
-}
-
-// quotedID is the stanza id of the message a reply quotes, whatever kind of message the reply is.
-func quotedID(m *waE2E.Message) string {
-	for _, ci := range []*waE2E.ContextInfo{
-		m.GetExtendedTextMessage().GetContextInfo(),
-		m.GetImageMessage().GetContextInfo(),
-		m.GetAudioMessage().GetContextInfo(),
-		m.GetVideoMessage().GetContextInfo(),
-		m.GetDocumentMessage().GetContextInfo(),
-	} {
-		if q := ci.GetStanzaID(); q != "" {
-			return q
 		}
 	}
 	return ""
