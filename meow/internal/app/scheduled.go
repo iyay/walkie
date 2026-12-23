@@ -17,7 +17,8 @@ import (
 
 // WhatsApp gives linked devices a scheduled message at the moment the user schedules it, locked.
 // The user's own devices get the key with it. So walkie opens it, keeps it on disk, and hands it
-// on when WhatsApp says it was posted.
+// on when WhatsApp says it was posted, or a while after its time when no word comes
+// (scheduled_overdue.go).
 
 // scheduledPosted is the status of a scheduled message that WhatsApp did post.
 const scheduledPosted = "SUCCESS"
@@ -77,7 +78,7 @@ func openScheduled(info types.MessageInfo, locked *waE2E.ConditionalRevealMessag
 
 // dropScheduled forgets a message the user took back before its time.
 func (s *server) dropScheduled(chat, id string) {
-	if held, ok := s.heldScheduled(chat, func(m delivery.ScheduledMessage) bool { return m.ID == id }); ok {
+	if held, ok := s.heldScheduled(chat, sameID(id)); ok {
 		s.finishScheduled(held)
 	}
 }
@@ -124,6 +125,10 @@ func (s *server) heldScheduled(chat string, meant func(delivery.ScheduledMessage
 		}
 	}
 	return delivery.ScheduledMessage{}, false
+}
+
+func sameID(id string) func(delivery.ScheduledMessage) bool {
+	return func(m delivery.ScheduledMessage) bool { return m.ID == id }
 }
 
 func (s *server) finishScheduled(held delivery.ScheduledMessage) {

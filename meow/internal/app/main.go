@@ -695,6 +695,7 @@ func eventHandler(s *server, cli *whatsmeow.Client, in *inbound, rec *recoveries
 	refused := &linkRefusal{}
 	return func(e interface{}) {
 		s.activityProbe.Observe(e)
+		s.link.observe(e)
 		switch v := e.(type) {
 		case *events.QR:
 			select {
@@ -1248,6 +1249,10 @@ func ServeMain(dir, phone string) error {
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
 	wireExits(s, exit, signals)
 	cli.AddEventHandler(eventHandler(s, cli, in, rec, qr, paired))
+	// A scheduled message goes out also when WhatsApp's report about it never comes.
+	scheduledTicker := time.NewTicker(scheduledTick)
+	defer scheduledTicker.Stop()
+	go s.runScheduled(cli, in, scheduledTicker.C)
 	// The activation boundary: from here on the new application may touch WhatsApp, so a
 	// rollback must keep the live state instead of restoring the backup over it.
 	if _, err := upkeep.ConnectActivated(dir, cli.Connect, act.Store); err != nil {

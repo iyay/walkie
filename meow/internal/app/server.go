@@ -96,6 +96,7 @@ type server struct {
 	telemetry     *report.TelemetryStore
 	telemetryHTTP *report.FeedbackClient
 	wrong         bool // linked to some other account: everything stops
+	link          linkWatch
 	notify        func(text string)
 	// adoptLaunch starts the agent of a phone group. A field, so a test never starts one.
 	adoptLaunch func(p chatgroups.PendingGroup, c phonestart.GroupChoice)
