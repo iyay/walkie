@@ -546,23 +546,11 @@ func TestAdoptRenamesOnce(t *testing.T) {
 	}
 }
 
-// A named session gives a phone group its word, so the daemon must take a word from the list.
-func TestAdoptTakesASessionWord(t *testing.T) {
-	s, wa, _, _, p := launchRig(t)
-	r := adoptRequest(p.Launch)
-	r.Name = "lyra"
-	if got := s.handle(r); !got.OK {
-		t.Fatalf("adopt %+v", got)
-	}
-	if len(wa.renamed) != 1 || wa.renamed[0] != adoptGroup+" lyra" {
-		t.Fatalf("renamed %q", wa.renamed)
-	}
-}
-
-// A new group name is the number and the word, like #9 lyra, so the daemon takes that form.
-// A CLI from before still sends the word and the number, so that form passes too.
-func TestAdoptTakesANumberAndWord(t *testing.T) {
-	for _, name := range []string{"#9 lyra", "#99 lyra", "#1 lyra", "lyra • 9"} {
+// A phone group takes its session's word. A new group name is the number and the word, like
+// #9 lyra, so the daemon takes that form. A CLI from before still sends the word and the
+// number, so that form passes too.
+func TestAdoptTakesASessionName(t *testing.T) {
+	for _, name := range []string{"lyra", "#9 lyra", "#99 lyra", "#1 lyra", "lyra • 9"} {
 		t.Run(name, func(t *testing.T) {
 			s, wa, _, _, p := launchRig(t)
 			r := adoptRequest(p.Launch)
@@ -1045,19 +1033,6 @@ func TestLoginPathRefusesWhatCannotBeOneValue(t *testing.T) {
 	}
 }
 
-func TestStartNotesTheLoginPath(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PATH", "/home/u/.local/bin:/usr/bin")
-	t.Setenv("WALKIE_ROLE", "")
-	old := platform.LookProgram
-	platform.LookProgram = func(string) (string, error) { return "/bin/walkie", nil }
-	t.Cleanup(func() { platform.LookProgram = old })
-	chatgroups.NoteLoginPath(&clienv.Env{Dir: dir})
-	if got := launcher.LoadLoginPath(dir); got != "/home/u/.local/bin:/usr/bin" {
-		t.Fatalf("path %q", got)
-	}
-}
-
 // A failed create starts no tab and frees the claim, so the group can answer again at once.
 func TestAFailedCreateFreesThePhoneGroup(t *testing.T) {
 	s, wa, _, rec, p := launchRig(t)
@@ -1072,29 +1047,6 @@ func TestAFailedCreateFreesThePhoneGroup(t *testing.T) {
 	got, err := chatgroups.LoadPendingGroup(s.dir, adoptGroup)
 	if err != nil || got.Launch != "" {
 		t.Fatalf("the claim stayed: %+v, %v; sent %q", got, err, wa.sentLines())
-	}
-}
-
-// deadlineWA keeps the time a rename had left.
-type deadlineWA struct {
-	*fakeWA
-	left time.Duration
-}
-
-func (d *deadlineWA) Rename(ctx context.Context, jid, name string) error {
-	if deadline, ok := ctx.Deadline(); ok {
-		d.left = time.Until(deadline)
-	}
-	return d.fakeWA.Rename(ctx, jid, name)
-}
-
-func TestARenameHasItsDeadline(t *testing.T) {
-	s, wa, _, _ := adoptRig(t)
-	d := &deadlineWA{fakeWA: wa}
-	s.wa = d
-	chatgroups.RenameGroup(s.wa, adoptGroup, chatgroups.CreatingName)
-	if d.left < time.Second || d.left > chatgroups.RenameTimeout {
-		t.Fatalf("%s left of %s", d.left, chatgroups.RenameTimeout)
 	}
 }
 

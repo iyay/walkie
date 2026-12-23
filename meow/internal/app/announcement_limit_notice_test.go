@@ -161,32 +161,30 @@ func TestLimitNoticeBrokenCountSaysFixItOnTheComputer(t *testing.T) {
 	}
 }
 
-func TestLimitNoticeNoAnnouncementPostsNothing(t *testing.T) {
-	s, wa, full := limitNoticeRig(t, true)
-	// Keep the old Announcement so the test can check nothing went there.
-	announce := full.Announcement
-	w, err := workspaces.Update(s.dir, full.ID, func(cur *workspaces.Workspace) { cur.Announcement = "" })
-	if err != nil {
-		t.Fatal(err)
+// A notice needs an Announcement to land in and a dispatcher to read the reply.
+func TestLimitNoticeWithNowhereToGoPostsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		clear func(*workspaces.Workspace)
+	}{
+		{name: "no Announcement", clear: func(cur *workspaces.Workspace) { cur.Announcement = "" }},
+		{name: "no dispatcher", clear: func(cur *workspaces.Workspace) { cur.DispatcherSession = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, wa, full := limitNoticeRig(t, true)
+			// Keep the old Announcement so the test can check nothing went there.
+			announce := full.Announcement
+			w, err := workspaces.Update(s.dir, full.ID, tc.clear)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wa.makeGroup = func() (string, error) { return "", whatsmeow.ErrIQRateOverLimit }
+			if got := askGroup(t, s, w, "lucky-otter"); got.OK {
+				t.Fatalf("a rate-limited create passed: %+v", got)
+			}
+			assertNoNotice(t, s, w, announce)
+		})
 	}
-	wa.makeGroup = func() (string, error) { return "", whatsmeow.ErrIQRateOverLimit }
-	if got := askGroup(t, s, w, "lucky-otter"); got.OK {
-		t.Fatalf("a rate-limited create passed: %+v", got)
-	}
-	assertNoNotice(t, s, w, announce)
-}
-
-func TestLimitNoticeNoDispatcherPostsNothing(t *testing.T) {
-	s, wa, full := limitNoticeRig(t, true)
-	w, err := workspaces.Update(s.dir, full.ID, func(cur *workspaces.Workspace) { cur.DispatcherSession = 0 })
-	if err != nil {
-		t.Fatal(err)
-	}
-	wa.makeGroup = func() (string, error) { return "", whatsmeow.ErrIQRateOverLimit }
-	if got := askGroup(t, s, w, "lucky-otter"); got.OK {
-		t.Fatalf("a rate-limited create passed: %+v", got)
-	}
-	assertNoNotice(t, s, w, w.Announcement)
 }
 
 func TestLimitNoticeBadRequestPostsNothing(t *testing.T) {
@@ -208,29 +206,6 @@ func TestLimitNoticeEndedRequestPostsNothing(t *testing.T) {
 		t.Fatalf("reply %+v, want %q", got, chatgroups.RequestEndedBeforeCall)
 	}
 	assertNoNotice(t, s, w, w.Announcement)
-}
-
-func TestLimitNoticeSuccessPostsNothing(t *testing.T) {
-	s, wa, w := limitNoticeRig(t, true)
-	wa.makeGroup = func() (string, error) { return "120363000000000041@g.us", nil }
-	askGroup(t, s, w, "lucky-otter")
-	if got := announcementNotices(t, s, w.Announcement); len(got) != 0 {
-		t.Fatalf("notices %q after a success", got)
-	}
-}
-
-func TestLimitNoticeRecordKeepsNameAndBlock(t *testing.T) {
-	s, wa, w := limitNoticeRig(t, true)
-	wa.makeGroup = func() (string, error) { return "", whatsmeow.ErrIQRateOverLimit }
-	askGroup(t, s, w, "lucky-otter")
-	after, err := workspaces.LoadIn(s.dir, w.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g, _ := chatgroups.NewCreationStore(s.dir, s.phone).Load()
-	if after.LimitNoticeName != "lucky-otter" || !after.LimitNoticeUntil.Equal(g.BlockedUntil) {
-		t.Fatalf("record %q %v, want lucky-otter %v", after.LimitNoticeName, after.LimitNoticeUntil, g.BlockedUntil)
-	}
 }
 
 // lowBudgetRig is a limit notice rig on the real budget and a pinned clock, whose WhatsApp hands

@@ -10,6 +10,7 @@ import (
 	"go.mau.fi/whatsmeow"
 
 	"walkie/internal/clienv"
+	"walkie/internal/daemonapi"
 	"walkie/internal/lifecycle"
 	"walkie/internal/wire"
 	"walkie/internal/workspaces"
@@ -42,80 +43,107 @@ func doneWorkspace(t *testing.T, dir, community, announcement string) workspaces
 	return ws
 }
 
-func TestWorkspaceGroupReplacesDeletedCommunity(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	wa.subGroups = map[string][]string{}
-	wa.facts = map[string]wsops.GroupFacts{}
-	dead := "120363000000000777@g.us"
-	ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
-	wa.subErrFor = map[string]error{dead: goneCommunity()}
-	// The community the fake makes next, with the Announcement WhatsApp makes with it.
-	community := "120363000000000001@g.us"
-	announcement := announceFake(wa, community)
+// WhatsApp answers in two ways for a community that cannot be used any more. Both make it
+// again.
+func TestWorkspaceGroupReplacesLostCommunity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer func() error
+	}{
+		{name: "a deleted community", answer: goneCommunity},
+		{name: "a forbidden community", answer: forbiddenCommunity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, wa, dir := newTestServer(t)
+			wa.subGroups = map[string][]string{}
+			wa.facts = map[string]wsops.GroupFacts{}
+			dead := "120363000000000777@g.us"
+			ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
+			wa.subErrFor = map[string]error{dead: tc.answer()}
+			// The community the fake makes next, with the Announcement WhatsApp makes with it.
+			community := "120363000000000001@g.us"
+			announcement := announceFake(wa, community)
 
-	got := s.handle(wire.Request{Cmd: "workspacegroup", To: ws.ID, Name: "#1 op • skills"})
-	if !got.OK || got.ID == "" {
-		t.Fatalf("workspacegroup: %+v", got)
-	}
-	if last := wa.madeParents[len(wa.madeParents)-1]; last != community {
-		t.Fatalf("worker group parent = %s, want the community made again %s", last, community)
-	}
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Community != community || saved.Announcement != announcement || saved.Stage != wsops.StageAnnouncement {
-		t.Fatalf("record after the repair %+v", saved)
+			got := s.handle(wire.Request{Cmd: "workspacegroup", To: ws.ID, Name: "#1 op • skills"})
+			if !got.OK || got.ID == "" {
+				t.Fatalf("workspacegroup: %+v", got)
+			}
+			if last := wa.madeParents[len(wa.madeParents)-1]; last != community {
+				t.Fatalf("worker group parent = %s, want the community made again %s", last, community)
+			}
+			saved, err := workspaces.LoadIn(dir, ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if saved.Community != community || saved.Announcement != announcement || saved.Stage != wsops.StageAnnouncement {
+				t.Fatalf("record after the repair %+v", saved)
+			}
+		})
 	}
 }
 
-func TestWorkspaceGroupReplacesForbiddenCommunity(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	wa.subGroups = map[string][]string{}
-	wa.facts = map[string]wsops.GroupFacts{}
+// An answer that does not say the community is gone makes nothing and changes nothing, on
+// every request that probes it.
+func TestUnclearProbeKeepsTheCommunity(t *testing.T) {
 	dead := "120363000000000777@g.us"
-	ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
-	wa.subErrFor = map[string]error{dead: forbiddenCommunity()}
-	community := "120363000000000001@g.us"
-	announcement := announceFake(wa, community)
-
-	got := s.handle(wire.Request{Cmd: "workspacegroup", To: ws.ID, Name: "#1 op • skills"})
-	if !got.OK || got.ID == "" {
-		t.Fatalf("workspacegroup: %+v", got)
+	// record checks the workspace record, for the requests that work on one.
+	record := func(t *testing.T, dir, id string) {
+		t.Helper()
+		saved, err := workspaces.LoadIn(dir, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.Community != dead || saved.Stage != wsops.StageAnnouncement {
+			t.Fatalf("record changed on an unclear answer %+v", saved)
+		}
 	}
-	if last := wa.madeParents[len(wa.madeParents)-1]; last != community {
-		t.Fatalf("worker group parent = %s, want the community made again %s", last, community)
+	// simple checks the community line of the Simple layout.
+	simple := func(t *testing.T, dir string) {
+		t.Helper()
+		_, saved, err := clienv.GroupsIn(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved != dead {
+			t.Fatalf("saved community changed to %s on an unclear answer", saved)
+		}
 	}
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Community != community || saved.Announcement != announcement || saved.Stage != wsops.StageAnnouncement {
-		t.Fatalf("record after the repair %+v", saved)
-	}
-}
-
-func TestWorkspaceGroupKeepsCommunityWhenTheProbeFails(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	wa.subGroups = map[string][]string{}
-	wa.facts = map[string]wsops.GroupFacts{}
-	dead := "120363000000000777@g.us"
-	ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
-	wa.subErrFor = map[string]error{dead: errors.New("no answer from WhatsApp")}
-
-	got := s.handle(wire.Request{Cmd: "workspacegroup", To: ws.ID, Name: "#1 op • skills"})
-	if got.OK {
-		t.Fatalf("an unclear probe answer was ignored: %+v", got)
-	}
-	if wa.makeCount != 0 {
-		t.Fatalf("made %d groups on an unclear answer", wa.makeCount)
-	}
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Community != dead || saved.Stage != wsops.StageAnnouncement {
-		t.Fatalf("record changed on an unclear answer %+v", saved)
+	for _, tc := range []struct {
+		name string
+		// run sends the request and checks what was saved, after the common checks.
+		run func(t *testing.T, s *server, wa *fakeWA, dir string) (daemonapi.Response, func())
+	}{
+		{name: "workspacegroup", run: func(t *testing.T, s *server, wa *fakeWA, dir string) (daemonapi.Response, func()) {
+			wa.subGroups = map[string][]string{}
+			wa.facts = map[string]wsops.GroupFacts{}
+			ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
+			return s.handle(wire.Request{Cmd: "workspacegroup", To: ws.ID, Name: "#1 op • skills"}), func() { record(t, dir, ws.ID) }
+		}},
+		{name: "mkgroup", run: func(t *testing.T, s *server, _ *fakeWA, dir string) (daemonapi.Response, func()) {
+			savedCommunityFile(t, dir, dead)
+			return s.handle(wire.Request{Cmd: "mkgroup", Name: "#1 op • proj"}), func() { simple(t, s.dir) }
+		}},
+		{name: "provision", run: func(t *testing.T, s *server, _ *fakeWA, dir string) (daemonapi.Response, func()) {
+			ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
+			return provision(s, ws), func() { record(t, dir, ws.ID) }
+		}},
+		{name: "mkcommunity", run: func(t *testing.T, s *server, _ *fakeWA, dir string) (daemonapi.Response, func()) {
+			savedCommunityFile(t, dir, dead)
+			return s.handle(wire.Request{Cmd: "mkcommunity", Name: "Walkie"}), func() { simple(t, s.dir) }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, wa, dir := newTestServer(t)
+			wa.subErrFor = map[string]error{dead: errors.New("no answer from WhatsApp")}
+			got, check := tc.run(t, s, wa, dir)
+			if got.OK {
+				t.Fatalf("an unclear probe answer was ignored: %+v", got)
+			}
+			if wa.makeCount != 0 {
+				t.Fatalf("made %d on an unclear answer", wa.makeCount)
+			}
+			check()
+		})
 	}
 }
 
@@ -198,69 +226,6 @@ func TestMkGroupReplacesDeletedCommunity(t *testing.T) {
 	}
 	if saved != community {
 		t.Fatalf("saved community = %s, want %s", saved, community)
-	}
-}
-
-func TestMkGroupKeepsCommunityWhenTheProbeFails(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	dead := "120363000000000777@g.us"
-	wa.subErrFor = map[string]error{dead: errors.New("no answer from WhatsApp")}
-	savedCommunityFile(t, dir, dead)
-
-	if got := s.handle(wire.Request{Cmd: "mkgroup", Name: "#1 op • proj"}); got.OK {
-		t.Fatalf("an unclear probe answer was ignored: %+v", got)
-	}
-	if wa.makeCount != 0 {
-		t.Fatalf("made %d groups on an unclear answer", wa.makeCount)
-	}
-	_, saved, err := clienv.GroupsIn(s.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved != dead {
-		t.Fatalf("saved community changed to %s on an unclear answer", saved)
-	}
-}
-
-func TestProvisionKeepsCommunityWhenTheProbeFails(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	dead := "120363000000000777@g.us"
-	ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
-	wa.subErrFor = map[string]error{dead: errors.New("no answer from WhatsApp")}
-
-	if got := provision(s, ws); got.OK {
-		t.Fatalf("an unclear probe answer was ignored: %+v", got)
-	}
-	if wa.makeCount != 0 {
-		t.Fatalf("made %d communities on an unclear answer", wa.makeCount)
-	}
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Community != dead || saved.Stage != wsops.StageAnnouncement {
-		t.Fatalf("record changed on an unclear answer %+v", saved)
-	}
-}
-
-func TestMkCommunityKeepsCommunityWhenTheProbeFails(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	dead := "120363000000000777@g.us"
-	wa.subErrFor = map[string]error{dead: errors.New("no answer from WhatsApp")}
-	savedCommunityFile(t, dir, dead)
-
-	if got := s.handle(wire.Request{Cmd: "mkcommunity", Name: "Walkie"}); got.OK {
-		t.Fatalf("an unclear probe answer was ignored: %+v", got)
-	}
-	if wa.makeCount != 0 {
-		t.Fatalf("made %d communities on an unclear answer", wa.makeCount)
-	}
-	_, saved, err := clienv.GroupsIn(s.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved != dead {
-		t.Fatalf("saved community changed to %s on an unclear answer", saved)
 	}
 }
 
