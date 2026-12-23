@@ -281,6 +281,7 @@ func TestPermissionGuardWithoutTheReadyLineStillMarksPushesAndAnswers(t *testing
 	if behavior, _ := decision(t, r.run(t, bashInput, "allow")); behavior != "allow" {
 		t.Fatalf("decision %q", behavior)
 	}
+	r.s.posts.Wait()
 	select {
 	case <-r.wa.marks:
 	default:
