@@ -34,9 +34,10 @@ func helpEntries() map[string]bool {
 	return entries
 }
 
-// Every command the CLI runs for a person is in the help, so a new command cannot ship
-// unlisted. The list comes from the command switch itself.
-func TestHelpListsEveryCommand(t *testing.T) {
+// switchCommands is every command the CLI's command switch runs, read from the source of the
+// switch itself.
+func switchCommands(t *testing.T) []string {
+	t.Helper()
 	src, err := os.ReadFile("../cmdline/cli.go")
 	if err != nil {
 		t.Fatal(err)
@@ -44,9 +45,19 @@ func TestHelpListsEveryCommand(t *testing.T) {
 	body := string(src)
 	body = body[strings.Index(body, "func (c *CLI) Run("):]
 	body = body[:strings.Index(body, "\n}\n")]
-	entries := helpEntries()
+	var names []string
 	for _, m := range regexp.MustCompile(`case "([a-z-]+)"`).FindAllStringSubmatch(body, -1) {
-		if name := m[1]; !hookCommands[name] && !oldNames[name] && !entries[name] {
+		names = append(names, m[1])
+	}
+	return names
+}
+
+// Every command the CLI runs for a person is in the help, so a new command cannot ship
+// unlisted. The list comes from the command switch itself.
+func TestHelpListsEveryCommand(t *testing.T) {
+	entries := helpEntries()
+	for _, name := range switchCommands(t) {
+		if !hookCommands[name] && !oldNames[name] && !entries[name] {
 			t.Errorf("the help does not list %q", name)
 		}
 	}

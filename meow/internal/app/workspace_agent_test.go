@@ -298,6 +298,18 @@ func TestAgentStartCommand(t *testing.T) {
 			t.Fatalf("stderr %q", errOut.String())
 		}
 	})
+
+	t.Run("no session prints the usage of start", func(t *testing.T) {
+		var out, errOut strings.Builder
+		c := &cmdline.CLI{Env: clienv.Env{Dir: t.TempDir(), Out: &out, Err: &errOut}}
+		if code := c.Run(context.Background(), []string{"agent", "start"}); code != 2 {
+			t.Fatalf("exit %d, want the usage code 2", code)
+		}
+		// The whole line, so the longer usage of `walkie agent` does not pass for it.
+		if got := errOut.String(); got != "usage: walkie agent start <n> [harness]\n" {
+			t.Fatalf("stderr %q", got)
+		}
+	})
 }
 
 // An uncertain worker launch whose guard cannot be saved says so: a caller that hears only
