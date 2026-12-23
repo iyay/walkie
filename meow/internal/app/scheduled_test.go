@@ -260,6 +260,15 @@ func TestScheduledMessage(t *testing.T) {
 			t.Fatalf("the agent got it %d times", len(q))
 		}
 	})
+	t.Run("a take back in a chat walkie does not read", func(t *testing.T) {
+		r := newScheduledRig(t)
+		foreign := r.unschedule("S1")
+		foreign.Info.Chat = types.NewJID("120363000000000099", types.GroupServer)
+		r.fire(t, foreign)
+		if left := r.saved(); left != "" {
+			t.Fatalf("saved %s", left)
+		}
+	})
 	t.Run("taken back by someone else", func(t *testing.T) {
 		r := newScheduledRig(t)
 		r.fire(t, r.envelope(t, "S1", words("lanjut")))
