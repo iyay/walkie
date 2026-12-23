@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -384,136 +385,92 @@ func TestOldWorkerRecordMovesIntoTheList(t *testing.T) {
 	}
 }
 
-// A healed tmux server starts its pane ids again at %0, so a recorded pane can hold another
-// agent now. The recorded process decides: one that is gone makes the worker gone too.
-func TestPruneDropsAWorkerWhoseRecordedProcessIsGone(t *testing.T) {
-	_, rec, dir, ws := agentRig(t)
+// A worker is dropped only when no process of it runs. A healed tmux server starts its pane ids
+// again at %0, so a recorded pane can hold another agent now, and the recorded processes decide.
+func TestPruneWorkersDropsOnlyTheGone(t *testing.T) {
 	at := time.Unix(1000, 0)
-	ws, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.Workers = []workspaces.WorkerEntry{
-			{Launch: "dead", Terminal: "%1", Stage: "started", PID: 9800101, Start: at.Unix()},
-			{Launch: "alive", Terminal: "%2", Stage: "started", PID: 9800102, Start: at.Unix()},
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	useFakeProcs(t, map[int]fakeProc{9800102: {ppid: 1, command: "codex", start: lstart(at)}})
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := wsops.PruneWorkers(context.Background(), dir, ws, rec, place)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Workers) != 1 || got.Workers[0].Launch != "alive" {
-		t.Fatalf("workers %+v, want only the live one", got.Workers)
-	}
-}
-
-// A launch that could not read its pid leaves the session's own harness process as the record.
-func TestPruneDropsARegisteredWorkerWhoseHarnessProcessIsGone(t *testing.T) {
-	_, rec, dir, ws := agentRig(t)
-	ws, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.Workers = []workspaces.WorkerEntry{{Launch: "w", Terminal: "%1", Session: 2, Stage: "registered"}}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	useFakeProcs(t, nil)
-	statedir.WriteFile(filepath.Join(dir, "sessions", "2", "harness-pid"), `{"pid":9800103,"start":1000}`+"\n")
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := wsops.PruneWorkers(context.Background(), dir, ws, rec, place)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Workers) != 0 {
-		t.Fatalf("workers %+v, want none", got.Workers)
-	}
-}
-
-// A worker that restarted in its pane runs in a new process, so its session decides; the launch
-// pid is stale.
-func TestPruneKeepsAWorkerWhoseSessionRuns(t *testing.T) {
-	_, rec, dir, ws := agentRig(t)
-	at := time.Unix(1000, 0)
-	ws, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.Workers = []workspaces.WorkerEntry{
-			{Launch: "restarted", Terminal: "%1", Session: 2, Stage: "registered", PID: 9800303, Start: at.Unix()},
-			{Launch: "never-registered", Terminal: "%2", Stage: "started", PID: 9800304, Start: at.Unix()},
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	useFakeProcs(t, map[int]fakeProc{9800305: {ppid: 1, command: "codex", start: lstart(at)}})
-	statedir.WriteFile(filepath.Join(dir, "sessions", "2", "harness-pid"), `{"pid":9800305,"start":`+strconv.FormatInt(at.Unix(), 10)+`}`+"\n")
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := wsops.PruneWorkers(context.Background(), dir, ws, rec, place)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Workers) != 1 || got.Workers[0].Launch != "restarted" {
-		t.Fatalf("workers %+v, want only the restarted one kept", got.Workers)
-	}
-}
-
-// A role is gone only when both records are gone: a launch process that still runs keeps it.
-func TestPruneKeepsAWorkerWhoseLaunchProcessStillRuns(t *testing.T) {
-	_, rec, dir, ws := agentRig(t)
-	at := time.Unix(1000, 0)
-	ws, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.Workers = []workspaces.WorkerEntry{{Launch: "w", Terminal: "%1", Session: 2, Stage: "registered", PID: 9800306, Start: at.Unix()}}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	useFakeProcs(t, map[int]fakeProc{9800306: {ppid: 1, command: "codex", start: lstart(at)}})
-	statedir.WriteFile(filepath.Join(dir, "sessions", "2", "harness-pid"), `{"pid":9800307,"start":`+strconv.FormatInt(at.Unix(), 10)+`}`+"\n")
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := wsops.PruneWorkers(context.Background(), dir, ws, rec, place)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Workers) != 1 {
-		t.Fatalf("workers %+v, want the entry kept", got.Workers)
-	}
-}
-
-// Both records readable and dead: the launch pid gone and the session's own process gone too.
-func TestPruneDropsAWorkerWhoseLaunchAndSessionAreGone(t *testing.T) {
-	_, rec, dir, ws := agentRig(t)
-	at := time.Unix(1000, 0)
-	ws, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.Workers = []workspaces.WorkerEntry{{Launch: "w", Terminal: "%1", Session: 2, Stage: "registered", PID: 9800308, Start: at.Unix()}}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	useFakeProcs(t, nil)
-	if err := statedir.WriteFile(filepath.Join(dir, "sessions", "2", "harness-pid"), `{"pid":9800309,"start":`+strconv.FormatInt(at.Unix(), 10)+`}`+"\n"); err != nil {
-		t.Fatal(err)
-	}
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := wsops.PruneWorkers(context.Background(), dir, ws, rec, place)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Workers) != 0 {
-		t.Fatalf("workers %+v, want the entry dropped", got.Workers)
+	for _, tc := range []struct {
+		name    string
+		workers []workspaces.WorkerEntry
+		// running is every process that runs. harness is the pid session 2 recorded, 0 for none.
+		running []int
+		harness int
+		kept    []string
+	}{
+		{
+			name: "a dead launch next to a live one",
+			workers: []workspaces.WorkerEntry{
+				{Launch: "dead", Terminal: "%1", Stage: "started", PID: 9800101, Start: at.Unix()},
+				{Launch: "alive", Terminal: "%2", Stage: "started", PID: 9800102, Start: at.Unix()},
+			},
+			running: []int{9800102},
+			kept:    []string{"alive"},
+		},
+		{
+			// A launch that could not read its pid leaves the session's own harness process as the record.
+			name:    "a registered worker whose harness is gone",
+			workers: []workspaces.WorkerEntry{{Launch: "w", Terminal: "%1", Session: 2, Stage: "registered"}},
+			harness: 9800103,
+		},
+		{
+			// A worker that restarted in its pane runs in a new process, so the launch pid is stale.
+			name: "a restarted session next to a launch that never registered",
+			workers: []workspaces.WorkerEntry{
+				{Launch: "restarted", Terminal: "%1", Session: 2, Stage: "registered", PID: 9800303, Start: at.Unix()},
+				{Launch: "never-registered", Terminal: "%2", Stage: "started", PID: 9800304, Start: at.Unix()},
+			},
+			running: []int{9800305},
+			harness: 9800305,
+			kept:    []string{"restarted"},
+		},
+		{
+			name:    "a launch that runs while its harness is gone",
+			workers: []workspaces.WorkerEntry{{Launch: "w", Terminal: "%1", Session: 2, Stage: "registered", PID: 9800306, Start: at.Unix()}},
+			running: []int{9800306},
+			harness: 9800307,
+			kept:    []string{"w"},
+		},
+		{
+			name:    "both gone",
+			workers: []workspaces.WorkerEntry{{Launch: "w", Terminal: "%1", Session: 2, Stage: "registered", PID: 9800308, Start: at.Unix()}},
+			harness: 9800309,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rec, dir, ws := agentRig(t)
+			ws, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
+				cur.Workers = tc.workers
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			procs := map[int]fakeProc{}
+			for _, pid := range tc.running {
+				procs[pid] = fakeProc{ppid: 1, command: "codex", start: lstart(at)}
+			}
+			useFakeProcs(t, procs)
+			if tc.harness != 0 {
+				record := `{"pid":` + strconv.Itoa(tc.harness) + `,"start":` + strconv.FormatInt(at.Unix(), 10) + "}\n"
+				if err := statedir.WriteFile(filepath.Join(dir, "sessions", "2", "harness-pid"), record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			place, err := terminals.LoadPlaceIn(dir, ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := wsops.PruneWorkers(context.Background(), dir, ws, rec, place)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kept []string
+			for _, w := range got.Workers {
+				kept = append(kept, w.Launch)
+			}
+			if !slices.Equal(kept, tc.kept) {
+				t.Fatalf("workers kept %v, want %v", kept, tc.kept)
+			}
+		})
 	}
 }
 
