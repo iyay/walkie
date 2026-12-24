@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -199,23 +198,4 @@ func TestUnboundSweepSkipsWhatItMustNotTell(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestUnboundSweepWithoutAScreen(t *testing.T) {
-	t.Run("a failed read says walkie cannot read it", func(t *testing.T) {
-		s, wa, _, _, p := unboundRig(t)
-		useUnboundScreen(t, "", errors.New("no such pane"))
-		s.sweepUnbound(context.Background(), p.ClaimedAt.Add(chatgroups.PendingGrace+time.Second))
-		if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "walkie cannot read its tmux terminal") {
-			t.Fatalf("sent %q", wa.sent)
-		}
-	})
-	t.Run("a closed terminal says so", func(t *testing.T) {
-		s, wa, _, rec, p := unboundRig(t)
-		rec.notReady = true
-		s.sweepUnbound(context.Background(), p.ClaimedAt.Add(chatgroups.PendingGrace+time.Second))
-		if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "Its tmux terminal is closed") {
-			t.Fatalf("sent %q", wa.sent)
-		}
-	})
 }

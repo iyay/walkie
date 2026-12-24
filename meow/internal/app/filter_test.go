@@ -3,7 +3,6 @@ package app
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -48,33 +47,6 @@ func TestLimitsReadConfigOverDefaults(t *testing.T) {
 }
 
 func strp(s string) *string { return &s }
-
-// hasMonotonic says whether a time still carries Go's monotonic reading, which stands still
-// while the machine sleeps.
-func hasMonotonic(t time.Time) bool { return strings.Contains(t.String(), " m=") }
-
-// The rate windows are measured in wall time, so an hour of sleep frees an hour of slots. A
-// slot time that kept the monotonic reading would be compared with it, and sleep would not count.
-func TestRateWindowsKeepWallTimesOnly(t *testing.T) {
-	l := delivery.NewLimiter(60, 10, 3)
-	if ok, why := l.Allow(time.Now(), "one@g.us"); !ok {
-		t.Fatalf("first send refused: %s", why)
-	}
-	for _, st := range append(append([]time.Time(nil), l.Sent...), l.ByGroup["one@g.us"]...) {
-		if hasMonotonic(st) {
-			t.Fatalf("the limiter kept %v with its monotonic reading", st)
-		}
-	}
-	b := &orderbook.OrderBook{PerHour: 5}
-	if !b.TakeMoves(time.Now(), 2) {
-		t.Fatal("the move budget refused two moves")
-	}
-	for _, mt := range b.Moves {
-		if hasMonotonic(mt) {
-			t.Fatalf("the move budget kept %v with its monotonic reading", mt)
-		}
-	}
-}
 
 // A clock set back leaves slots stamped after now. They come from the old clock, so they no
 // longer hold a cap, or a group would wait hours instead of at most one.

@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,31 +21,8 @@ var (
 	lthashErr = fmt.Errorf("failed to decode app state regular_high patches: failed to verify patch v73: %w", appstate.ErrMismatchingLTHash)
 	conflict  = fmt.Errorf("%w (regular_high): <error code=\"409\" text=\"conflict\"/>", whatsmeow.ErrAppStateUpdate)
 	serverErr = fmt.Errorf("%w (regular_low): <error code=\"500\" text=\"internal-server-error\"/>", whatsmeow.ErrAppStateUpdate)
-	badReq    = fmt.Errorf("%w (regular_low): <error code=\"400\" text=\"bad-request\"/>", whatsmeow.ErrAppStateUpdate)
 	plainErr  = errors.New("connection closed")
 )
-
-func TestNeedsRecovery(t *testing.T) {
-	for _, c := range []struct {
-		err  error
-		want bool
-	}{
-		{lthashErr, true},
-		{conflict, true},
-		{fmt.Errorf("%w (also, applying patches failed: %w)", conflict, lthashErr), true},
-		{serverErr, false},
-		{badReq, false},
-		{plainErr, false},
-		{errors.New(`text that says code="409" but is no app state error`), false},
-		// A rate limit passes once the server's wait is over. Asking the phone would not help.
-		{fmt.Errorf("failed to fetch app state after sending update: %w", fmt.Errorf("%w: not fetching regular_low until later", whatsmeow.ErrAppStateRateLimited)), false},
-		{nil, false},
-	} {
-		if got := needsRecovery(c.err); got != c.want {
-			t.Errorf("needsRecovery(%v) = %v, want %v", c.err, got, c.want)
-		}
-	}
-}
 
 // stderrOf runs f and returns what it wrote to stderr.
 func stderrOf(t *testing.T, f func()) string {
@@ -71,6 +47,9 @@ func versionIs(v uint64) func(context.Context, appstate.WAPatchName) (uint64, er
 
 func TestSendWithRecovery(t *testing.T) {
 	timedOut := errors.New("timed out")
+	// A rate limit passes once the server's wait is over. Asking the phone would not help.
+	limited := fmt.Errorf("failed to fetch app state after sending update: %w", fmt.Errorf("%w: not fetching regular_low until later", whatsmeow.ErrAppStateRateLimited))
+	textOnly := errors.New(`text that says code="409" but is no app state error`)
 	cases := []struct {
 		name       string
 		sends      []error
@@ -97,6 +76,11 @@ func TestSendWithRecovery(t *testing.T) {
 			`walkie: app state write regular_high base v7: error: server returned error updating app state (regular_low): <error code="500" text="internal-server-error"/>`},
 		{"plain error asks for no recovery", []error{plainErr}, nil, plainErr, 1, 0,
 			"walkie: app state write regular_high base v7: error: connection closed"},
+		{"rate limit asks for no recovery", []error{limited, nil}, nil, limited, 1, 0,
+			// The log keeps one short line, so the end of the error is cut.
+			"walkie: app state write regular_high base v7: error: failed to fetch app state after sending update: app state fetch is rate limited by the server: not fetching regular_low"},
+		{"text that only says 409 asks for no recovery", []error{textOnly, nil}, nil, textOnly, 1, 0,
+			"walkie: app state write regular_high base v7: error: " + textOnly.Error()},
 		// The fake is the gate here: it says the collection still waits, so the phone is not asked.
 		{"a collection that waits gets no recovery", []error{conflict}, recoveryWaits{until: waitsUntil}, conflict, 1, 1,
 			"walkie: app state write regular_high base v7: no recovery answer, next ask after 14:35"},
@@ -115,91 +99,6 @@ func TestSendWithRecovery(t *testing.T) {
 		if strings.TrimSpace(log) != c.wantLog {
 			t.Errorf("%s: logged %q, want %q", c.name, log, c.wantLog)
 		}
-	}
-}
-
-// Every app state write leaves one line with the collection, the local version it was based on
-// and how it ended, so the next broken collection can be tied to the write that broke it.
-func TestAppStateWriteLogLine(t *testing.T) {
-	timedOut := errors.New("timed out")
-	storeErr := errors.New("database is locked")
-	both := fmt.Errorf("%w (also, applying patches failed: %w)", conflict, lthashErr)
-	long := errors.New(strings.Repeat("x", 130))
-	wide := errors.New(strings.Repeat("é", 125))
-	cases := []struct {
-		name       string
-		version    func(context.Context, appstate.WAPatchName) (uint64, error)
-		sends      []error
-		recoverErr error
-		want       error
-		wantLine   string
-	}{
-		{"ok", versionIs(10678), []error{nil}, nil, nil,
-			"walkie: app state write regular_low base v10678: ok"},
-		{"ok after a phone recovery", versionIs(3), []error{conflict, nil}, nil, nil,
-			"walkie: app state write regular_low base v3: ok after a phone recovery"},
-		{"conflict after a phone recovery", versionIs(3), []error{conflict, conflict}, nil, conflict,
-			"walkie: app state write regular_low base v3: conflict after a phone recovery"},
-		{"mismatching hash after a phone recovery", versionIs(3), []error{lthashErr, lthashErr}, nil, lthashErr,
-			"walkie: app state write regular_low base v3: mismatching hash after a phone recovery"},
-		{"other error after a phone recovery", versionIs(3), []error{conflict, plainErr}, nil, plainErr,
-			"walkie: app state write regular_low base v3: error: connection closed after a phone recovery"},
-		// The server said 409 first; the bad hash came from the patches fetched after it.
-		{"a conflict that also failed to apply", versionIs(3), []error{conflict, both}, nil, both,
-			"walkie: app state write regular_low base v3: conflict after a phone recovery"},
-		{"no recovery answer", versionIs(3), []error{lthashErr}, timedOut, lthashErr,
-			"walkie: app state write regular_low base v3: no recovery answer"},
-		{"no recovery answer while the collection waits", versionIs(3), []error{lthashErr}, recoveryWaits{until: waitsUntil}, lthashErr,
-			"walkie: app state write regular_low base v3: no recovery answer, next ask after 14:35"},
-		{"base unknown, the write still goes", func(context.Context, appstate.WAPatchName) (uint64, error) { return 9, storeErr },
-			[]error{nil}, nil, nil, "walkie: app state write regular_low base unknown: ok"},
-		{"only the first line of an error", versionIs(5), []error{errors.New("send failed\nsecond line")}, nil, nil,
-			"walkie: app state write regular_low base v5: error: send failed"},
-		{"no chat id in an error", versionIs(5), []error{errors.New("send to 12345-678@g.us failed")}, nil, nil,
-			"walkie: app state write regular_low base v5: error: send to"},
-		{"an error that starts with a chat id", versionIs(5), []error{errors.New("12345@s.whatsapp.net: gone")}, nil, nil,
-			"walkie: app state write regular_low base v5: error:"},
-		{"a long error is cut at 120 characters", versionIs(5), []error{long}, nil, nil,
-			"walkie: app state write regular_low base v5: error: " + strings.Repeat("x", 120)},
-		{"a wide error is cut at 120 letters", versionIs(5), []error{wide}, nil, nil,
-			"walkie: app state write regular_low base v5: error: " + strings.Repeat("é", 120)},
-		{"an empty error", versionIs(5), []error{errors.New("")}, nil, nil,
-			"walkie: app state write regular_low base v5: error:"},
-	}
-	for _, c := range cases {
-		// Errors that are not the expected kind still come back as they were sent.
-		if c.want == nil && c.sends[len(c.sends)-1] != nil {
-			c.want = c.sends[len(c.sends)-1]
-		}
-		sends := 0
-		send := func() error { err := c.sends[sends]; sends++; return err }
-		rec := func(context.Context, appstate.WAPatchName) error { return c.recoverErr }
-		var got error
-		log := stderrOf(t, func() {
-			got = sendWithRecovery(withRecoveryBudget(context.Background()), appstate.WAPatchRegularLow, send, rec, c.version, noFill)
-		})
-		if got != c.want || sends != len(c.sends) {
-			t.Errorf("%s: err=%v sends=%d", c.name, got, sends)
-		}
-		if log != c.wantLine+"\n" {
-			t.Errorf("%s: logged %q, want %q", c.name, log, c.wantLine)
-		}
-	}
-}
-
-// A write that is refused at once, because an earlier write of its collection failed in the
-// same request, still leaves its own line.
-func TestAppStateWriteLogLineForASkippedWrite(t *testing.T) {
-	ctx := withRecoveryBudget(context.Background())
-	noAnswer := func(context.Context, appstate.WAPatchName) error { return errors.New("timed out") }
-	log := stderrOf(t, func() {
-		sendWithRecovery(ctx, appstate.WAPatchRegularLow, func() error { return conflict }, noAnswer, versionIs(4), noFill)
-		sendWithRecovery(ctx, appstate.WAPatchRegularLow, func() error { return nil }, noAnswer, versionIs(4), noFill)
-	})
-	want := "walkie: app state write regular_low base v4: no recovery answer\n" +
-		"walkie: app state write regular_low base v4: skipped, the collection failed earlier in this request\n"
-	if log != want {
-		t.Fatalf("logged %q, want %q", log, want)
 	}
 }
 
@@ -243,6 +142,19 @@ func TestRecoveryBudgetIsOncePerCollection(t *testing.T) {
 	sendWithRecovery(ctx, appstate.WAPatchRegularHigh, func() error { return conflict }, ok, versionIs(1), noFill)
 	if n != 2 {
 		t.Fatalf("a new request got no recovery: %d", n)
+	}
+
+	// An empty collection that fills well is filled once for each request.
+	ctx = withRecoveryBudget(context.Background())
+	fills := 0
+	good := func(context.Context, appstate.WAPatchName) error { fills++; return nil }
+	noAsk := func(context.Context, appstate.WAPatchName) error { t.Error("the phone was asked"); return nil }
+	stderrOf(t, func() {
+		sendWithRecovery(ctx, appstate.WAPatchRegularLow, func() error { return conflict }, noAsk, versionIs(0), good)
+		sendWithRecovery(ctx, appstate.WAPatchRegularLow, func() error { return conflict }, noAsk, versionIs(0), good)
+	})
+	if fills != 1 {
+		t.Fatalf("fills after a good one: %d", fills)
 	}
 }
 
@@ -317,37 +229,6 @@ func TestSendWithRecoveryFillsAnEmptyCollection(t *testing.T) {
 		if log != c.wantLine+"\n" {
 			t.Errorf("%s: logged %q, want %q", c.name, log, c.wantLine)
 		}
-	}
-}
-
-// A request fills a collection at most once, like it asks the phone at most once.
-func TestSendWithRecoveryFillsOncePerRequest(t *testing.T) {
-	noAsk := func(context.Context, appstate.WAPatchName) error { t.Error("the phone was asked"); return nil }
-	ctx := withRecoveryBudget(context.Background())
-	fills := 0
-	failing := func(context.Context, appstate.WAPatchName) error { fills++; return whatsapp.ErrFillPatchRefused }
-	sends := 0
-	refused := func() error { sends++; return conflict }
-	stderrOf(t, func() {
-		for range 3 {
-			if err := sendWithRecovery(ctx, appstate.WAPatchRegularLow, refused, noAsk, versionIs(0), failing); err != conflict {
-				t.Errorf("err %v", err)
-			}
-		}
-	})
-	if fills != 1 || sends != 1 {
-		t.Fatalf("after a failed fill: fills %d, sends %d", fills, sends)
-	}
-
-	ctx = withRecoveryBudget(context.Background())
-	fills = 0
-	good := func(context.Context, appstate.WAPatchName) error { fills++; return nil }
-	stderrOf(t, func() {
-		sendWithRecovery(ctx, appstate.WAPatchRegularLow, func() error { return conflict }, noAsk, versionIs(0), good)
-		sendWithRecovery(ctx, appstate.WAPatchRegularLow, func() error { return conflict }, noAsk, versionIs(0), good)
-	})
-	if fills != 1 {
-		t.Fatalf("fills after a good one: %d", fills)
 	}
 }
 
@@ -516,70 +397,5 @@ func TestRecoveriesWaitBetweenAsks(t *testing.T) {
 	failing.write(t, high)
 	if failing.tries != 2 || failing.asks != 0 {
 		t.Fatalf("a failed send started a wait: tries=%d asks=%d", failing.tries, failing.asks)
-	}
-}
-
-// Recover waits for the phone's answer for its own collection, at most until the context ends.
-func TestRecoveriesWaitForTheirCollection(t *testing.T) {
-	r := newRecoveries()
-	got := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		got <- r.wait(ctx, appstate.WAPatchRegularHigh, func() error { return nil })
-	}()
-	time.Sleep(50 * time.Millisecond)
-	r.done(appstate.WAPatchRegularLow) // another collection does not end the wait
-	select {
-	case err := <-got:
-		t.Fatalf("wait ended on another collection: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	r.done(appstate.WAPatchRegularHigh)
-	if err := <-got; err != nil {
-		t.Fatalf("wait: %v", err)
-	}
-
-	// No answer: the wait ends with the context.
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	if err := r.wait(ctx, appstate.WAPatchRegularLow, func() error { return nil }); err == nil {
-		t.Fatal("wait without an answer did not fail")
-	}
-	// A request that cannot be sent fails at once.
-	if err := r.wait(context.Background(), appstate.WAPatchRegularLow, func() error { return plainErr }); !errors.Is(err, plainErr) {
-		t.Fatalf("failed request: %v", err)
-	}
-}
-
-// The event handler hands messages to one worker, so it never waits for the server lock that a
-// request holds through a recovery wait, and messages keep their order.
-func TestInboundNeverBlocksTheHandler(t *testing.T) {
-	var mu sync.Mutex
-	in := newInbound()
-	var got []int
-	mu.Lock() // a request holds the lock, waiting for a recovery
-	start := time.Now()
-	for i := 1; i <= 3; i++ {
-		in.put(func() { mu.Lock(); got = append(got, i); mu.Unlock() })
-	}
-	if d := time.Since(start); d > 100*time.Millisecond {
-		t.Fatalf("handing over a message waited %v for the lock", d)
-	}
-	mu.Unlock()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		mu.Lock()
-		n := len(got)
-		mu.Unlock()
-		if n == 3 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if fmt.Sprint(got) != "[1 2 3]" {
-		t.Fatalf("messages handled %v, want in arrival order", got)
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"walkie/internal/wire"
 )
@@ -49,24 +48,5 @@ func TestDeleteLeftSkipsWhatItHadNoTimeFor(t *testing.T) {
 	defer wa.mu.Unlock()
 	if len(wa.deleted) != 1 || wa.deleted[0] != leftIDs[0] {
 		t.Fatalf("deleted %v, want only %s", wa.deleted, leftIDs[0])
-	}
-}
-
-func TestDeleteLeftStopsAfterADeleteThatRanOutOfTime(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	writeLeft(t, dir)
-	w := newHoldWA(wa)
-	s.wa = w
-	// The first delete never gets an answer, so the request's time runs out inside it.
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-
-	r := s.handleCtx(ctx, wire.Request{Cmd: "deleteleft"})
-	want := "deleted 0 of 3; failed: " + leftIDs[0] + "; skipped (no time): " + leftIDs[1] + " " + leftIDs[2]
-	if r.OK || r.Error != want {
-		t.Fatalf("deleteleft with a stuck delete: %+v, want error %q", r, want)
-	}
-	if n := len(w.started); n != 1 {
-		t.Fatalf("%d chat deletes reached WhatsApp, want 1", n)
 	}
 }

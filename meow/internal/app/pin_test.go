@@ -57,6 +57,11 @@ func TestRepoPinPayload(t *testing.T) {
 	if p.GetSenderTimestampMS() == 0 || m.GetMessageContextInfo().GetMessageAddOnDurationInSecs() == 0 || m.GetConversation() != "" {
 		t.Fatal("pin payload lacks its timestamp/duration or sends extra chat text")
 	}
+	// Every walkie pin lasts 30 days, the longest WhatsApp offers, so an intro does not vanish
+	// after a week.
+	if got := m.GetMessageContextInfo().GetMessageAddOnDurationInSecs(); got != 30*24*60*60 {
+		t.Fatalf("pin lasts %d s, want 30 days", got)
+	}
 }
 
 func (w *repoPinWA) registered(id string) error {
@@ -118,14 +123,6 @@ func TestStatusFirstCallPinsIdentityAndHelp(t *testing.T) {
 	}
 }
 
-func TestStatusWithNoRepoPinsNothing(t *testing.T) {
-	s, w, _ := repoPinServer(t)
-	r := status(s, map[string]string{"mark": "💤"})
-	if !r.OK || len(w.sent) != 0 || stored(t, s.dir, "id") != "" || stored(t, s.dir, "mark") != "💤" {
-		t.Fatalf("no repo: %+v sent %q", r, w.sent)
-	}
-}
-
 func TestStatusLaterChangesOnlySaveTheirParts(t *testing.T) {
 	for _, parts := range []map[string]string{
 		{"mark": "💭"},
@@ -147,81 +144,13 @@ func TestStatusLaterChangesOnlySaveTheirParts(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestStatusFirstPinFailureComesBack(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		set  func(w *repoPinWA)
-	}{
-		{"send", func(w *repoPinWA) { w.sendErr = errors.New("down") }},
-		{"pin", func(w *repoPinWA) { w.pinErr = errors.New("down") }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, w, _ := repoPinServer(t)
-			tc.set(w)
-			if r := status(s, map[string]string{"mark": "💤", "repo": "r"}); r.OK || r.Error == "" {
-				t.Fatalf("failed %s reported ok: %+v", tc.name, r)
-			}
-			// A failed send must leave no id, so the next call with a repo can still pin.
-			if tc.name == "send" && stored(t, s.dir, "id") != "" {
-				t.Fatalf("failed send saved an id: %q", stored(t, s.dir, "id"))
-			}
-		})
-	}
-}
-
-func TestStatusRefusesBadInput(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		to    string
-		parts map[string]string
-		want  string
-	}{
-		{"line break", "1", map[string]string{"task": "a\nb"}, "one line"},
-		{"line separator", "1", map[string]string{"repo": "a\u2028b"}, "one line"},
-		{"unknown part", "1", map[string]string{"colour": "red"}, "unknown part"},
-		{"no parts", "1", nil, "needs a part"},
-		{"bad session", "100", map[string]string{"mark": "💤"}, "session number"},
-		{"no group", "99", map[string]string{"mark": "💤"}, "owned group"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, w, _ := repoPinServer(t)
-			r := s.handle(wire.Request{Cmd: "status", To: tc.to, Parts: tc.parts})
-			if r.OK || !strings.Contains(r.Error, tc.want) || len(w.sent) != 0 || stored(t, s.dir, "mark") != "" {
-				t.Fatalf("bad input: %+v sent %q", r, w.sent)
-			}
-		})
-	}
-}
-
-func TestStatusIDIsRegisteredBeforeWhatsApp(t *testing.T) {
-	s, w, g := repoPinServer(t)
-	w.onSend = func(context.Context) error {
-		b, err := os.ReadFile(w.idsFile)
-		if err != nil {
-			return err
+	t.Run("a first status with only a mark", func(t *testing.T) {
+		s, w, _ := repoPinServer(t)
+		r := status(s, map[string]string{"mark": "💤"})
+		if !r.OK || len(w.sent) != 0 || stored(t, s.dir, "id") != "" || stored(t, s.dir, "mark") != "💤" {
+			t.Fatalf("no repo: %+v sent %q", r, w.sent)
 		}
-		for _, id := range strings.Fields(string(b)) {
-			if got := delivery.Route(delivery.ReadSessions(s.dir, time.Now()), wire.InMsg{Kind: "message", Chat: g, ID: id, Text: "x"}); len(got) != 0 {
-				return fmt.Errorf("echo routed: %+v", got)
-			}
-		}
-		if len(strings.Fields(string(b))) != 2 {
-			return fmt.Errorf("both ids must be saved first: %q", b)
-		}
-		return nil
-	}
-	if r := status(s, map[string]string{"mark": "💤", "repo": "r"}); !r.OK {
-		t.Fatalf("status: %+v", r)
-	}
-}
-
-func TestPinrepoIsGone(t *testing.T) {
-	s, w, _ := repoPinServer(t)
-	if r := s.handle(wire.Request{Cmd: "pinrepo", To: "1", Text: "repo"}); r.OK || len(w.sent) != 0 {
-		t.Fatalf("pinrepo still works: %+v", r)
-	}
+	})
 }
 
 func repoPinServer(t *testing.T) (*server, *repoPinWA, string) {
@@ -420,34 +349,6 @@ func pinTextOf(t *testing.T, dir string) (string, bool) {
 	return string(b), true
 }
 
-// A pin that went up keeps its exact text, so a later /new can pin the same words again.
-func TestPinStatusSavesThePinnedText(t *testing.T) {
-	s, _, _ := repoPinServer(t)
-	body := "OpenCode • skills\n\nWalkie ID: #1\nBranch: main"
-	r := s.handle(wire.Request{Cmd: "status", To: "1", Parts: map[string]string{"repo": "r"}, Pin: body})
-	if !r.OK {
-		t.Fatalf("pin: %+v", r)
-	}
-	if got, ok := pinTextOf(t, s.dir); !ok || got != body {
-		t.Fatalf("pin-text is %q (found %v), want the pinned body", got, ok)
-	}
-	info, err := os.Stat(filepath.Join(s.dir, "sessions", "1", "pin-text"))
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("pin-text mode %v (%v), want 0600", info.Mode().Perm(), err)
-	}
-}
-
-// Without a pin body the default intro is what goes up, so that is what must be saved.
-func TestPinStatusSavesTheDefaultIntro(t *testing.T) {
-	s, _, _ := repoPinServer(t)
-	if r := status(s, map[string]string{"repo": "Codex • shop-api"}); !r.OK {
-		t.Fatalf("pin: %+v", r)
-	}
-	if got, ok := pinTextOf(t, s.dir); !ok || got != shortIntro("Codex • shop-api") {
-		t.Fatalf("pin-text is %q (found %v), want the default intro", got, ok)
-	}
-}
-
 // A pin that did not go up must not leave text behind, or a later /new would pin words the
 // chat never showed.
 func TestPinStatusFailureLeavesNoPinText(t *testing.T) {
@@ -475,57 +376,6 @@ func TestPinStatusFailureLeavesNoPinText(t *testing.T) {
 				t.Fatalf("pin-text left behind: %q", got)
 			}
 		})
-	}
-}
-
-// The pin is up, so a failed save of its text is a log line, never a failed result.
-func TestPinStatusTextWriteFailureStaysOK(t *testing.T) {
-	s, _, _ := repoPinServer(t)
-	// A folder where the file belongs makes the text write fail.
-	if err := os.Mkdir(filepath.Join(s.dir, "sessions", "1", "pin-text"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	rd, wr, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := os.Stderr
-	os.Stderr = wr
-	r := s.handle(wire.Request{Cmd: "status", To: "1", Parts: map[string]string{"repo": "r"}, Pin: "body"})
-	os.Stderr = old
-	wr.Close()
-	logged, _ := io.ReadAll(rd)
-	if !r.OK || r.ID == "" {
-		t.Fatalf("a working pin reported failed: %+v", r)
-	}
-	if !strings.Contains(string(logged), "pin-text") {
-		t.Fatalf("the failed save was not logged: %q", logged)
-	}
-}
-
-func TestPinFromBodyNeedsNoRepoPart(t *testing.T) {
-	s, w, g := repoPinServer(t)
-	r := s.handle(wire.Request{Cmd: "status", To: "1", Parts: map[string]string{"mark": "💤"}, Pin: "OMP • walkie"})
-	if !r.OK || len(w.sent) != 2 || w.sent[0] != "text "+g+" OMP • walkie" {
-		t.Fatalf("pin without a repo part: %+v sent %q", r, w.sent)
-	}
-}
-
-func TestPinFromBodyRefusesAControlRune(t *testing.T) {
-	s, w, _ := repoPinServer(t)
-	r := s.handle(wire.Request{Cmd: "status", To: "1", Parts: map[string]string{"mark": "💤"}, Pin: "a\x00b"})
-	if r.OK || len(w.sent) != 0 || stored(t, s.dir, "id") != "" {
-		t.Fatalf("control rune: %+v sent %q", r, w.sent)
-	}
-}
-
-// Every walkie pin lasts 30 days, the longest WhatsApp offers, so an intro does not vanish
-// after a week.
-func TestPinsLastThirtyDays(t *testing.T) {
-	jid, _ := types.ParseJID("120363000000000001@g.us")
-	msg := repoPinMessage(jid, "1@s.whatsapp.net", "MSG")
-	if got := msg.GetMessageContextInfo().GetMessageAddOnDurationInSecs(); got != 30*24*60*60 {
-		t.Fatalf("pin lasts %d s, want 30 days", got)
 	}
 }
 

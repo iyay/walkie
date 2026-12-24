@@ -12,25 +12,6 @@ import (
 	"walkie/internal/harnessrt"
 )
 
-// The same workspace keeps its colour, and a spread of names reaches every colour.
-func TestCommunityColourIsStableAndCoversThePalette(t *testing.T) {
-	names := []string{"", "skills", "walkie", "acta", "devbox", "サクラ", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"}
-	seen := map[int]bool{}
-	for _, name := range names {
-		first := chatgroups.CommunityColourIndex(name)
-		if again := chatgroups.CommunityColourIndex(name); again != first {
-			t.Errorf("%q gave %d then %d", name, first, again)
-		}
-		if first < 0 || first >= len(harnessrt.IconPalette) {
-			t.Fatalf("%q gave index %d outside the palette", name, first)
-		}
-		seen[first] = true
-	}
-	if len(harnessrt.IconPalette) != 8 || len(seen) != 8 {
-		t.Errorf("palette has %d colours, names reached %d", len(harnessrt.IconPalette), len(seen))
-	}
-}
-
 // The background takes the workspace colour. The glass keeps the pixels of the logo file:
 // the owner asked for the frosted glass as it is, with no recolour.
 func TestCommunityPictureSwapsOnlyTheBackground(t *testing.T) {

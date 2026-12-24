@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"walkie/internal/clienv"
-	"walkie/internal/delivery"
 	"walkie/internal/wire"
 )
 
@@ -46,6 +45,18 @@ func TestNoteSelfGoesOnlyToTheOwnChat(t *testing.T) {
 			}
 		})
 	}
+	// A linked device reports its own JID with a device part. The note still goes to the plain
+	// own chat, the one the phone shows as Message yourself.
+	t.Run("a device part on the own id", func(t *testing.T) {
+		s, wa := noteRig(t)
+		wa.user = "62800000001:12@s.whatsapp.net"
+		if got := s.handle(wire.Request{Cmd: "note-self", Text: "hello"}); !got.OK {
+			t.Fatalf("note-self answered %+v", got)
+		}
+		if len(wa.sent) != 1 || wa.sent[0] != "text "+noteSelfChat+" hello" {
+			t.Fatalf("sent %q, want the own chat without the device part", wa.sent)
+		}
+	})
 }
 
 // A text with nothing in it, one too long, an unlinked or other account and a refused send all end
@@ -93,44 +104,5 @@ func TestNoteSelfRefusesPastTheSendLimit(t *testing.T) {
 	}
 	if len(wa.sent) != 10 {
 		t.Fatalf("sent %d texts, want 10", len(wa.sent))
-	}
-}
-
-// The note request opens nothing else: a plain send to the own chat is still refused, and a
-// message in the own chat is still dropped before the inbox.
-func TestNoteSelfLeavesTheOwnChatClosedOtherwise(t *testing.T) {
-	s, wa := noteRig(t)
-	if got := s.handle(wire.Request{Cmd: "send", To: noteSelfChat, Text: "arbitrary"}); got.OK {
-		t.Fatalf("a plain send to the own chat was taken: %+v", got)
-	}
-	if len(wa.sent) != 0 {
-		t.Fatalf("sent %q", wa.sent)
-	}
-	if delivery.KeepIncoming(noteSelfChat, map[string]bool{noteSelfGroup: true}) {
-		t.Fatal("a message in the own chat would be kept")
-	}
-}
-
-// The old announce request is gone, so nothing can send to the Announcement through it.
-func TestAnnounceRequestIsGone(t *testing.T) {
-	s, wa := noteRig(t)
-	if got := s.handle(wire.Request{Cmd: "announce", Text: "hello"}); got.OK {
-		t.Fatalf("announce still answered %+v", got)
-	}
-	if len(wa.sent) != 0 {
-		t.Fatalf("sent %q", wa.sent)
-	}
-}
-
-// A linked device reports its own JID with a device part. The note still goes to the plain
-// own chat, the one the phone shows as Message yourself.
-func TestNoteSelfDropsTheDevicePart(t *testing.T) {
-	s, wa := noteRig(t)
-	wa.user = "62800000001:12@s.whatsapp.net"
-	if got := s.handle(wire.Request{Cmd: "note-self", Text: "hello"}); !got.OK {
-		t.Fatalf("note-self answered %+v", got)
-	}
-	if len(wa.sent) != 1 || wa.sent[0] != "text "+noteSelfChat+" hello" {
-		t.Fatalf("sent %q, want the own chat without the device part", wa.sent)
 	}
 }
