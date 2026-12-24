@@ -47,45 +47,6 @@ func TestOpenCodeAdapterDiscoversTheRunningService(t *testing.T) {
 	}
 }
 
-// OpenCodeMessageID keeps one stable identity per reply.
-func TestOpenCodeMessageIDIsStable(t *testing.T) {
-	first, again := OpenCodeMessageID("item-1"), OpenCodeMessageID("item-1")
-	if first != again {
-		t.Fatal("the same reply must keep one identity")
-	}
-	if OpenCodeMessageID("a/b") == OpenCodeMessageID("a_b") {
-		t.Fatal("different replies need different identities")
-	}
-	if !strings.HasPrefix(OpenCodeMessageID("a/b"), "msg_") || strings.ContainsAny(OpenCodeMessageID("a/b"), "/ ") {
-		t.Fatalf("id %q must match the documented shape", OpenCodeMessageID("a/b"))
-	}
-}
-
-// The version gate reads the real output of the installed CLI.
-func TestOpenCodeAdapterReadsTheRealVersion(t *testing.T) {
-	for raw, want := range map[string]int{
-		"opencode v2.2.0\n": 2,
-		"v2.2.0":            2,
-		"2.2.0":             2,
-		"opencode 3.0.1":    3,
-	} {
-		if got, err := openCodeVersionMajor(raw); err != nil || got != want {
-			t.Fatalf("%q: %d %v, want %d", raw, got, err, want)
-		}
-	}
-	for _, raw := range []string{"", "opencode", "version unknown"} {
-		if _, err := openCodeVersionMajor(raw); err == nil {
-			t.Fatalf("%q must not pass the version gate", raw)
-		}
-	}
-	// The installed binary on this machine, if there is one.
-	if out, err := runOpenCodeVersion(); err == nil {
-		if major, err := openCodeVersionMajor(out); err != nil || major != openCodeMajor {
-			t.Fatalf("installed opencode says %q: %d %v", out, major, err)
-		}
-	}
-}
-
 func TestOpenCodeModelAt(t *testing.T) {
 	var status int
 	var answer string

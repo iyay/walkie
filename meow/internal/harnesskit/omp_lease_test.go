@@ -44,9 +44,7 @@ func TestOMPLease(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestOMPLeaseEmptyIDIsUnknown(t *testing.T) {
+	// A missing id must never read as free.
 	useFakeLease(t, `{"held":[],"unknown":[]}`, nil)
 	if got := OmpLease(""); got != LeaseUnknown {
 		t.Fatalf("OmpLease(\"\") = %v, want unknown", got)

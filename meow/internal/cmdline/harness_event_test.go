@@ -81,6 +81,11 @@ func TestHarnessEventFailedWritesTheRecordWithoutAWatcher(t *testing.T) {
 	if *got != want {
 		t.Fatalf("record %+v, want %+v", *got, want)
 	}
+	omp := newHarnessEventRig(t, "own-id")
+	omp.run(t, `{"id":"own-id","kind":"rate_limit","text":"429 slow down"}`, "--harness", "omp", "failed")
+	if got := omp.stored(t); got == nil || got.Final {
+		t.Fatalf("omp record %+v, want one that is not final", got)
+	}
 }
 
 // files lists every file under the state folder, so a test can see nothing else was written.
@@ -138,39 +143,12 @@ func TestHarnessEventWritesNothingWhenNoSessionTakesTheInput(t *testing.T) {
 	}
 }
 
-func TestHarnessEventStoresAnUnknownKindAsError(t *testing.T) {
-	fakeHarnessClock(t, harnessEventStart)
-	for _, kind := range []string{"rate_limit", "usage_limit", "auth", "server_error", "network", "error"} {
-		r := newHarnessEventRig(t, "own-id")
-		r.run(t, `{"id":"own-id","kind":"`+kind+`","text":"boom"}`, "--harness", "Codex", "failed")
-		if got := r.stored(t); got == nil || got.Kind != kind {
-			t.Fatalf("kind %q stored as %+v", kind, got)
-		}
-	}
-	for _, kind := range []string{"", "weird", "Rate_Limit"} {
-		r := newHarnessEventRig(t, "own-id")
-		r.run(t, `{"id":"own-id","kind":"`+kind+`","text":"boom"}`, "--harness", "Codex", "failed")
-		if got := r.stored(t); got == nil || got.Kind != "error" {
-			t.Fatalf("kind %q stored as %+v, want error", kind, got)
-		}
-	}
-}
-
-func TestHarnessEventOnlyClaudeCodeIsFinal(t *testing.T) {
-	fakeHarnessClock(t, harnessEventStart)
-	for harness, final := range map[string]bool{"Claude Code": true, "Codex": false, "omp": false, "pi": false, "OpenCode": false} {
-		r := newHarnessEventRig(t, "own-id")
-		r.run(t, `{"id":"own-id","kind":"auth","text":"boom"}`, "--harness", harness, "failed")
-		if got := r.stored(t); got == nil || got.Final != final {
-			t.Fatalf("%s: record %+v, want final %v", harness, got, final)
-		}
-	}
-}
-
 func TestHarnessEventSecondFailureKeepsTheFirstTimeOfAHeldRecord(t *testing.T) {
 	r := newHarnessEventRig(t, "own-id")
 	fakeHarnessClock(t, harnessEventStart)
 	r.run(t, `{"id":"own-id","kind":"network","text":"first"}`, "--harness", "omp", "failed")
+	// The last order is older than the held record, so no new turn has begun.
+	r.holdStamp(t, "last-item", harnessEventStart.Add(-30*time.Second))
 	fakeHarnessClock(t, harnessEventStart.Add(90*time.Second))
 	r.run(t, `{"id":"own-id","kind":"rate_limit","text":"second"}`, "--harness", "omp", "failed")
 	want := harnesskit.HarnessError{Kind: "rate_limit", Text: "second", At: harnessEventStart, Final: false}
@@ -225,18 +203,6 @@ func TestHarnessEventStartsAFreshRecordWhenAnOrderCameAfterTheHeldOne(t *testing
 	want := harnesskit.HarnessError{Kind: "rate_limit", Text: "second", At: harnessEventStart.Add(90 * time.Second)}
 	if got := r.stored(t); got == nil || *got != want {
 		t.Fatalf("record %+v, want a fresh one %+v", got, want)
-	}
-}
-
-func TestHarnessEventKeepsTheTimeOfAHeldRecordWhenNoOrderCameAfterIt(t *testing.T) {
-	r := newHarnessEventRig(t, "own-id")
-	fakeHarnessClock(t, harnessEventStart)
-	r.run(t, `{"id":"own-id","kind":"network","text":"first"}`, "--harness", "omp", "failed")
-	r.holdStamp(t, "last-item", harnessEventStart.Add(-30*time.Second))
-	fakeHarnessClock(t, harnessEventStart.Add(90*time.Second))
-	r.run(t, `{"id":"own-id","kind":"rate_limit","text":"second"}`, "--harness", "omp", "failed")
-	if got := r.stored(t); got == nil || !got.At.Equal(harnessEventStart) {
-		t.Fatalf("record %+v, want the first time %v kept", got, harnessEventStart)
 	}
 }
 

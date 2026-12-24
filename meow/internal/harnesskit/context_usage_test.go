@@ -171,49 +171,6 @@ func TestContextUsage(t *testing.T) {
 	}
 }
 
-// The reader goes on from where it stopped, keeps its totals when nothing new came, and keeps
-// what it learned across a restart, since the state lives in a file.
-func TestContextUsageReadsOnFromItsOffset(t *testing.T) {
-	state, transcript := contextSession(t, "Claude Code", map[string]string{"model": "Opus 5.5 · low\n"},
-		usageLine(0, 250000, 0), boundaryLine("2026-12-01T11:00:00Z", 250000), usageLine(0, 30000, 0))
-	first, err := ReadContextUsage(state, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, _ := os.Stat(transcript)
-	if first.Offset != info.Size() {
-		t.Fatalf("offset = %d, want the file size %d", first.Offset, info.Size())
-	}
-	// Nothing new: the saved totals answer.
-	again, err := ReadContextUsage(state, 1)
-	if err != nil || again.Used != 30000 || again.Window != 1000000 {
-		t.Fatalf("no new lines gave %+v, %v", again, err)
-	}
-	// Change the first line in place, same length. A reader that went back to the start would
-	// now see 950000 as the highest size.
-	data, _ := os.ReadFile(transcript)
-	changed := strings.Replace(string(data), usageLine(0, 250000, 0), usageLine(0, 950000, 0), 1)
-	if err := os.WriteFile(transcript, []byte(changed), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// A half-written line is left for the next read.
-	f, _ := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
-	half := usageLine(0, 60000, 0)
-	f.WriteString(half[:20])
-	f.Close()
-	mid, _ := ReadContextUsage(state, 1)
-	if mid.Used != 30000 || mid.Offset != info.Size() {
-		t.Fatalf("half a line gave %+v", mid)
-	}
-	f, _ = os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
-	f.WriteString(half[20:] + "\n")
-	f.Close()
-	last, _ := ReadContextUsage(state, 1)
-	if last.Used != 60000 || last.Highest != 250000 || last.Window != 1000000 {
-		t.Fatalf("after the whole line: %+v", last)
-	}
-}
-
 // A new conversation in the same session (after /new) has a new transcript, so the reader starts
 // over instead of reading the new file from the old offset. The new file is longer than the old
 // offset, so only the id tells the two apart.

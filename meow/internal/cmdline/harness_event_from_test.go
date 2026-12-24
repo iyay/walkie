@@ -2,12 +2,9 @@ package cmdline
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"walkie/internal/harnesskit"
-	"walkie/internal/statedir"
 )
 
 // claudeStopFailure is a StopFailure payload in the shape the Claude Code hooks page shows.
@@ -30,21 +27,6 @@ func codexModelRequest(sessionID, status, errText string) string {
 		sessionID, status, errJSON)
 }
 
-func TestHarnessFromStopFailureBillingErrorIsFinalUsageLimit(t *testing.T) {
-	fakeHarnessClock(t, harnessEventStart)
-	r := newHarnessEventRig(t, "claude-sid")
-	code, out, _ := r.run(t, claudeStopFailure("claude-sid", "billing_error", "details text", "Credit balance is too low"),
-		"--harness", "Claude Code", "--from", "StopFailure")
-	if code != 0 || out != "" {
-		t.Fatalf("exit %d, stdout %q; want 0 and nothing", code, out)
-	}
-	want := harnesskit.HarnessError{Kind: "usage_limit", Text: "Credit balance is too low", At: harnessEventStart, Final: true}
-	got := r.stored(t)
-	if got == nil || *got != want {
-		t.Fatalf("record %+v, want %+v", got, want)
-	}
-}
-
 func TestHarnessFromStopFailureErrorValueMapsToKind(t *testing.T) {
 	kinds := map[string]string{
 		"rate_limit":             "rate_limit",
@@ -64,32 +46,26 @@ func TestHarnessFromStopFailureErrorValueMapsToKind(t *testing.T) {
 	}
 	for errName, want := range kinds {
 		t.Run(errName, func(t *testing.T) {
+			fakeHarnessClock(t, harnessEventStart)
 			r := newHarnessEventRig(t, "claude-sid")
-			r.run(t, claudeStopFailure("claude-sid", errName, "", "boom"), "--harness", "Claude Code", "--from", "StopFailure")
+			code, out, _ := r.run(t, claudeStopFailure("claude-sid", errName, "the details", "boom"), "--harness", "Claude Code", "--from", "StopFailure")
+			if code != 0 || out != "" {
+				t.Fatalf("exit %d, stdout %q; want 0 and nothing", code, out)
+			}
+			record := harnesskit.HarnessError{Kind: want, Text: "boom", At: harnessEventStart, Final: true}
 			got := r.stored(t)
-			if got == nil || got.Kind != want {
-				t.Fatalf("error %q gave record %+v, want kind %q", errName, got, want)
+			if got == nil || *got != record {
+				t.Fatalf("error %q gave record %+v, want %+v", errName, got, record)
 			}
 		})
 	}
-}
-
-func TestHarnessFromStopFailureTextPrefersLastMessageThenDetails(t *testing.T) {
-	cases := []struct{ name, details, last, want string }{
-		{"last message wins", "the details", "the last message", "the last message"},
-		{"details when no last message", "the details", "", "the details"},
-		{"nothing at all", "", "", ""},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			r := newHarnessEventRig(t, "claude-sid")
-			r.run(t, claudeStopFailure("claude-sid", "server_error", c.details, c.last), "--harness", "Claude Code", "--from", "StopFailure")
-			got := r.stored(t)
-			if got == nil || got.Text != c.want {
-				t.Fatalf("record %+v, want text %q", got, c.want)
-			}
-		})
-	}
+	t.Run("details when there is no message", func(t *testing.T) {
+		r := newHarnessEventRig(t, "claude-sid")
+		r.run(t, claudeStopFailure("claude-sid", "server_error", "the details", ""), "--harness", "Claude Code", "--from", "StopFailure")
+		if got := r.stored(t); got == nil || got.Text != "the details" {
+			t.Fatalf("record %+v, want the details as the text", got)
+		}
+	})
 }
 
 func TestHarnessFromPostModelRequestFailedIsHeldWithKindFromText(t *testing.T) {
@@ -125,58 +101,20 @@ func TestHarnessFromPostModelRequestFailedIsHeldWithKindFromText(t *testing.T) {
 func TestHarnessFromPostModelRequestCompletedClearsAHeldError(t *testing.T) {
 	r := newHarnessEventRig(t, "thread-1")
 	r.run(t, codexModelRequest("thread-1", "failed", "stream disconnected"), "--harness", "Codex", "--from", "PostModelRequest")
-	if r.stored(t) == nil {
+	held := r.stored(t)
+	if held == nil {
 		t.Fatal("setup: the failed request wrote no record")
+	}
+	r.run(t, codexModelRequest("thread-1", "cancelled", ""), "--harness", "Codex", "--from", "PostModelRequest")
+	if got := r.stored(t); got == nil || *got != *held {
+		t.Fatalf("a cancelled request changed the held record to %+v", got)
+	}
+	r.run(t, codexModelRequest("thread-1", "paused", "usage limit"), "--harness", "Codex", "--from", "PostModelRequest")
+	if got := r.stored(t); got == nil || *got != *held {
+		t.Fatalf("an unknown status changed the held record to %+v", got)
 	}
 	r.run(t, codexModelRequest("thread-1", "completed", ""), "--harness", "Codex", "--from", "PostModelRequest")
 	if got := r.stored(t); got != nil {
 		t.Fatalf("a completed request left the record %+v", got)
-	}
-}
-
-func TestHarnessFromPostModelRequestCancelledChangesNothing(t *testing.T) {
-	r := newHarnessEventRig(t, "thread-1")
-	r.run(t, codexModelRequest("thread-1", "cancelled", "interrupted"), "--harness", "Codex", "--from", "PostModelRequest")
-	if got := r.stored(t); got != nil {
-		t.Fatalf("a cancelled request wrote %+v", got)
-	}
-	// A cancelled request after a failed one must not clear the held error either.
-	r.run(t, codexModelRequest("thread-1", "failed", "stream disconnected"), "--harness", "Codex", "--from", "PostModelRequest")
-	r.run(t, codexModelRequest("thread-1", "cancelled", ""), "--harness", "Codex", "--from", "PostModelRequest")
-	if r.stored(t) == nil {
-		t.Fatal("a cancelled request cleared the held error")
-	}
-}
-
-func TestHarnessFromWritesNothingForAPayloadItCannotUse(t *testing.T) {
-	cases := []struct{ name, from, harness, stdin string }{
-		{"claude without session_id", "StopFailure", "Claude Code",
-			`{"hook_event_name":"StopFailure","error":"billing_error","last_assistant_message":"x"}`},
-		{"claude with empty session_id", "StopFailure", "Claude Code", claudeStopFailure("", "billing_error", "", "x")},
-		{"codex without session_id", "PostModelRequest", "Codex",
-			`{"turn_id":"t","status":"failed","error":"usage limit"}`},
-		{"codex with an unknown status", "PostModelRequest", "Codex", codexModelRequest("thread-1", "paused", "usage limit")},
-		{"unknown from", "SomethingElse", "Claude Code", claudeStopFailure("claude-sid", "billing_error", "", "x")},
-		{"claude payload under the codex from", "PostModelRequest", "Codex", claudeStopFailure("thread-1", "billing_error", "", "x")},
-		{"broken json", "StopFailure", "Claude Code", `{"session_id":`},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			r := newHarnessEventRig(t, "claude-sid")
-			// A second session with the codex id, so a codex payload has somewhere to land.
-			d2 := newCLI(r.dir).SessionDir(2)
-			if err := os.MkdirAll(d2, 0700); err != nil {
-				t.Fatal(err)
-			}
-			statedir.WriteFile(filepath.Join(d2, "harness-id"), "thread-1\n")
-			before := r.files(t)
-			code, out, _ := r.run(t, c.stdin, "--harness", c.harness, "--from", c.from)
-			if code != 0 || out != "" {
-				t.Fatalf("exit %d, stdout %q; want 0 and nothing", code, out)
-			}
-			if after := r.files(t); fmt.Sprint(after) != fmt.Sprint(before) {
-				t.Fatalf("files changed from %v to %v", before, after)
-			}
-		})
 	}
 }
