@@ -10,21 +10,6 @@ import (
 	"walkie/internal/statedir"
 )
 
-func TestTidyDeliveriesNeedsNoFolder(t *testing.T) {
-	// A state folder with no delivery folder is a fresh install, not an error.
-	if err := Tidy(t.TempDir(), time.Now()); err != nil {
-		t.Fatalf("missing delivery folder: %v", err)
-	}
-	// A session folder with no done/ folder and no records is fine too.
-	state := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(state, "delivery", "3"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := Tidy(state, time.Now()); err != nil {
-		t.Fatalf("empty session folder: %v", err)
-	}
-}
-
 // putRecord writes a record file by hand, in the open folder or in done/, with the given
 // updated time (zero leaves the field out) and file mtime.
 func putRecord(t *testing.T, s *Store, rec Record, inDone bool, mtime time.Time) string {

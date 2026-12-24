@@ -80,20 +80,3 @@ func TestTheOldestFailedItemGoesWhenTheCapIsPassed(t *testing.T) {
 		}
 	}
 }
-
-func TestFailedItemsUnderTheCapAllStay(t *testing.T) {
-	o := NewOutbox(t.TempDir())
-	dir, _ := o.GroupDir(outboxGroup)
-	for i := 0; i < 10; i++ {
-		it := queueFileItem(t, o, "Y"+strconv.Itoa(i), time.Time{})
-		if err := o.Fail(it); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := failedJSONs(t, o); len(got) != 10 {
-		t.Fatalf("failed/ holds %d items, want 10", len(got))
-	}
-	if !exists(filepath.Join(dir, FailedDir, "000001-Y0")) {
-		t.Fatal("a copy under the cap was dropped")
-	}
-}

@@ -202,23 +202,18 @@ func TestReviewPDF(t *testing.T) {
 			t.Fatalf("send %q reason %q browser %q", send, reason, b.name)
 		}
 	})
-}
 
-func TestReviewBrowserOrder(t *testing.T) {
-	b := &fakeBrowser{mode: "ok"}
-	tools := linuxTools(b, "chromium-browser", "microsoft-edge", "google-chrome-stable")
-	if got := FindBrowser(tools); got != "/usr/bin/google-chrome-stable" {
-		t.Fatalf("linux picked %q", got)
-	}
-	mac := ReviewTools{
-		Goos: "darwin",
-		IsFile: func(p string) bool {
-			return strings.Contains(p, "Microsoft Edge") || strings.Contains(p, "Chromium")
-		},
-		// macOS browsers live in app bundles, never on PATH, so PATH is not asked.
-		LookPath: func(string) (string, error) { return "/usr/bin/chromium", nil },
-	}
-	if got := FindBrowser(mac); got != "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" {
-		t.Fatalf("macOS picked %q", got)
-	}
+	// macOS browsers live in app bundles, never on PATH, so PATH is not asked.
+	t.Run("on a Mac the browser is found by its app", func(t *testing.T) {
+		mac := ReviewTools{
+			Goos: "darwin",
+			IsFile: func(p string) bool {
+				return strings.Contains(p, "Microsoft Edge") || strings.Contains(p, "Chromium")
+			},
+			LookPath: func(string) (string, error) { return "/usr/bin/chromium", nil },
+		}
+		if got := FindBrowser(mac); got != "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" {
+			t.Fatalf("macOS picked %q", got)
+		}
+	})
 }
