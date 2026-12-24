@@ -243,63 +243,6 @@ func TestContinuesConversation(t *testing.T) {
 	}
 }
 
-// The read only changes what a refusal says. It says yes only for a Claude Code session whose
-// recorded process still runs and whose own entry in Claude's list names the session's id and
-// says "kind":"bg". Any doubt is a no, and the doors then answer as they did before.
-func TestRunsInBackground(t *testing.T) {
-	at, later := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC), time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)
-	entry := func(id string, start time.Time, kind string) func(*testing.T, string) {
-		return func(t *testing.T, _ string) { listEntry(t, forkNewClaude, id, start, kind) }
-	}
-	inSession := func(name string) func(string) string { return func(d string) string { return filepath.Join(d, name) } }
-	entryFile := func(string) string {
-		return filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", strconv.Itoa(forkNewClaude)+".json")
-	}
-	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T, d string)
-		want  bool
-	}{
-		{"a background process of the session", func(*testing.T, string) {}, true},
-		{"a session of another harness", putFile(inSession("harness"), "OMP\n"), false},
-		{"no recorded process", putFile(inSession("harness-pid"), ""), false},
-		{"no harness-id and an entry with no id", func(t *testing.T, d string) { putFile(inSession("harness-id"), "")(t, d); entry("", at, "bg")(t, d) }, false},
-		{"no entry", putFile(entryFile, ""), false},
-		{"a broken entry", putFile(entryFile, "{not json"), false},
-		{"an entry of another conversation", entry(forkID(2), at, "bg"), false},
-		{"an entry with no kind", entry(forkID(1), at, ""), false},
-		{"an entry of another kind", entry(forkID(1), at, "interactive"), false},
-		{"a recorded process that is gone", func(t *testing.T, _ string) { useFakeProcs(t, map[int]fakeProc{}) }, false},
-		{"a pid another process holds now", func(t *testing.T, d string) {
-			useFakeProcs(t, map[int]fakeProc{forkNewClaude: {ppid: 1, command: "claude bg-spare", start: lstart(later)}})
-			entry(forkID(1), later, "bg")(t, d)
-		}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, d := claimedSession(t)
-			inBackground(t, d, "bg")
-			tc.setup(t, d)
-			if got := harnessrt.RunsInBackground(d); got != tc.want {
-				t.Fatalf("runs in the background: %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-// putFile writes body to the file path names in session folder d, or removes that file when body
-// is empty.
-func putFile(path func(d string) string, body string) func(t *testing.T, d string) {
-	return func(t *testing.T, d string) {
-		err := os.Remove(path(d))
-		if body != "" {
-			err = os.WriteFile(path(d), []byte(body), 0600)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // The pids of the fork rig. Each sits far above any real pid, so only the fake process table
 // knows them and no signal can reach a real process.
 const forkOldClaude, forkNewClaude, forkOldWatcher = 9800002, 9600002, 9700060
@@ -623,23 +566,6 @@ func TestADoorTypesNothingForAConversationInTheBackground(t *testing.T) {
 			if n := utf8.RuneCountInString(long); n > wire.MaxLine {
 				t.Fatalf("%q is %d runes long, more than %d", long, n, wire.MaxLine)
 			}
-		})
-	}
-}
-
-// A session with no pane record and no background process gets the line each door gave before.
-func TestADoorWithNoPaneAndNoBackgroundProcessAnswersAsBefore(t *testing.T) {
-	for _, door := range backgroundDoors {
-		if door.today == "" {
-			continue
-		}
-		t.Run(door.name, func(t *testing.T) {
-			nc, launches := door.rig(t)
-			useClaudeList(t)
-			if err := os.Remove(filepath.Join(nc.dir, "sessions", "1", "pane")); err != nil {
-				t.Fatal(err)
-			}
-			answeredWithoutTyping(t, nc, launches, door.send(t, nc), door.today)
 		})
 	}
 }

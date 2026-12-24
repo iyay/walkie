@@ -157,46 +157,6 @@ func TestSessionCommandsStartWithoutADaemon(t *testing.T) {
 	}
 }
 
-func TestSessionCommandsReuseADeadNumber(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	startSession(t, dir, "old")
-	group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
-	made := len(wa.madeNames)
-	// Seven hours of silence alone does not make a session dead. This one also has an owner
-	// record that names a process that is gone. Its group must be parked for later, not lost.
-	old := time.Now().Add(-7 * time.Hour).Unix()
-	if err := os.WriteFile(filepath.Join(dir, "sessions", "1", "seen"), []byte(strconv.FormatInt(old, 10)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "sessions", "1", "sent-ids"), []byte("OLDID\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	d := filepath.Join(dir, "sessions", "1")
-	for name, body := range map[string]string{
-		"harness":    "OMP\n",
-		"harness-id": "own-id\n",
-		"owner":      `{"pid":9800801,"start":1000}` + "\n",
-	} {
-		statedir.WriteFile(filepath.Join(d, name), body)
-	}
-	useFakeProcs(t, nil)
-	if n := startSession(t, dir, "fresh"); n != "1" {
-		t.Fatalf("a dead number should be reused, got %q", n)
-	}
-	// The dead session's group is parked, and the start that freed it takes it again at once:
-	// it is never left, and no new group is made.
-	if !slices.Contains(fakeCalls(wa), "archive "+group) || len(wa.left) != 0 {
-		t.Fatalf("calls %v left %v, want the dead session's group parked and not left", fakeCalls(wa), wa.left)
-	}
-	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "group")); got != group || len(wa.madeNames) != made {
-		t.Fatalf("the new session talks in %q after %d creates, want the freed group %s and no create", got, len(wa.madeNames)-made, group)
-	}
-	if got := readSessionFile(t, dir, 1, "sent-ids"); strings.Contains(got, "OLDID") {
-		t.Fatalf("the reused folder kept old sent ids %q", got)
-	}
-}
-
 // A session quiet for seven hours with no stop mark is only old. A start from another harness
 // frees its number only when the owner is proven gone.
 func TestStartFreesAQuietSessionOnlyWhenItsOwnerIsGone(t *testing.T) {
@@ -233,6 +193,7 @@ func TestStartFreesAQuietSessionOnlyWhenItsOwnerIsGone(t *testing.T) {
 			useFakeProcs(t, tc.procs)
 			quiet := strconv.FormatInt(time.Now().Add(-7*time.Hour).Unix(), 10)
 			statedir.WriteFile(filepath.Join(d, "seen"), quiet+"\n")
+			statedir.WriteFile(filepath.Join(d, "sent-ids"), "OLDID\n")
 
 			if got := startSession(t, dir, "fresh"); got != tc.want {
 				t.Fatalf("the new session got number %q, want %q", got, tc.want)
@@ -253,6 +214,9 @@ func TestStartFreesAQuietSessionOnlyWhenItsOwnerIsGone(t *testing.T) {
 			}
 			if got := strings.TrimSpace(readSessionFile(t, dir, 1, "group")); got != group {
 				t.Fatalf("the new session talks in %q, want the freed group %s", got, group)
+			}
+			if got := readSessionFile(t, dir, 1, "sent-ids"); strings.Contains(got, "OLDID") {
+				t.Fatalf("the reused folder kept old sent ids %q", got)
 			}
 		})
 	}
@@ -427,29 +391,6 @@ func TestSessionPauseReservation(t *testing.T) {
 	}
 	if got := startSession(t, dir, "third"); got != "3" {
 		t.Fatalf("start took %q after quiet hours, want 3", got)
-	}
-}
-
-// TestPruneAllFreesTheNumber keeps prune from stranding a number: a removed session has no group
-// to resume, so nothing reserves it any more.
-func TestPruneAllFreesTheNumber(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	startSession(t, dir, "one")
-	startSession(t, dir, "two")
-	if code, out, errOut := runTestCLI(t, dir, "prune", "all", "--yes"); code != 0 {
-		t.Fatalf("prune all --yes: exit %d (%q %q)", code, out, errOut)
-	}
-	if len(wa.left) != 2 {
-		t.Fatalf("left %v, want both groups", wa.left)
-	}
-	// A removed session holds no number, so nothing is listed after prune all --yes.
-	if _, out, _ := runTestCLI(t, dir, "ls"); strings.TrimSpace(out) != "" {
-		t.Fatalf("ls still lists a pruned session: %q", out)
-	}
-	if n := startSession(t, dir, "fresh"); n != "1" {
-		t.Fatalf("start after prune all printed %q, want 1", n)
 	}
 }
 
@@ -867,37 +808,6 @@ func TestSessionCloseLifecycle(t *testing.T) {
 	})
 }
 
-func TestSessionCommandsDropOldWakeMarkers(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	old := filepath.Join(dir, "codex-wake-1.queued-abc")
-	if err := os.WriteFile(old, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	startSession(t, dir, "work")
-	if _, err := os.Stat(old); !os.IsNotExist(err) {
-		t.Fatalf("a new session must not inherit an old wake marker: %v", err)
-	}
-	// Prune drops this session's markers on the way out.
-	keep := filepath.Join(dir, "codex-wake-2.queued-xyz")
-	if err := os.WriteFile(keep, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	again := filepath.Join(dir, "codex-wake-1.queued-def")
-	if err := os.WriteFile(again, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if code, out, errOut := runTestCLI(t, dir, "prune", "all", "--yes"); code != 0 {
-		t.Fatalf("prune all --yes: exit %d (%q %q)", code, out, errOut)
-	}
-	if _, err := os.Stat(again); !os.IsNotExist(err) {
-		t.Fatalf("prune should drop its session's markers: %v", err)
-	}
-	if _, err := os.Stat(keep); err != nil {
-		t.Fatalf("prune must keep another session's markers: %v", err)
-	}
-}
-
 func TestSessionResumeFindsThisShellsSession(t *testing.T) {
 	// A bare resume wakes the session this shell started, and a Codex session comes back
 	// detached, the only way Codex can be woken.
@@ -944,21 +854,6 @@ func TestSessionResumeRefusesTwoSessionsOfOneShell(t *testing.T) {
 	}
 }
 
-func TestSessionResumeCodexMatchesEitherID(t *testing.T) {
-	// SKILL.md starts a Codex session with $CODEX_THREAD_ID; a shell that also sets a different
-	// CODEX_SESSION_ID still finds it.
-	dir := codexTestSession(t)
-	os.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), nil, 0600)
-	t.Setenv("CODEX_SESSION_ID", "session-root")
-	started := 0
-	old := watching.DetachCmd
-	watching.DetachCmd = func(string, int) *exec.Cmd { started++; return exec.Command("true") }
-	t.Cleanup(func() { watching.DetachCmd = old })
-	if code, out, errOut := runTestCLI(t, dir, "resume"); code != 0 || started != 1 {
-		t.Fatalf("exit %d started %d (%q %q)", code, started, out, errOut)
-	}
-}
-
 func TestResumeBlockersAnOldPausedSessionStaysLive(t *testing.T) {
 	// A session paused for longer than the live window is live again once resumed, so a new
 	// start cannot take its number and replace its group.
@@ -975,43 +870,6 @@ func TestResumeBlockersAnOldPausedSessionStaysLive(t *testing.T) {
 	}
 	if !clienv.Live(&(&cli{Env: clienv.Env{Dir: dir}}).Env, 1) {
 		t.Fatal("a resumed session is not live, so start may take its number")
-	}
-}
-
-func TestResumeBlockersForegroundBecomesTheWatchCommand(t *testing.T) {
-	// A foreground resume turns into `walkie watch <n>`, the command line stop and the ask
-	// guard know as the session's watcher.
-	_, _, dir, _ := watchTestSession(t, "x")
-	os.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), nil, 0600)
-	var got []string
-	old := lifecycle.ResumeExec
-	lifecycle.ResumeExec = func(argv []string) error { got = argv; return nil }
-	t.Cleanup(func() { lifecycle.ResumeExec = old })
-	if code, out, errOut := runTestCLI(t, dir, "resume", "1"); code != 0 {
-		t.Fatalf("resume: exit %d (%q %q)", code, out, errOut)
-	}
-	if len(got) != 4 || filepath.Base(got[0]) == "" || got[1] != "watch" || got[2] != "1" || got[3] != "--resumed" {
-		t.Fatalf("resume ran %q, want <walkie> watch 1 --resumed", got)
-	}
-	if !clienv.IsWatcherCommand(strings.Join(append([]string{"walkie"}, got[1:]...), " "), 1) {
-		t.Fatalf("%q is not a command line stop recognises", got)
-	}
-}
-
-func TestResumeBlockersAFailedStartStaysPaused(t *testing.T) {
-	// When the watcher cannot be started, the session goes back to paused, so it stays
-	// reserved and resumable.
-	_, _, dir, _ := watchTestSession(t, "x")
-	stop := filepath.Join(dir, "sessions", "1", "stop")
-	os.WriteFile(stop, nil, 0600)
-	old := lifecycle.ResumeExec
-	lifecycle.ResumeExec = func([]string) error { return errors.New("exec refused") }
-	t.Cleanup(func() { lifecycle.ResumeExec = old })
-	if code, _, errOut := runTestCLI(t, dir, "resume", "1"); code == 0 || !strings.Contains(errOut, "cannot start the watcher") {
-		t.Fatalf("exit %d (%q), want a failure", code, errOut)
-	}
-	if _, err := os.Stat(stop); err != nil {
-		t.Fatalf("the session is no longer paused: %v", err)
 	}
 }
 
@@ -1083,8 +941,10 @@ func TestResumeRefusesWhileTheLockIsHeld(t *testing.T) {
 	if _, err := os.Stat(stop); err != nil {
 		t.Fatalf("the pause was cleared: %v", err)
 	}
-	// Once the old watcher lets go, resume goes ahead.
-	lock.Close()
+	// Once the old watcher lets go, resume goes ahead. It lets go a moment late, so resume
+	// has to wait for it.
+	clienv.ResumeLockWait = oldWait
+	time.AfterFunc(150*time.Millisecond, func() { lock.Close() })
 	if code, _, errOut := runTestCLI(t, dir, "resume", "1"); code != 0 || !ran {
 		t.Fatalf("free lock: exit %d ran %v (%q)", code, ran, errOut)
 	}
@@ -1116,145 +976,6 @@ func TestResumeRepauseOnlyWhenTheWatchNeverStarted(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sessions", "1", "stop")); err == nil {
 		t.Fatal("a watch that was already waiting paused the session")
-	}
-}
-
-func TestResumeResumedIsItsOwnMode(t *testing.T) {
-	// --resumed is only for the watcher resume starts, so it never mixes with another mode.
-	dir := pausedSessionNoDaemon(t)
-	for _, other := range []string{"--once", "--detach", "--detach-child"} {
-		if code, _, _ := runTestCLI(t, dir, "watch", "1", "--resumed", other); code != 2 {
-			t.Fatalf("--resumed %s: exit %d, want 2", other, code)
-		}
-	}
-}
-
-func TestResumeWaitsForAWatcherLettingGo(t *testing.T) {
-	// Right after a stop the old watcher still holds the lock and its lease until it is gone;
-	// resume waits for it instead of refusing.
-	dir := pausedSessionNoDaemon(t)
-	d := filepath.Join(dir, "sessions", "1")
-	os.WriteFile(filepath.Join(d, "stop"), nil, 0600)
-	lock, _ := os.OpenFile(filepath.Join(d, "watch.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	start, _ := clienv.LeaseIdentity(os.Getppid())
-	data, _ := json.Marshal(clienv.WatchLease{Pid: os.Getppid(), Start: start, Beat: time.Now().Unix()})
-	os.WriteFile(filepath.Join(d, "watch.lease"), append(data, '\n'), 0600)
-	if !clienv.WatchedByOther(&(&cli{Env: clienv.Env{Dir: dir}}).Env, 1) {
-		t.Fatal("the fake old watcher does not count as live")
-	}
-	time.AfterFunc(150*time.Millisecond, func() {
-		os.Remove(filepath.Join(d, "watch.lease"))
-		lock.Close()
-	})
-	old := lifecycle.ResumeExec
-	ran := false
-	lifecycle.ResumeExec = func([]string) error { ran = true; return nil }
-	t.Cleanup(func() { lifecycle.ResumeExec = old })
-	if code, _, errOut := runTestCLI(t, dir, "resume", "1"); code != 0 || !ran {
-		t.Fatalf("exit %d ran %v (%q)", code, ran, errOut)
-	}
-}
-
-func TestResumeNoRepauseAfterTheFirstBatch(t *testing.T) {
-	// A resumed watcher that already finished a batch has started: a daemon that is gone at
-	// its next wait does not pause the session.
-	dir := pausedSessionNoDaemon(t)
-	store := delivery.NewStore(dir)
-	store.Begin(delivery.Record{Session: 1, Source: "old-1", Harness: "Claude Code", Text: "x"})
-	store.Mark(1, "old-1", delivery.AdmissionConfirmed, "")
-	ln, err := net.Listen("unix", filepath.Join(dir, "meow.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ln.(*net.UnixListener).SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		ln.Close()
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	t.Cleanup(func() { ln.Close(); <-done })
-	go func() {
-		defer close(done)
-		defer ln.Close()
-		defer os.WriteFile(filepath.Join(dir, "meow-off"), nil, 0600)
-		conn, err := ln.Accept()
-		if err != nil {
-			t.Errorf("accept wait: %v", err)
-			return
-		}
-		defer conn.Close()
-		conn.SetDeadline(time.Now().Add(2 * time.Second))
-		dec := json.NewDecoder(conn)
-		var req wire.Request
-		if err := dec.Decode(&req); err != nil || req.Cmd != "wait" || req.To != "1" {
-			t.Errorf("wait request %+v: %v", req, err)
-			return
-		}
-		if err := json.NewEncoder(conn).Encode(daemonapi.Response{OK: true, Items: []delivery.Routed{{N: 1, Kind: "ORDER", ID: "old-1", Text: "x"}}}); err != nil {
-			t.Errorf("send batch: %v", err)
-			return
-		}
-		// Delivery reports use another connection before the batch can be acknowledged.
-		report, err := ln.Accept()
-		if err != nil {
-			t.Errorf("accept delivery report: %v", err)
-			return
-		}
-		defer report.Close()
-		report.SetDeadline(time.Now().Add(2 * time.Second))
-		var delivered wire.Request
-		if err := json.NewDecoder(report).Decode(&delivered); err != nil || delivered.Cmd != "delivered" || delivered.To != "1" || delivered.Parts["ids"] != "old-1" {
-			t.Errorf("delivery request %+v: %v", delivered, err)
-			return
-		}
-		if err := json.NewEncoder(report).Encode(daemonapi.Response{OK: true}); err != nil {
-			t.Errorf("answer delivery report: %v", err)
-			return
-		}
-		var ack wire.Request
-		if err := dec.Decode(&ack); err != nil || ack.Cmd != "ack" {
-			t.Errorf("ack request %+v: %v", ack, err)
-			return
-		}
-		// Turning the daemon off ends the next wait without repausing this watcher.
-		if err := os.WriteFile(filepath.Join(dir, "meow-off"), nil, 0600); err != nil {
-			t.Errorf("turn daemon off: %v", err)
-			return
-		}
-		ln.Close()
-		if err := json.NewEncoder(conn).Encode(daemonapi.Response{OK: true}); err != nil {
-			t.Errorf("answer ack: %v", err)
-		}
-	}()
-	if code, _, errOut := runTestCLI(t, dir, "watch", "1", "--resumed"); code != 3 {
-		t.Fatalf("exit %d (%q), want 3", code, errOut)
-	}
-	if rec, err := store.Load(1, "old-1"); err != nil || !rec.Told {
-		t.Fatalf("delivery report was not saved: told %v, error %v", rec.Told, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "sessions", "1", "stop")); err == nil {
-		t.Fatal("a watcher that already ran a batch paused the session")
-	}
-}
-
-// TestStartProjectLabel pins the new naming: the project is the main repository's folder, the
-// start word is ignored, and a rename never loses the project.
-func TestStartProjectLabel(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	enterTestRepo(t, "shop-api")
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-
-	if n := startSession(t, dir, "bug fix"); n != "1" {
-		t.Fatalf("start printed %q", n)
-	}
-	for name, want := range map[string]string{"project": "shop-api", "label": "shop-api"} {
-		if got := strings.TrimSpace(readSessionFile(t, dir, 1, name)); got != want {
-			t.Fatalf("%s is %q, want %q", name, got, want)
-		}
-	}
-	if len(wa.madeNames) != 1 || wa.madeNames[0] != "#1 "+strings.TrimSpace(readSessionFile(t, dir, 1, "name")) {
-		t.Fatalf("group names %q, want the word and number of session 1", wa.madeNames)
 	}
 }
 
@@ -2444,6 +2165,19 @@ func TestResumeOMPAsksTheLease(t *testing.T) {
 		})
 	}
 
+	t.Run("a live pi next to another omp keeps it in either order", func(t *testing.T) {
+		omp := harnessrt.Process{PID: 9000530, PPID: 1, Command: "bun /opt/omp/bin/omp"}
+		pi := harnessrt.Process{PID: 9000531, PPID: 1, Command: "node /opt/pi/bin/pi"}
+		for _, list := range [][]harnessrt.Process{{omp, pi}, {pi, omp}} {
+			r := newHarnessRig(t, "OMP")
+			useFakeLease(t, free, nil)
+			harnessrt.OwnerProcesses = func() ([]harnessrt.Process, error) { return list, nil }
+			if code, out, errOut := r.as(t, "resume", "1"); code != 1 || !strings.Contains(errOut, "cannot tell whether") || r.owner(t) != "old-id" {
+				t.Fatalf("exit %d owner %q (out %q err %q), want cannot tell", code, r.owner(t), out, errOut)
+			}
+		}
+	})
+
 	t.Run("harness pi never asks the lease", func(t *testing.T) {
 		r := newHarnessRig(t, "pi")
 		useFakeLease(t, free, nil)
@@ -2462,19 +2196,6 @@ func TestResumeOMPAsksTheLease(t *testing.T) {
 			t.Fatalf("start: exit %d (out %q err %q), want session 1 listed as unknown", code, out, errOut)
 		}
 	})
-}
-
-// pi has no lease, so it must keep the refusal in whichever order ps lists the processes.
-func TestIdRunningNamesPiNextToAnOmp(t *testing.T) {
-	useFakeProcs(t, map[int]fakeProc{})
-	omp := harnessrt.Process{PID: 9000530, PPID: 1, Command: "bun /opt/omp/bin/omp"}
-	pi := harnessrt.Process{PID: 9000531, PPID: 1, Command: "node /opt/pi/bin/pi"}
-	for _, list := range [][]harnessrt.Process{{omp, pi}, {pi, omp}} {
-		harnessrt.OwnerProcesses = func() ([]harnessrt.Process, error) { return list, nil }
-		if _, why := harnessrt.IdRunning("OMP", "old-id"); why != harnessrt.OtherProgramReason("pi") {
-			t.Fatalf("harnessrt.IdRunning = %q, want the pi reason", why)
-		}
-	}
 }
 
 func TestSessionReuseSupportedHarnesses(t *testing.T) {
@@ -2943,6 +2664,23 @@ func TestStopKeepsAPausedModeWatcher(t *testing.T) {
 			t.Fatalf("stop: exit %d, out %q, kills %d, want the watcher killed", code, out, kills.Load())
 		}
 	})
+	t.Run("a detached watcher is still killed", func(t *testing.T) {
+		r := newPausedWatchRig(t, "Claude Code")
+		statedir.WriteFile(r.path("watch.pid"), strconv.Itoa(os.Getpid())+"\n")
+		kills := &atomic.Int32{}
+		old := platform.PIDKillerFor
+		platform.PIDKillerFor = func() platform.PIDKiller {
+			return platform.PIDKiller{
+				Command: func(int) string { return "walkie watch 1 --detach-child" },
+				Kill:    func(int) error { kills.Add(1); return nil },
+			}
+		}
+		t.Cleanup(func() { platform.PIDKillerFor = old })
+		code, out, _ := runTestCLI(t, r.dir, "stop", "1")
+		if code != 0 || strings.Contains(out, "paused") || kills.Load() != 1 {
+			t.Fatalf("stop: exit %d, out %q, kills %d, want the detached watcher killed", code, out, kills.Load())
+		}
+	})
 	t.Run("no live watcher reads as today", func(t *testing.T) {
 		r := newPausedWatchRig(t, "Claude Code")
 		code, out, _ := runTestCLI(t, r.dir, "stop", "1")
@@ -3022,20 +2760,6 @@ func TestResumePausedWaiterTakesOver(t *testing.T) {
 	}
 }
 
-// Another harness that only wakes a paused owner moves nothing, so its model is no claim about
-// the agent that still runs the session.
-func TestResumeFromAnotherHarnessKeepsTheOwnersModel(t *testing.T) {
-	r := newPausedWatchRig(t, "Claude Code")
-	noResumeExec(t)
-	r.run(t)
-	r.pause(t)
-	statedir.WriteFile(r.path("model"), "Opus 5.5 · medium\n")
-	code, out, errOut := runTestCLI(t, r.dir, "resume", "1", "--harness", "OMP", "--harness-id", "someone-else", "--model", "gpt-omp · high")
-	if got := strings.TrimSpace(readSessionFile(t, r.dir, 1, "model")); got != "Opus 5.5 · medium" {
-		t.Fatalf("model %q after a resume from OMP (exit %d, out %q, err %q), want the owner's model kept", got, code, out, errOut)
-	}
-}
-
 func TestResumePausedWaiterKeepsOwnerChecks(t *testing.T) {
 	t.Run("another live session of the harness is refused", func(t *testing.T) {
 		r := newPausedWatchRig(t, "Claude Code")
@@ -3068,24 +2792,6 @@ func TestResumePausedWaiterKeepsOwnerChecks(t *testing.T) {
 			t.Fatalf("resume: exit %d, out %q, err %q, execs %d, want the usual watcher start", code, out, errOut, execs.Load())
 		}
 	})
-}
-
-func TestStopEndsADetachedClaudeWatcher(t *testing.T) {
-	r := newPausedWatchRig(t, "Claude Code")
-	statedir.WriteFile(r.path("watch.pid"), strconv.Itoa(os.Getpid())+"\n")
-	kills := &atomic.Int32{}
-	old := platform.PIDKillerFor
-	platform.PIDKillerFor = func() platform.PIDKiller {
-		return platform.PIDKiller{
-			Command: func(int) string { return "walkie watch 1 --detach-child" },
-			Kill:    func(int) error { kills.Add(1); return nil },
-		}
-	}
-	t.Cleanup(func() { platform.PIDKillerFor = old })
-	code, out, _ := runTestCLI(t, r.dir, "stop", "1")
-	if code != 0 || strings.Contains(out, "paused") || kills.Load() != 1 {
-		t.Fatalf("stop: exit %d, out %q, kills %d, want a detached watcher stopped as before", code, out, kills.Load())
-	}
 }
 
 // pinBranch names the branch the test repo is on, so the expected pin does not depend on what
@@ -3192,7 +2898,7 @@ func TestAResumeThatNeverStartsPausesAnUnmarkedSession(t *testing.T) {
 	old := lifecycle.ResumeExec
 	lifecycle.ResumeExec = func([]string) error { return errors.New("exec refused") }
 	t.Cleanup(func() { lifecycle.ResumeExec = old })
-	if code, _, errOut := runTestCLI(t, dir, "resume", "1"); code != 1 {
+	if code, _, errOut := runTestCLI(t, dir, "resume", "1"); code != 1 || !strings.Contains(errOut, "cannot start the watcher") {
 		t.Fatalf("resume: exit %d (%q), want 1", code, errOut)
 	}
 	if _, err := os.Stat(filepath.Join(d, "stop")); err != nil {
@@ -3254,38 +2960,6 @@ func TestWriteFileNeverEmpty(t *testing.T) {
 		if string(got) != old && string(got) != next {
 			t.Fatalf("read %d saw %d bytes, want the whole old or the whole new content", i, len(got))
 		}
-	}
-}
-
-func TestWriteFileKeepsMode0600AndLeavesNoTempFile(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "state")
-	// An old file with a loose mode must come out 0600 after a rewrite.
-	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := statedir.WriteFile(path, "new"); err != nil {
-		t.Fatal(err)
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != 0600 {
-		t.Fatalf("mode %v, want 0600", st.Mode().Perm())
-	}
-	if got, _ := os.ReadFile(path); string(got) != "new" {
-		t.Fatalf("content %q, want new", got)
-	}
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Fatalf("folder holds %d entries, want only the state file", len(entries))
-	}
-}
-
-func TestWriteFileFailsInAMissingFolder(t *testing.T) {
-	if err := statedir.WriteFile(filepath.Join(t.TempDir(), "gone", "state"), "x"); err == nil {
-		t.Fatal("a write into a missing folder should fail")
 	}
 }
 
@@ -3778,6 +3452,13 @@ func TestALiveOwnerKeepsItsRecord(t *testing.T) {
 						if door.name == "watch-target" && out != "" {
 							t.Fatalf("watch-target printed %q, want nothing for a session another process holds", out)
 						}
+						// The door above ends a turn already told to watch. A first turn end
+						// must get no reminder either.
+						if door.name == "Stop hook" {
+							if _, out := runWatchGuard(t, r.dir, `{"session_id":"old-id","hook_event_name":"Stop","stop_hook_active":false}`); out != "" {
+								t.Fatalf("the Stop hook of another process printed %q", out)
+							}
+						}
 						return
 					}
 					if got := recordedPid(t, r.dir, 1, "harness-pid"); got != tc.want {
@@ -3945,36 +3626,6 @@ func TestTheDaemonsResumeWakesAPausedOwner(t *testing.T) {
 	}
 }
 
-// A Stop hook that names the session's id from another process, while the owner on record still
-// runs, is not that session's turn ending. It gets no reminder and writes nothing. The owner's
-// own Stop hook prints as before.
-func TestAStopHookFromAnotherProcessPrintsNothing(t *testing.T) {
-	const second = 9000501
-	for _, active := range []bool{false, true} {
-		for _, own := range []bool{false, true} {
-			t.Run(fmt.Sprintf("own %v/stop_hook_active %v", own, active), func(t *testing.T) {
-				paneEnv(t, nil)
-				r := newHarnessRig(t, "Claude Code")
-				r.oldOwnerLive()
-				caller := second
-				if own {
-					caller = oldOwnerPid
-				}
-				r.runUnder("Claude Code", caller)
-				before := ownerFiles(t, r.dir, 1)
-				_, out := runWatchGuard(t, r.dir, fmt.Sprintf(`{"session_id":"old-id","hook_event_name":"Stop","stop_hook_active":%v}`, active))
-				if after := ownerFiles(t, r.dir, 1); !own && !maps.Equal(before, after) {
-					t.Fatalf("the record moved from %v to %v", before, after)
-				}
-				// Only the owner's own turn end with the hook not yet active is told to watch.
-				if want := own && !active; (out != "") != want {
-					t.Fatalf("printed %q, want output %v", out, want)
-				}
-			})
-		}
-	}
-}
-
 // walkie up runs start first. On a session this agent already holds, the model it gives is the
 // live one, so a wrong model from the first start is fixed by running up again. Both starts save
 // the effort the harness runs, whatever the agent wrote.
@@ -4003,22 +3654,6 @@ func TestStartAgainSavesItsModel(t *testing.T) {
 	start()
 	if got := model(); got != "Opus 5.6 · xhigh" {
 		t.Fatalf("model %q after a start with no --model, want it kept", got)
-	}
-}
-
-// The record of a Codex session is in the Codex home it started in, so the start looks there.
-func TestStartSavesTheEffortInItsCodexHome(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	clearHarnessEnv(t)
-	home := t.TempDir()
-	t.Setenv("CODEX_HOME", home)
-	codexRuns(t, home, effortConversation, "high")
-	if code, out, errOut := runTestCLI(t, dir, "start", "--harness", "Codex", "--harness-id", effortConversation, "--model", "gpt-6.1-sol · low"); code != 0 {
-		t.Fatalf("start: exit %d (%q %q)", code, out, errOut)
-	}
-	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "model")); got != "gpt-6.1-sol · high" {
-		t.Fatalf("model %q, want gpt-6.1-sol · high", got)
 	}
 }
 

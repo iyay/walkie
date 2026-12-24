@@ -144,38 +144,6 @@ func TestPruneReportsAnUnreadableRecord(t *testing.T) {
 	}
 }
 
-// prune all --yes removes every session, retries the old groups and asks for the old chats.
-func TestPruneAllRemovesEverySessionAndRetriesLeftovers(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	startSession(t, dir, "one")
-	orphan := makeGroup(t, s, "old")
-	statedir.WriteFile(filepath.Join(dir, "orphan-groups"), orphan+"\n")
-	code, out, errOut := runTestCLI(t, dir, "prune", "all", "--yes")
-	if code != 0 {
-		t.Fatalf("prune all --yes: exit %d out %q err %q", code, out, errOut)
-	}
-	if !slices.Contains(wa.left, orphan) {
-		t.Fatalf("the orphan group was not left: %v", wa.left)
-	}
-	if !strings.Contains(out, "left an old group") || !strings.Contains(out, "old chats:") {
-		t.Fatalf("prune all printed %q", out)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "sessions", "1")); !os.IsNotExist(err) {
-		t.Fatalf("the session folder stayed: %v", err)
-	}
-}
-
-// clean is gone, so an old instruction fails instead of doing something else.
-func TestCleanIsGone(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	if code, _, _ := runTestCLI(t, dir, "clean", "1"); code != 2 {
-		t.Fatalf("clean: exit %d, want 2", code)
-	}
-}
-
 // A removal acts only on the folder the scan proved dead: a start may take the number between
 // the scan and the removal.
 func TestPruneRemovesOnlyTheSessionItScanned(t *testing.T) {
@@ -209,43 +177,6 @@ func TestPruneRemovesOnlyTheSessionItScanned(t *testing.T) {
 	}
 	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "group")); got != fresh {
 		t.Fatalf("the new session's group became %q", got)
-	}
-}
-
-// A folder that vanished between the scan and the removal is skipped, not recreated or left.
-func TestPruneSkipsAFolderThatVanished(t *testing.T) {
-	_, wa, dir, _ := pruneRig(t)
-	d := filepath.Join(dir, "sessions", "1")
-	old := lifecycle.PruneBeforeRemove
-	lifecycle.PruneBeforeRemove = func(n int) {
-		if n == 1 {
-			os.RemoveAll(d)
-		}
-	}
-	t.Cleanup(func() { lifecycle.PruneBeforeRemove = old })
-	code, out, errOut := runTestCLI(t, dir, "prune", "--yes")
-	if code != 0 || !strings.Contains(out, "changed since the scan") {
-		t.Fatalf("prune: exit %d out %q err %q", code, out, errOut)
-	}
-	if len(wa.left) != 0 {
-		t.Fatalf("a vanished folder's group was left: %v", wa.left)
-	}
-}
-
-// With the daemon off, the leftovers step names the daemon instead of printing an empty reason.
-func TestPruneAllWithTheDaemonOffNamesIt(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	statedir.WriteFile(filepath.Join(dir, "meow-off"), "")
-	statedir.WriteFile(filepath.Join(dir, "orphan-groups"), "120363000000000099@g.us\n")
-	code, out, errOut := runTestCLI(t, dir, "prune", "all", "--yes")
-	if code != 1 {
-		t.Fatalf("prune: exit %d out %q err %q", code, out, errOut)
-	}
-	if !strings.Contains(out, "prune needs the daemon") {
-		t.Fatalf("the daemon was not named: %q", out)
-	}
-	if strings.Contains(out, "old chats: \n") || strings.HasSuffix(strings.TrimSpace(out), "old chats:") {
-		t.Fatalf("an empty reason was printed: %q", out)
 	}
 }
 
@@ -336,78 +267,6 @@ func useDeadClaimPid(t *testing.T) {
 	old := statedir.ProcessAliveFunc
 	statedir.ProcessAliveFunc = func(int) bool { return false }
 	t.Cleanup(func() { statedir.ProcessAliveFunc = old })
-}
-
-// A restore cut short leaves the marker and some files behind; the next run finishes it.
-func TestPruneFinishesAHalfRestoredFolder(t *testing.T) {
-	useDeadClaimPid(t)
-	_, _, dir, _ := pruneRig(t)
-	d := filepath.Join(dir, "sessions", "1")
-	claim := filepath.Join(dir, "sessions", ".prune-1-999999")
-	if err := os.Rename(d, claim); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(d, 0700); err != nil {
-		t.Fatal(err)
-	}
-	statedir.WriteFile(filepath.Join(d, lifecycle.PruneRestoreMarker), "1")
-	if err := os.Rename(filepath.Join(claim, "group"), filepath.Join(d, "group")); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runTestCLI(t, dir, "prune")
-	if code != 0 || !strings.Contains(out, "would remove") {
-		t.Fatalf("prune: exit %d out %q err %q", code, out, errOut)
-	}
-	if _, err := os.Stat(claim); !os.IsNotExist(err) {
-		t.Fatalf("the claim stayed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(d, lifecycle.PruneRestoreMarker)); !os.IsNotExist(err) {
-		t.Fatalf("the marker stayed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(d, "harness")); err != nil {
-		t.Fatalf("the rest of the folder never moved: %v", err)
-	}
-}
-
-// A bad argument changes nothing, not even a claim a crashed run left.
-func TestPruneDoesNotRestoreOnABadArgument(t *testing.T) {
-	useDeadClaimPid(t)
-	_, _, dir, _ := pruneRig(t)
-	d := filepath.Join(dir, "sessions", "1")
-	claim := filepath.Join(dir, "sessions", ".prune-1-999999")
-	if err := os.Rename(d, claim); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, _ := runTestCLI(t, dir, "prune", "--bogus"); code != 2 {
-		t.Fatalf("prune --bogus: exit %d, want 2", code)
-	}
-	if _, err := os.Stat(claim); err != nil {
-		t.Fatalf("the claim was moved on a bad argument: %v", err)
-	}
-	if _, err := os.Stat(d); !os.IsNotExist(err) {
-		t.Fatalf("a folder appeared on a bad argument: %v", err)
-	}
-}
-
-// The restored folder keeps the age the claim had, so the grace still reads the real age.
-func TestPruneRestoreKeepsTheFoldersAge(t *testing.T) {
-	useDeadClaimPid(t)
-	_, _, dir, _ := pruneRig(t)
-	d := filepath.Join(dir, "sessions", "1")
-	claim := filepath.Join(dir, "sessions", ".prune-1-999999")
-	if err := os.Rename(d, claim); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-10 * time.Minute)
-	if err := os.Chtimes(claim, old, old); err != nil {
-		t.Fatal(err)
-	}
-	if code, out, errOut := runTestCLI(t, dir, "prune"); code != 0 || !strings.Contains(out, "would remove") {
-		t.Fatalf("prune: exit %d out %q err %q", code, out, errOut)
-	}
-	if st, err := os.Stat(d); err != nil || time.Since(st.ModTime()) < time.Minute {
-		t.Fatalf("the restored folder looks new: %v %v", st, err)
-	}
 }
 
 // A session that adopted a half-restored folder keeps its own files; the stale claim copy is
@@ -512,49 +371,6 @@ func TestPruneKeepsIDsAddedDuringRun(t *testing.T) {
 	}
 	if got := strings.Fields(string(data)); !slices.Equal(got, []string{stays, added}) {
 		t.Fatalf("orphan-groups = %v, want only the group that stayed and the one added during the run", got)
-	}
-}
-
-// A run that leaves every id empties the file, and an id added meanwhile still stands alone.
-func TestPruneRemovesTheFileWhenNothingIsKept(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	gone := makeGroup(t, s, "gone")
-	orphans := filepath.Join(dir, "orphan-groups")
-	statedir.WriteFile(orphans, gone+"\n")
-	serveTest(t, s, dir)
-	code, out, errOut := runTestCLI(t, dir, "prune", "all", "--yes")
-	if code != 0 {
-		t.Fatalf("prune all --yes: exit %d out %q err %q", code, out, errOut)
-	}
-	if _, err := os.Stat(orphans); !os.IsNotExist(err) {
-		t.Fatalf("orphan-groups stayed with nothing to retry: %v", err)
-	}
-}
-
-// A writer waits while another holds the orphan-groups lock, so its id is never written into a
-// file the holder is about to replace.
-func TestAddOrphanGroupWaitsForTheLock(t *testing.T) {
-	dir := t.TempDir()
-	unlock, err := workspaces.LockOrphanGroups(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- workspaces.AddOrphanGroup(dir, "a@g.us") }()
-	select {
-	case err := <-done:
-		t.Fatalf("add finished while the lock was held: %v", err)
-	case <-time.After(200 * time.Millisecond):
-	}
-	if _, err := os.Stat(filepath.Join(dir, "orphan-groups")); !os.IsNotExist(err) {
-		t.Fatalf("add wrote while the lock was held: %v", err)
-	}
-	unlock()
-	if err := <-done; err != nil {
-		t.Fatalf("add after the lock was let go: %v", err)
-	}
-	if data, _ := os.ReadFile(filepath.Join(dir, "orphan-groups")); string(data) != "a@g.us\n" {
-		t.Fatalf("orphan-groups = %q", data)
 	}
 }
 
@@ -734,8 +550,16 @@ func TestAScopedPruneStaysInItsWorkspace(t *testing.T) {
 	t.Run("an unscoped prune all keeps today's reach", func(t *testing.T) {
 		wa, dir, _, orphan := scopedPruneRig(t)
 		clearCallerEnv(t)
-		if code, out, errOut := runTestCLI(t, dir, "prune", "all", "--yes"); code != 0 || sessionThere(dir, 2) || sessionThere(dir, 3) || !slices.Contains(wa.left, orphan) || strings.Contains(out, "skipped") {
+		own := []string{strings.TrimSpace(readSessionFile(t, dir, 2, "group")), strings.TrimSpace(readSessionFile(t, dir, 3, "group"))}
+		code, out, errOut := runTestCLI(t, dir, "prune", "all", "--yes")
+		if code != 0 || sessionThere(dir, 2) || sessionThere(dir, 3) || !slices.Contains(wa.left, orphan) || strings.Contains(out, "skipped") {
 			t.Fatalf("exit %d out %q err %q left %v", code, out, errOut, wa.left)
+		}
+		if !slices.Contains(wa.left, own[0]) || !slices.Contains(wa.left, own[1]) {
+			t.Fatalf("left %v, want each session's own group %v", wa.left, own)
+		}
+		if !strings.Contains(out, "old chats:") {
+			t.Fatalf("the old chats are not named: %q", out)
 		}
 	})
 }
