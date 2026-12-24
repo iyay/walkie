@@ -86,63 +86,36 @@ func TestWorkspaceGroupReplacesLostCommunity(t *testing.T) {
 // every request that probes it.
 func TestUnclearProbeKeepsTheCommunity(t *testing.T) {
 	dead := "120363000000000777@g.us"
-	// record checks the workspace record, for the requests that work on one.
-	record := func(t *testing.T, dir, id string) {
-		t.Helper()
-		saved, err := workspaces.LoadIn(dir, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if saved.Community != dead || saved.Stage != wsops.StageAnnouncement {
-			t.Fatalf("record changed on an unclear answer %+v", saved)
-		}
-	}
-	// simple checks the community line of the Simple layout.
-	simple := func(t *testing.T, dir string) {
-		t.Helper()
-		_, saved, err := clienv.GroupsIn(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if saved != dead {
-			t.Fatalf("saved community changed to %s on an unclear answer", saved)
-		}
-	}
 	for _, tc := range []struct {
 		name string
-		// run sends the request and checks what was saved, after the common checks.
-		run func(t *testing.T, s *server, wa *fakeWA, dir string) (daemonapi.Response, func())
+		send func(s *server, ws workspaces.Workspace) daemonapi.Response
 	}{
-		{name: "workspacegroup", run: func(t *testing.T, s *server, wa *fakeWA, dir string) (daemonapi.Response, func()) {
-			wa.subGroups = map[string][]string{}
-			wa.facts = map[string]wsops.GroupFacts{}
-			ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
-			return s.handle(wire.Request{Cmd: "workspacegroup", To: ws.ID, Name: "#1 op • skills"}), func() { record(t, dir, ws.ID) }
+		{"workspacegroup", func(s *server, ws workspaces.Workspace) daemonapi.Response {
+			return s.handle(wire.Request{Cmd: "workspacegroup", To: ws.ID, Name: "#1 op • skills"})
 		}},
-		{name: "mkgroup", run: func(t *testing.T, s *server, _ *fakeWA, dir string) (daemonapi.Response, func()) {
-			savedCommunityFile(t, dir, dead)
-			return s.handle(wire.Request{Cmd: "mkgroup", Name: "#1 op • proj"}), func() { simple(t, s.dir) }
+		{"mkgroup", func(s *server, _ workspaces.Workspace) daemonapi.Response {
+			return s.handle(wire.Request{Cmd: "mkgroup", Name: "#1 op • proj"})
 		}},
-		{name: "provision", run: func(t *testing.T, s *server, _ *fakeWA, dir string) (daemonapi.Response, func()) {
-			ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
-			return provision(s, ws), func() { record(t, dir, ws.ID) }
-		}},
-		{name: "mkcommunity", run: func(t *testing.T, s *server, _ *fakeWA, dir string) (daemonapi.Response, func()) {
-			savedCommunityFile(t, dir, dead)
-			return s.handle(wire.Request{Cmd: "mkcommunity", Name: "Walkie"}), func() { simple(t, s.dir) }
+		{"provision", provision},
+		{"mkcommunity", func(s *server, _ workspaces.Workspace) daemonapi.Response {
+			return s.handle(wire.Request{Cmd: "mkcommunity", Name: "Walkie"})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, wa, dir := newTestServer(t)
+			ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
+			savedCommunityFile(t, dir, dead)
 			wa.subErrFor = map[string]error{dead: errors.New("no answer from WhatsApp")}
-			got, check := tc.run(t, s, wa, dir)
-			if got.OK {
-				t.Fatalf("an unclear probe answer was ignored: %+v", got)
+			if got := tc.send(s, ws); got.OK || wa.makeCount != 0 {
+				t.Fatalf("made %d on an unclear answer: %+v", wa.makeCount, got)
 			}
-			if wa.makeCount != 0 {
-				t.Fatalf("made %d on an unclear answer", wa.makeCount)
+			saved, err := workspaces.LoadIn(dir, ws.ID)
+			if err != nil || saved.Community != dead || saved.Stage != wsops.StageAnnouncement {
+				t.Fatalf("record changed on an unclear answer %+v: %v", saved, err)
 			}
-			check()
+			if _, line, err := clienv.GroupsIn(dir); err != nil || line != dead {
+				t.Fatalf("saved community is %q on an unclear answer: %v", line, err)
+			}
 		})
 	}
 }

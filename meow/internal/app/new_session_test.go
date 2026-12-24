@@ -772,13 +772,21 @@ func TestClearWaitEndsOnTheNextWholeSecond(t *testing.T) {
 	}
 }
 
-// An empty harness file still gives the full intro, with the agent shown as unknown.
-func TestIntroForShowsUnknownForAnEmptyHarness(t *testing.T) {
-	d := t.TempDir()
-	statedir.WriteFile(filepath.Join(d, "project"), "work\n")
-	statedir.WriteFile(filepath.Join(d, "harness"), "\n")
-	if got, want := introFor(3, d), launcher.PinText(3, "", "unknown", "work", "unknown", "unknown", "unknown", "unknown"); got != want {
-		t.Fatalf("intro %q, want %q", got, want)
+// The pinned intro names the agent from the harness file, and says unknown when the file is
+// empty, so a group never gets a pin that names the wrong agent.
+func TestIntroForNamesTheHarness(t *testing.T) {
+	for _, tc := range []struct{ name, file, want string }{
+		{"an empty harness file", "\n", "unknown"},
+		{"a Codex session", "Codex\n", "Codex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			statedir.WriteFile(filepath.Join(d, "project"), "work\n")
+			statedir.WriteFile(filepath.Join(d, "harness"), tc.file)
+			if got, want := introFor(3, d), launcher.PinText(3, "", tc.want, "work", "unknown", "unknown", "unknown", "unknown"); got != want {
+				t.Fatalf("intro %q, want %q", got, want)
+			}
+		})
 	}
 }
 

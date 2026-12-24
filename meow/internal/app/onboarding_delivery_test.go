@@ -481,8 +481,8 @@ func TestOnboardingChangeDuringTheLookupSendsNothing(t *testing.T) {
 			w.Announcement = "120363000000000088@g.us"
 			return workspaces.SaveIn(s.dir, w)
 		}},
-		{name: "a Simple group that left the set", simple: true, change: func(s *server, _ workspaces.Workspace, _ string) error {
-			return clienv.SaveGroups(s.dir, map[string]bool{}, "")
+		{name: "a Simple group that left the set", simple: true, change: func(s *server, w workspaces.Workspace, _ string) error {
+			return clienv.SaveGroups(s.dir, map[string]bool{}, w.Community)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
