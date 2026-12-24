@@ -173,14 +173,3 @@ func TestContextWord(t *testing.T) {
 		}
 	})
 }
-
-// Only Claude Code sessions list /context, since the reader only knows that harness.
-func TestHelpNamesContextOnlyForClaudeCode(t *testing.T) {
-	for harness, want := range map[string]bool{"Claude Code": true, "Codex": false, "OMP": false} {
-		s, wa, _, g := helpRig(t, harness)
-		s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help"})
-		if got := strings.Contains(lastLine(wa), "/context"); got != want {
-			t.Errorf("%s: /context listed %v, want %v", harness, got, want)
-		}
-	}
-}

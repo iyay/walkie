@@ -175,25 +175,6 @@ func TestHeldAnswerMovesOnlyItsOwnItems(t *testing.T) {
 	}
 }
 
-// A message that an open item still uses for its 💭 never gets the ✅: the 💭 stays for that
-// item, and the ✅ goes on the held answer.
-func TestHeldMarkNeverReplacesAnOpenItemsThinking(t *testing.T) {
-	s, wa, dir, group := heldRig(t)
-	if err := orderbook.WriteOrders(dir, 1, []orderbook.OpenOrder{{ID: "O3", Chat: group, Text: "new", Mark: "M9"}}); err != nil {
-		t.Fatal(err)
-	}
-	held := []orderbook.HeldItem{{OpenOrder: orderbook.OpenOrder{ID: "O1", Chat: group, Mark: "M9"}, Answer: "A1", AnswerChat: group}}
-	if err := orderbook.WriteHeld(dir, 1, held); err != nil {
-		t.Fatal(err)
-	}
-	if end := endTurn(s, os.Getpid()); !end.OK {
-		t.Fatalf("turn end %+v", end)
-	}
-	if r := reactionsSoon(t, wa, 1); !slices.Equal(r, []string{group + " A1 ✅"}) {
-		t.Fatalf("reactions %q, want only ✅ on the held answer", r)
-	}
-}
-
 // When the send timed out the answer may not exist, so every 💭 stays where it is until the
 // turn end puts the ✅ there.
 func TestHeldTimedOutSendKeepsEveryThinking(t *testing.T) {

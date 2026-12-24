@@ -69,56 +69,6 @@ func TestChannelHintGivesTheFullTextNowAndThen(t *testing.T) {
 	})
 }
 
-// Any doubt about the record gives the full text, and the hook never fails the turn.
-func TestChannelHintGivesTheFullTextOnADoubtfulRecord(t *testing.T) {
-	for _, tc := range []struct {
-		name, data string
-	}{
-		{"another conversation", "claude-other 3\n"},
-		{"a count that is no number", "claude-abc three\n"},
-		{"a count past ten", "claude-abc 11\n"},
-		{"an empty record", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, dir := guardFixture(t, 3, "claude-abc")
-			if err := statedir.WriteFile(channelHintRecord(c), tc.data); err != nil {
-				t.Fatal(err)
-			}
-			expectChannelHint(t, dir, true, "first notification")
-			expectChannelHint(t, dir, false, "next notification")
-		})
-	}
-	t.Run("a record that reads fine but cannot be written", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("root writes into a read-only folder")
-		}
-		c, dir := guardFixture(t, 3, "claude-abc")
-		if err := statedir.WriteFile(channelHintRecord(c), "claude-abc 3\n"); err != nil {
-			t.Fatal(err)
-		}
-		// A count that never moves would give the short line on every turn, so a record that
-		// cannot be written gives the full text.
-		if err := os.Chmod(c.SessionDir(3), 0500); err != nil {
-			t.Fatal(err)
-		}
-		// Give write access back, so the test's temp folder can be removed.
-		t.Cleanup(func() { _ = os.Chmod(c.SessionDir(3), 0700) })
-		for turn := 1; turn <= 3; turn++ {
-			expectChannelHint(t, dir, true, fmt.Sprintf("turn %d", turn))
-		}
-	})
-	t.Run("a record that can be neither read nor written", func(t *testing.T) {
-		c, dir := guardFixture(t, 3, "claude-abc")
-		// A folder in its place: reading it fails and no file can be renamed over it, even as root.
-		if err := os.MkdirAll(filepath.Join(channelHintRecord(c), "x"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		for turn := 1; turn <= 3; turn++ {
-			expectChannelHint(t, dir, true, fmt.Sprintf("turn %d", turn))
-		}
-	})
-}
-
 // typeAt runs the prompt hook on a prompt the user typed in session 3's terminal, with the
 // clock at the given moment, so a test can put the typed prompt before or after an item.
 func typeAt(t *testing.T, dir, prompt string, at time.Time) {

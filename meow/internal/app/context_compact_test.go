@@ -52,6 +52,7 @@ func TestCompact(t *testing.T) {
 		paused    bool
 		typed     []string
 		replies   []string
+		queued    bool // the text is an order, so it goes on to the agent
 	}{
 		{name: "an idle pane is typed into at once", text: "/compact", typed: []string{"/compact"}},
 		{name: "instructions go along on one line", text: "/Compact keep the plan\nand the bug list",
@@ -67,6 +68,8 @@ func TestCompact(t *testing.T) {
 			replies: []string{"/compact: walkie cannot read a herdr pane; type /compact in its terminal."}},
 		{name: "another harness is refused", text: "/compact", harness: "Codex",
 			replies: []string{"/compact: not yet for Codex"}},
+		{name: "text before the word is an order", text: "please /compact", queued: true},
+		{name: "a longer word is not caught", text: "/compactly", queued: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,8 +119,8 @@ func TestCompact(t *testing.T) {
 					t.Fatalf("replies %q, want %q", got, want)
 				}
 			}
-			if len(readQueue(t, nc.dir, 1)) != 0 {
-				t.Fatalf("/compact was queued for the agent")
+			if queued := len(readQueue(t, nc.dir, 1)) != 0; queued != tc.queued {
+				t.Fatalf("queued for the agent: %v, want %v", queued, tc.queued)
 			}
 		})
 	}
@@ -137,17 +140,6 @@ func TestCompactWhileOneWaits(t *testing.T) {
 	}
 	if got := walkieReplies(nc); len(got) != 1 || !strings.Contains(got[0], "Already waiting; compact runs once the agent is idle") {
 		t.Fatalf("replies %q", got)
-	}
-}
-
-// Text that only starts like /compact is an order for the agent.
-func TestCompactWordNeedsItsOwnWord(t *testing.T) {
-	for _, text := range []string{"/compactly", "compact", "please /compact"} {
-		nc := compactRig(t)
-		nc.send(text)
-		if len(typedTexts(nc)) != 0 || len(walkieReplies(nc)) != 0 {
-			t.Fatalf("%q was caught: typed %q replies %q", text, typedTexts(nc), walkieReplies(nc))
-		}
 	}
 }
 

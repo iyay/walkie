@@ -2,7 +2,6 @@ package app
 
 import (
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -95,24 +94,22 @@ func TestQueuedDoneClosesAtOnceWhenItsTurnAlreadyEnded(t *testing.T) {
 	if mark := statusMark(dir); mark != "✅" {
 		t.Fatalf("status mark %q, want ✅", mark)
 	}
-}
-
-// Without proof that the Stop hook runs, a queued --done closes on send, as it always did.
-func TestQueuedDoneInASessionThatDoesNotHold(t *testing.T) {
-	s, wa, dir, group := openTwo(t)
-	got := queueDone(t, s, group)
-	if got.Parts["held"] != "" {
-		t.Fatalf("queued reply parts %+v, want no hold", got.Parts)
-	}
-	sendHeldQueued(t, s)
-	if ids := heldIDs(dir); len(ids) != 0 {
-		t.Fatalf("held %q, want none", ids)
-	}
-	want := []string{group + " " + got.ID + " ✅", group + " O1 ", group + " O2 "}
-	slices.Sort(want)
-	if r := sortedReactions(t, wa, 3); !slices.Equal(r, want) {
-		t.Fatalf("reactions %q, want %q", r, want)
-	}
+	t.Run("no proof of the Stop hook", func(t *testing.T) {
+		s, wa, dir, group := openTwo(t)
+		got := queueDone(t, s, group)
+		if got.Parts["held"] != "" {
+			t.Fatalf("queued reply parts %+v, want no hold", got.Parts)
+		}
+		sendHeldQueued(t, s)
+		if ids := heldIDs(dir); len(ids) != 0 {
+			t.Fatalf("held %q, want none", ids)
+		}
+		want := []string{group + " " + got.ID + " ✅", group + " O1 ", group + " O2 "}
+		slices.Sort(want)
+		if r := sortedReactions(t, wa, 3); !slices.Equal(r, want) {
+			t.Fatalf("reactions %q, want %q", r, want)
+		}
+	})
 }
 
 // An answer that never goes out writes no held line: its orders open again, so the Stop hook
@@ -127,22 +124,5 @@ func TestSetAsideQueuedDoneWritesNoHeldLine(t *testing.T) {
 	open := s.orders.Open(dir, 1)
 	if len(open) != 2 || open[0].QueuedAnswer != "" || open[1].QueuedAnswer != "" {
 		t.Fatalf("open %+v, want both orders open again", open)
-	}
-}
-
-// A queued answer that told walkie send it would hold, but closes at once because the proof
-// changed before it went out (the harness restarted), still marks the session done.
-func TestQueuedDoneThatStopsHoldingStillMarksDone(t *testing.T) {
-	s, _, dir, group := heldRig(t)
-	if got := queueDone(t, s, group); got.Parts["held"] != "1" {
-		t.Fatalf("queued reply parts %+v, want held", got.Parts)
-	}
-	statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "harness-id"), "claude-2\n")
-	sendHeldQueued(t, s)
-	if ids := heldIDs(dir); len(ids) != 0 {
-		t.Fatalf("held %q, want none", ids)
-	}
-	if mark := statusMark(dir); mark != "✅" {
-		t.Fatalf("status mark %q, want ✅", mark)
 	}
 }

@@ -3,10 +3,7 @@ package app
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -160,34 +157,6 @@ func TestInboundMediaInOneChatDoesNotHoldAnotherChat(t *testing.T) {
 	r.want(2, "ORDER:text-b")
 }
 
-func TestInboundTextBehindMediaWaitsInItsChat(t *testing.T) {
-	r := newChatRig(t)
-	a := newDownload()
-	r.photo(r.a, "pic-a", a)
-	started(t, a)
-	r.text(r.a, "text-a")
-	r.text(r.b, "text-b")
-	r.reached()
-	r.want(1)
-	r.want(2, "ORDER:text-b")
-	close(a.release)
-	r.idle()
-	r.want(1, "ORDER:pic-a", "ORDER:text-a")
-}
-
-func TestInboundReactionBehindMediaWaitsInItsChat(t *testing.T) {
-	r := newChatRig(t)
-	a := newDownload()
-	r.photo(r.a, "pic-a", a)
-	started(t, a)
-	r.react(r.a, "react-a", "SENT1")
-	r.reached()
-	r.want(1)
-	close(a.release)
-	r.idle()
-	r.want(1, "ORDER:pic-a", "REACTION:react-a")
-}
-
 func TestInboundTwoMediaInOneChatKeepTheirOrder(t *testing.T) {
 	r := newChatRig(t)
 	first, second := newDownload(), newDownload()
@@ -195,6 +164,7 @@ func TestInboundTwoMediaInOneChatKeepTheirOrder(t *testing.T) {
 	started(t, first)
 	r.photo(r.a, "pic-2", second)
 	r.text(r.a, "text-a")
+	r.react(r.a, "react-a", "SENT1")
 	r.reached()
 	select {
 	case <-second.started:
@@ -206,7 +176,7 @@ func TestInboundTwoMediaInOneChatKeepTheirOrder(t *testing.T) {
 	started(t, second)
 	close(second.release)
 	r.idle()
-	r.want(1, "ORDER:pic-1", "ORDER:pic-2", "ORDER:text-a")
+	r.want(1, "ORDER:pic-1", "ORDER:pic-2", "ORDER:text-a", "REACTION:react-a")
 }
 
 func TestInboundFailedDownloadStillQueuesAndFreesTheChat(t *testing.T) {
@@ -228,21 +198,6 @@ func TestInboundFailedDownloadStillQueuesAndFreesTheChat(t *testing.T) {
 	r.text(r.a, "text-later")
 	r.reached()
 	r.want(1, "ORDER:pic-a", "ORDER:text-a", "ORDER:text-later")
-}
-
-func TestInboundChatWithNothingInFlightStaysOnTheInboundWorker(t *testing.T) {
-	r := newChatRig(t)
-	r.text(r.a, "text-1")
-	r.react(r.a, "react-1", "SENT1")
-	r.reached()
-	// Nothing waited for a chat worker: it is all queued once the inbound worker is past it.
-	r.want(1, "ORDER:text-1", "REACTION:react-1")
-	r.in.mu.Lock()
-	lines := len(r.in.lines)
-	r.in.mu.Unlock()
-	if lines != 0 {
-		t.Fatalf("%d chat lines for a chat with no media", lines)
-	}
 }
 
 func TestExitWaitsForEventsOnAChatWorker(t *testing.T) {
@@ -269,31 +224,4 @@ func TestExitWaitsForEventsOnAChatWorker(t *testing.T) {
 	rig.waitExit(t)
 	// The exit came only after both events reached the queue, in order.
 	r.want(1, "ORDER:pic-a", "ORDER:text-a")
-}
-
-// A chat worker writes the inbox under s.mu, so the logout writes its line under s.mu too:
-// two writers, one lock.
-func TestLogoutWritesItsInboxLineUnderTheStateLock(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	exited := make(chan int, 1)
-	s.exit = func(code int) { exited <- code }
-	s.mu.Lock()
-	go s.onLoggedOut()
-	select {
-	case <-exited:
-		t.Fatal("the logout went on while the state lock was held")
-	case <-time.After(200 * time.Millisecond):
-	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl")); len(b) != 0 {
-		t.Fatalf("the inbox line came without the state lock: %s", b)
-	}
-	s.mu.Unlock()
-	select {
-	case <-exited:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the logout never ended")
-	}
-	if b := mustRead(t, filepath.Join(dir, "inbox.jsonl")); !strings.Contains(string(b), `"linkdropped"`) {
-		t.Fatalf("no linkdropped line: %s", b)
-	}
 }

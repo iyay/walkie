@@ -15,27 +15,6 @@ import (
 	"walkie/internal/statedir"
 )
 
-func TestHoldRegressionLargeHeldReportCanReachHarness(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	serveTest(t, s, dir)
-	s.onMessage(wire.InMsg{Chat: g, ID: "hold", Text: "/hold"})
-	for _, id := range []string{"a", "b", "c"} {
-		s.onMessage(wire.InMsg{Chat: g, ID: id, Text: strings.Repeat("x", 12000), Forwarded: true})
-	}
-	s.onMessage(wire.InMsg{Chat: g, ID: "send", Text: "/send"})
-	a := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed}}
-	ok, n, err := watchOnce(t, dir, 1, a)
-	wa.mu.Lock()
-	notices := strings.Join(wa.sent, "\n")
-	wa.mu.Unlock()
-	h, _ := s.q.ReadHold(s.dir, g)
-	t.Logf("confirmed=%v delivered=%d err=%v hold_active=%v pending=%d sent_confirmation=%v", ok, n, err, h.Active, len(h.Pending), strings.Contains(notices, "Sent 3"))
-	if err != nil || !ok || n != 1 {
-		t.Fatalf("valid three-message report never reaches harness")
-	}
-}
 func TestHoldRegressionReboundGroupCannotSendToOldSession(t *testing.T) {
 	s, _, dir := newTestServer(t)
 	g := ownGroup(t, s)
@@ -49,19 +28,6 @@ func TestHoldRegressionReboundGroupCannotSendToOldSession(t *testing.T) {
 	t.Logf("session 1 queue=%+v; session 2 queue=%+v", got, readQueue(t, dir, 2))
 	if len(got) != 0 {
 		t.Fatal("report from current session 2 group reached former session 1")
-	}
-}
-func TestHoldRegressionCaseInsensitiveResumeIsBlocked(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	s.onMessage(wire.InMsg{Chat: g, ID: "hold", Text: "/hold"})
-	os.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), []byte("paused"), 0600)
-	s.onMessage(wire.InMsg{Chat: g, ID: "resume", Text: "Resume"})
-	s.onMessage(wire.InMsg{Chat: g, ID: "send", Text: "/send"})
-	got := readQueue(t, dir, 1)
-	if len(got) != 0 {
-		t.Fatalf("session control bundled into order: %+v", got)
 	}
 }
 

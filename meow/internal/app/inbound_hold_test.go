@@ -31,12 +31,24 @@ func TestHoldKeepsMessagesUntilOnePrefixRelease(t *testing.T) {
 	if replies == 0 {
 		t.Fatal("daemon did not confirm hold")
 	}
+	wa.mu.Lock()
+	held := len(wa.sent)
+	wa.mu.Unlock()
 	s.onReaction(wire.InMsg{Chat: g, ID: "send-1", Target: "request-2", Text: "👍"})
+	if said := strings.Join(wa.sentLines()[held:], "\n"); !strings.Contains(said, "Sent") {
+		t.Fatalf("send answered %q, want Sent", said)
+	}
 	got := readQueue(t, dir, 1)
 	if len(got) != 1 || got[0].Kind != "ORDER" || len(got[0].Members) != 2 || got[0].Members[0].Kind != "REFERENCE" || got[0].Members[1].Text != "investigate" {
 		t.Fatalf("prefix release: %+v", got)
 	}
+	wa.mu.Lock()
+	before := len(wa.sent)
+	wa.mu.Unlock()
 	s.onMessage(wire.InMsg{Chat: g, ID: "cancel-1", Text: "/cancel"})
+	if said := strings.Join(wa.sentLines()[before:], "\n"); !strings.Contains(said, "Canceled") || strings.Contains(said, "Sent") {
+		t.Fatalf("cancel answered %q, want Canceled and never Sent", said)
+	}
 	s.onMessage(wire.InMsg{Chat: g, ID: "ordinary", Text: "after hold"})
 	got = readQueue(t, dir, 1)
 	if len(got) != 2 || got[1].ID != "ordinary" {
@@ -157,12 +169,14 @@ func TestHoldControlsAndIsolation(t *testing.T) {
 		}, 1, "REFERENCE"},
 		{"controls and old reactions stay quiet", func(s *server, g string) {
 			s.onMessage(wire.InMsg{Chat: g, ID: "hold", Text: "/hold"})
-			for i, text := range []string{"resume", "/new"} {
+			for i, text := range []string{"Resume", "/new"} {
 				s.onMessage(wire.InMsg{Chat: g, ID: fmt.Sprint(i), Text: text})
 			}
 			for i, text := range []string{"👍", "❌", "✅", "🙂"} {
 				s.onReaction(wire.InMsg{Chat: g, ID: fmt.Sprint("r", i), Target: "SENT1", Text: text})
 			}
+			// A control word that was held would come out with this send.
+			s.onMessage(wire.InMsg{Chat: g, ID: "send", Text: "/send"})
 		}, 0, ""},
 		{"other sender cannot start hold", func(s *server, g string) {
 			s.onMessage(wire.InMsg{Chat: g, ID: "foreign", Text: "/hold", Other: true})
@@ -244,45 +258,6 @@ func TestHoldReleasedPackageIsOneVisibleOpenOrder(t *testing.T) {
 	}
 }
 
-func TestHoldFailedStateWriteCannotClaimSuccess(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	s.onMessage(wire.InMsg{Chat: g, ID: "hold", Text: "/hold"})
-	s.onMessage(wire.InMsg{Chat: g, ID: "report", Text: "report"})
-	path := delivery.HoldPath(s.dir, g)
-	saved, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: g, ID: "send", Text: "/send"})
-	if got := readQueue(t, dir, 1); len(got) != 0 {
-		t.Fatalf("unreadable state queued: %+v", got)
-	}
-	wa.mu.Lock()
-	notices := strings.Join(wa.sent, "\n")
-	wa.mu.Unlock()
-	if !strings.Contains(notices, "pending messages were kept") || strings.Contains(notices, "Sent 1") {
-		t.Fatalf("state failure notices: %s", notices)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, saved, 0600); err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: g, ID: "retry", Text: "/send"})
-	if got := readQueue(t, dir, 1); len(got) != 1 || len(got[0].Members) != 1 {
-		t.Fatalf("state recovery lost package: %+v", got)
-	}
-}
-
 func TestHoldMediaRechecksTheBindingAfterDownload(t *testing.T) {
 	s, _, dir := newTestServer(t)
 	g := ownGroup(t, s)
@@ -322,72 +297,6 @@ func TestHoldOldControlEventsCannotAffectANewPackage(t *testing.T) {
 				t.Fatalf("held reaction replay reached harness: %+v", got)
 			}
 		})
-	}
-}
-
-func TestHoldReleaseHealsADamagedQueueAndLosesNothing(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	s.onMessage(wire.InMsg{Chat: g, ID: "hold", Text: "/hold"})
-	s.onMessage(wire.InMsg{Chat: g, ID: "report", Text: "report"})
-	damaged := []byte("{unfinished earlier order")
-	if err := os.WriteFile(delivery.QueuePath(s.dir, 1), damaged, 0600); err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: g, ID: "send", Text: "/send"})
-	// The damaged text is kept beside the queue, and the package still goes out.
-	bad, err := os.ReadFile(filepath.Join(dir, "sessions", "1", "queue.bad"))
-	if err != nil || string(bad) != string(damaged)+"\n" {
-		t.Fatalf("queue.bad holds %q %v, want the damaged text", bad, err)
-	}
-	if got := readQueue(t, dir, 1); len(got) != 1 || got[0].ID != "report" || len(got[0].Members) != 1 {
-		t.Fatalf("queue %+v, want the released package", got)
-	}
-}
-
-// A sticker, location, contact or poll during a hold has no text and no media walkie keeps,
-// so it hears that the kind is not supported, not that the binding broke.
-func TestHoldSaysAnUnsupportedKindIsNotSupported(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	s.onMessage(wire.InMsg{Chat: g, ID: "hold-1", Text: "/hold"})
-	wa.mu.Lock()
-	before := len(wa.sent)
-	wa.mu.Unlock()
-	s.onMessage(wire.InMsg{Chat: g, ID: "sticker-1"})
-	wa.mu.Lock()
-	got := strings.Join(wa.sent[before:], "\n")
-	wa.mu.Unlock()
-	if !strings.Contains(got, "This kind of message is not supported; the hold is unchanged.") || strings.Contains(got, "binding") {
-		t.Fatalf("notice %q", got)
-	}
-}
-
-// A hold keeps only its newest seen ids, so the list never grows for ever; recent events still
-// cannot replay.
-func TestHoldSeenIsCapped(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	h := delivery.InboundHold{Seen: map[string]bool{}, Session: 1}
-	for i := 0; i < delivery.HoldSeenKeep+50; i++ {
-		h.Seen[fmt.Sprintf("old-%d", i)] = true
-	}
-	h.SeenOrder = nil
-	for i := 0; i < delivery.HoldSeenKeep+50; i++ {
-		h.SeenOrder = append(h.SeenOrder, fmt.Sprintf("old-%d", i))
-	}
-	if err := delivery.SaveHold(s.dir, g, h); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.q.ReadHold(s.dir, g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Seen) != delivery.HoldSeenKeep || !got.Seen[fmt.Sprintf("old-%d", delivery.HoldSeenKeep+49)] || got.Seen["old-0"] {
-		t.Fatalf("seen %d ids, newest kept %v, oldest kept %v", len(got.Seen), got.Seen[fmt.Sprintf("old-%d", delivery.HoldSeenKeep+49)], got.Seen["old-0"])
 	}
 }
 

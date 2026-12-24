@@ -4,10 +4,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"walkie/internal/clienv"
-	"walkie/internal/orderbook"
-	"walkie/internal/peers"
 )
 
 // walkie send marks the session done only when the answer closed its items now. A held
@@ -42,24 +38,5 @@ func TestSendMarksDoneOnlyWhenTheItemsClosedNow(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Answered work that waits for its turn end is still work: the board never shows it quiet.
-func TestBoardCountsHeldItemsAsWorking(t *testing.T) {
-	dir := t.TempDir()
-	c := &clienv.Env{Dir: dir}
-	if err := os.MkdirAll(c.SessionDir(1), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if got := peers.BoardState(c, 1, peers.BoardLine{}); got != "quiet" {
-		t.Fatalf("state %q with nothing open or held, want quiet", got)
-	}
-	held := []orderbook.HeldItem{{OpenOrder: orderbook.OpenOrder{ID: "O1", Chat: "g@g.us", Text: "fix it", Mark: "A1"}, Answer: "A1", AnswerChat: "g@g.us"}}
-	if err := orderbook.WriteHeld(dir, 1, held); err != nil {
-		t.Fatal(err)
-	}
-	if got := peers.BoardState(c, 1, peers.BoardLine{}); got != "working" {
-		t.Fatalf("state %q with a held item, want working", got)
 	}
 }

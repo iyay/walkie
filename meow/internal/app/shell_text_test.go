@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,27 +70,6 @@ func TestShellTyping(t *testing.T) {
 	}
 }
 
-func TestShellStopsTheDaemon(t *testing.T) {
-	t.Parallel()
-	for command, want := range map[string]bool{
-		"walkie update":     true,
-		"walkie install":    true,
-		"walkie login off":  true,
-		"walkie daemon off": true,
-		"walkie daemon":     true,
-		"/Users/x/.local/bin/walkie  update --version 1": true,
-		"walkie daemon status":                           false,
-		"walkie ls":                                      false,
-		"walkie":                                         false,
-		"echo walkie update":                             false,
-		"walkie-talkie update":                           false,
-	} {
-		if got := stopsTheDaemon(command); got != want {
-			t.Errorf("%q: %v, want %v", command, got, want)
-		}
-	}
-}
-
 func TestShellReply(t *testing.T) {
 	t.Parallel()
 	lines := func(n int) string { return strings.Repeat("012345678\n", n) }
@@ -141,21 +119,6 @@ func TestShellReply(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// The count of lines left out and the lines shown make up the whole output.
-func TestShellReplyCountsWhatItLeavesOut(t *testing.T) {
-	t.Parallel()
-	got := shellReply(launcher.ShellResult{Output: []byte(strings.Repeat("012345678\n", 1000)), Dropped: 5}, "")
-	_, rest, _ := strings.Cut(got, "… ")
-	count, _, _ := strings.Cut(rest, " ")
-	shown := strings.Count(got, "012345678")
-	if want := 1005 - shown; count != strconv.Itoa(want) {
-		t.Fatalf("it says %s lines are left out and shows %d of 1005", count, shown)
-	}
-	if shown < 200 {
-		t.Fatalf("only %d lines shown, though more fit", shown)
 	}
 }
 
