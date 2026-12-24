@@ -49,9 +49,14 @@ func TestSetupCommandStoresTheAccount(t *testing.T) {
 		t.Fatalf("a linked account should not get a pairing code: %q", out)
 	}
 	// The same number again needs no flag: it was accepted on the first run.
+	topic := statedir.SessionFile(dir, "topic")
 	code, out, errOut = runTestCLI(t, dir, "setup", "62800000001")
 	if code != 0 || !strings.Contains(out, "community: Walkie") {
 		t.Fatalf("a second setup for the stored number: exit %d (%q %q)", code, out, errOut)
+	}
+	// The phone is subscribed to the topic, so a second run keeps it.
+	if got := statedir.SessionFile(dir, "topic"); got != topic {
+		t.Fatalf("setup replaced the topic %q with %q", topic, got)
 	}
 }
 
@@ -84,21 +89,6 @@ func TestSetupCommandWritesNothingForABadPhone(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "self")); !os.IsNotExist(err) {
 			t.Fatalf("setup %q wrote self: %v", args, err)
 		}
-	}
-}
-
-func TestSetupCommandKeepsAnExistingTopic(t *testing.T) {
-	noPushEnv(t)
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	if err := os.WriteFile(filepath.Join(dir, "topic"), []byte("walkie-keepme\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if code, out, errOut := runTestCLI(t, dir, "setup", "--accept-risk", "62800000001"); code != 0 {
-		t.Fatalf("setup: exit %d (%q %q)", code, out, errOut)
-	}
-	if got := strings.TrimSpace(statedir.SessionFile(dir, "topic")); got != "walkie-keepme" {
-		t.Fatalf("setup replaced the topic with %q", got)
 	}
 }
 

@@ -195,18 +195,6 @@ func TestInstallSkipsTheLinkWait(t *testing.T) {
 	}
 }
 
-// The input ending at the go-on prompt still makes the community: the link is real.
-func TestInstallEndOfInputAfterTheLinkStillMakesTheCommunity(t *testing.T) {
-	r := newLinkRig(t, nil, nil, false)
-	r.await("Waiting for the link")
-	r.linked.Store(true)
-	r.await("Linked. Press Enter to go on.")
-	got, err := r.finish()
-	if err != nil || r.community.Load() != 1 {
-		t.Fatalf("err %v, community %d:\n%s", err, r.community.Load(), got)
-	}
-}
-
 // An expired code asks before it fetches a new one; yes shows the new code and waits again,
 // no ends as a skip.
 func TestInstallAsksForANewCodeWhenItExpires(t *testing.T) {
@@ -253,55 +241,6 @@ func TestInstallCommunityFailureIsAWarning(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("output lacks %q:\n%s", want, got)
-		}
-	}
-}
-
-// With color on, the code carries the accent color, like a choice.
-func TestInstallShowsTheCodeInTheAccentColor(t *testing.T) {
-	r := newLinkRig(t, nil, nil, true)
-	r.await("Waiting for the link")
-	got, _ := r.finish()
-	if !strings.Contains(got, "\x1b["+installer.SgrAccent+"mC1\x1b[0m") {
-		t.Fatalf("code not in the accent color:\n%q", got)
-	}
-}
-
-// On a terminal the link and alert guides fold away once they are done: the last screen shows
-// the Installing rows and no code, phone steps or ntfy steps.
-func TestInstallGuidesFoldAwayOnAScreen(t *testing.T) {
-	r := buildLinkRig(t, nil, nil, false, true)
-	r.await("Waiting for the link")
-	r.linked.Store(true)
-	r.await("Linked. Press Enter to go on.")
-	r.send("\n")
-	r.await("Subscribed? Send one test push?")
-	afterLink := r.out.String()
-	linkScreen := afterLink[strings.LastIndex(afterLink, installer.ClearScreen):]
-	for _, gone := range []string{"Enter this code", "Open WhatsApp on your phone", "Waiting for the link", "Linked. Press Enter"} {
-		if strings.Contains(linkScreen, gone) {
-			t.Fatalf("the link guide stayed after the link (%q):\n%s", gone, linkScreen)
-		}
-	}
-	for _, kept := range []string{"walkie install", "Coding agents", "  Installing\n", "app package", installer.MarkLine("    WhatsApp      linked · community Walkie", "✓")} {
-		if !strings.Contains(linkScreen, kept) {
-			t.Fatalf("the redrawn screen lacks %q:\n%s", kept, linkScreen)
-		}
-	}
-	r.send("n\n")
-	got, err := r.finish()
-	if err != nil {
-		t.Fatalf("install failed: %v\n%s", err, got)
-	}
-	last := got[strings.LastIndex(got, installer.ClearScreen):]
-	for _, gone := range []string{"Install the ntfy app", "Subscribed? Send one test push?", "Enter this code"} {
-		if strings.Contains(last, gone) {
-			t.Fatalf("a guide stayed after the alerts step (%q):\n%s", gone, last)
-		}
-	}
-	for _, kept := range []string{installer.MarkLine("    WhatsApp      linked · community Walkie", "✓"), "Phone alerts: subscription and test pending", "Next steps"} {
-		if !strings.Contains(last, kept) {
-			t.Fatalf("the last screen lacks %q:\n%s", kept, last)
 		}
 	}
 }

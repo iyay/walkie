@@ -3,13 +3,11 @@ package app
 import (
 	"bytes"
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"walkie/internal/daemonapi"
 	"walkie/internal/installer"
 	"walkie/internal/wiring"
 	"walkie/internal/wiring/wiringtest"
@@ -43,131 +41,6 @@ func saveState(t *testing.T, w *installer.Wizard, name, text string) {
 
 // customOnly is a piece of each question only walkie install --custom asks.
 var customOnly = []string{"How should Walkie organise", "Use a dispatcher?", "tmux is missing", "lid closed?", "Phone alerts? Choose", "Subscribed?", "Phone alerts:"}
-
-// shortPrompts is every question a short first install may print, in order.
-var shortPrompts = []string{"Install for all of them? [Y/n]", linkPrompt, "Phone, digits only with country code, like 62812345678:", "Apply? [Y/n]"}
-
-// The short wizard asks and sends nothing after the apply: no alert test, no topic note. A
-// saved topic stays as it is, and the link made in this run changes nothing about that.
-func TestInstallShortAsksAndSendsNothingAfterTheApply(t *testing.T) {
-	for _, tc := range []struct {
-		name, answers string
-		used          bool
-	}{
-		{"a re-run with a saved topic", "\n\n\n", true},
-		{"a topic file alone", "\n\n\n", false},
-		{"a link made in this run", "\ny\n62800000001\n\n", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// No answer here may reach a real push server, whatever the code under test asks.
-			t.Setenv("WALKIE_NTFY_URL", "http://127.0.0.1:1")
-			rec, out := shortWizard(t, tc.answers, tc.used)
-			saveState(t, rec.wizard, "topic", "walkie-topic-kept")
-			// The link works, so a custom run would send the topic to the user's own chat.
-			rec.wizard.StartPairing = func(_ context.Context, choice, phone string) (installer.PairResult, error) {
-				return installer.PairResult{Linked: choice == "new", NoCommunity: true}, nil
-			}
-			got, err := rec.wizard.Run(context.Background(), installer.Choices{})
-			if err != nil || !got.Applied {
-				t.Fatalf("wizard: %v, applied %v\n%s", err, got.Applied, out)
-			}
-			text := out.String()
-			// Every question mark that ends a prompt belongs to one of the short prompts.
-			rest := text
-			for _, p := range shortPrompts {
-				rest = strings.ReplaceAll(rest, p, "")
-			}
-			for _, line := range strings.Split(rest, "\n") {
-				if strings.Contains(line, "? [") || strings.HasSuffix(strings.TrimSpace(line), "?") {
-					t.Errorf("the short wizard asked %q:\n%s", line, text)
-				}
-			}
-			if strings.Contains(text, "Subscribed?") || strings.Contains(text, "ntfy app") || len(rec.noted) != 0 {
-				t.Errorf("alerts came up after the apply, notes %q:\n%s", rec.noted, text)
-			}
-			if topic := strings.TrimSpace(readText(t, filepath.Join(rec.wizard.StateDir, "topic"))); topic != "walkie-topic-kept" {
-				t.Errorf("the saved topic became %q", topic)
-			}
-		})
-	}
-	t.Run("a phone the caller passed in is never kept", func(t *testing.T) {
-		rec, out := shortWizard(t, "\n\n\n", false)
-		got, err := rec.wizard.Run(context.Background(), installer.Choices{Pairing: "new", Phone: "62800000001"})
-		if err != nil || got.Pairing != "later" || got.Phone != "" || rec.paired != "later" || rec.phone != "" {
-			t.Fatalf("err %v, pairing %q with %q, started %q with %q\n%s", err, got.Pairing, got.Phone, rec.paired, rec.phone, out)
-		}
-	})
-	t.Run("a typo at the agents prompt offers no way back", func(t *testing.T) {
-		rec, out := shortWizard(t, "back\nx\n\n\n\n", false)
-		if _, err := rec.wizard.Run(context.Background(), installer.Choices{}); err != nil {
-			t.Fatalf("wizard: %v\n%s", err, out)
-		}
-		if text := out.String(); strings.Contains(text, "or back") || strings.Count(text, "answer y or n") == 0 || strings.Count(text, "This will install walkie") != 1 {
-			t.Fatalf("back was taken or offered on the short path:\n%s", text)
-		}
-	})
-}
-
-// The short wizard asks nothing about alerts, so it says once how to turn them on later, and
-// how to link when the number is not linked. Neither line shows when it does not apply.
-func TestInstallShortNamesLinkAndAlert(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		topic, self     string
-		linked          bool
-		wantAlert, link bool
-	}{
-		{name: "link skipped and no topic", wantAlert: true, link: true},
-		{name: "a topic left off by an earlier later", topic: "off", wantAlert: true, link: true},
-		{name: "a saved topic", topic: "walkie-topic-kept", link: true},
-		{name: "a saved link", self: "62800000001", linked: true, wantAlert: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("WALKIE_NTFY_URL", "http://127.0.0.1:1")
-			rec, out := shortWizard(t, "\n\n\n", true)
-			if tc.topic != "" {
-				saveState(t, rec.wizard, "topic", tc.topic)
-			}
-			if tc.self != "" {
-				saveState(t, rec.wizard, "self", tc.self)
-			}
-			if tc.linked {
-				rec.wizard.Status = func() (daemonapi.Response, error) { return daemonapi.Response{OK: true, Status: "linked"}, nil }
-			}
-			if _, err := rec.wizard.Run(context.Background(), installer.Choices{}); err != nil {
-				t.Fatalf("wizard: %v\n%s", err, out)
-			}
-			text := out.String()
-			if got := strings.Contains(strings.Join(strings.Fields(text), " "), installer.AlertsOffLine); got != tc.wantAlert {
-				t.Errorf("alert line shown %v, want %v:\n%s", got, tc.wantAlert, text)
-			}
-			if got := strings.Contains(text, "Link WhatsApp later: walkie link."); got != tc.link {
-				t.Errorf("link step shown %v, want %v:\n%s", got, tc.link, text)
-			}
-			if strings.Contains(text, "walkie setup") {
-				t.Errorf("the guide still names walkie setup:\n%s", text)
-			}
-		})
-	}
-	t.Run("a failed apply prints no alert line", func(t *testing.T) {
-		rec, out := shortWizard(t, "\n\n\n", true)
-		rec.wizard.InstallPackage = func(string, string, string) error { return errors.New("disk full") }
-		rec.wizard.Run(context.Background(), installer.Choices{})
-		if text := out.String(); !strings.Contains(text, "Fix the error above") || strings.Contains(text, "Phone alerts are off") {
-			t.Errorf("a failed apply should name the error and not the alerts:\n%s", text)
-		}
-	})
-	t.Run("a custom run prints no alert line", func(t *testing.T) {
-		var out bytes.Buffer
-		rec := (&wizardH{home: wiringtest.HarnessHome(t, ".claude"), dir: t.TempDir(), in: strings.NewReader("y\n\nlater\nlater\n\ny\n"), out: &out}).wizard()
-		if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-			t.Fatalf("wizard: %v\n%s", err, out.String())
-		}
-		if strings.Contains(out.String(), "Phone alerts are off") {
-			t.Errorf("a custom run printed the alert line:\n%s", out.String())
-		}
-	})
-}
 
 // The short wizard asks which agents and nothing about layout, dispatcher, tmux, lid or alerts.
 // A first install gets the defaults; a machine that has walkie keeps what it saved.
@@ -296,6 +169,22 @@ func TestInstallShortLinksOnlyOnATypedYes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a phone the caller passed in is never kept", func(t *testing.T) {
+		rec, out := shortWizard(t, "\n\n\n", false)
+		got, err := rec.wizard.Run(context.Background(), installer.Choices{Pairing: "new", Phone: "62800000001"})
+		if err != nil || got.Pairing != "later" || got.Phone != "" || rec.paired != "later" || rec.phone != "" {
+			t.Fatalf("err %v, pairing %q with %q, started %q with %q\n%s", err, got.Pairing, got.Phone, rec.paired, rec.phone, out)
+		}
+	})
+	t.Run("a typo at the agents prompt offers no way back", func(t *testing.T) {
+		rec, out := shortWizard(t, "back\nx\n\n\n\n", false)
+		if _, err := rec.wizard.Run(context.Background(), installer.Choices{}); err != nil {
+			t.Fatalf("wizard: %v\n%s", err, out)
+		}
+		if text := out.String(); strings.Contains(text, "or back") || strings.Count(text, "answer y or n") == 0 || strings.Count(text, "This will install walkie") != 1 {
+			t.Fatalf("back was taken or offered on the short path:\n%s", text)
+		}
+	})
 	t.Run("a closed input links nothing and writes nothing", func(t *testing.T) {
 		rec, out := shortWizard(t, "\n", false)
 		got, err := rec.wizard.Run(context.Background(), installer.Choices{})

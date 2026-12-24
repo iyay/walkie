@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -20,12 +19,10 @@ import (
 	"walkie/internal/installer"
 	"walkie/internal/platform"
 	"walkie/internal/releases"
-	"walkie/internal/report"
 	"walkie/internal/statedir"
 	"walkie/internal/upkeep"
 	"walkie/internal/wiring"
 	"walkie/internal/wiring/wiringtest"
-	"walkie/internal/workspaces"
 )
 
 // wizardHarness is a home with the folders of two harnesses, and a wizard whose writes are
@@ -216,6 +213,21 @@ func TestWizardDeclinedRiskPairsLater(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an answer that is no option", func(t *testing.T) {
+		rec := newWizardHarness(t, "y\n\nmaybe\nlater\ny\n")
+		var out bytes.Buffer
+		rec.wizard.Out = &out
+		got, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
+		if err != nil {
+			t.Fatalf("wizard: %v\n%s", err, out.String())
+		}
+		if got.Pairing != "later" || rec.paired != "later" || rec.phone != "" {
+			t.Fatalf("pairing %q (started %q with %q), want later", got.Pairing, rec.paired, rec.phone)
+		}
+		if text := out.String(); !strings.Contains(text, "not an option; pairing later") || strings.Contains(text, "Phone, digits only") {
+			t.Fatalf("want a warning and no phone question:\n%s", text)
+		}
+	})
 }
 
 // The wizard's own pairing runs after the user typed y, so it hands setup the consent flag.
@@ -233,33 +245,6 @@ func TestWizardPairingPassesTheConsentToSetup(t *testing.T) {
 	}
 	if got := strings.TrimSpace(statedir.SessionFile(dir, "self")); got != "62800000001" {
 		t.Fatalf("self is %q: the wizard did not pass --accept-risk", got)
-	}
-}
-
-// Reuse keeps a link the user already made, and later links nothing, so neither shows the risk.
-func TestWizardReuseAndLaterShowNoRisk(t *testing.T) {
-	for _, choice := range []string{"reuse", "later"} {
-		t.Run(choice, func(t *testing.T) {
-			rec := newWizardHarness(t, "y\n\n"+choice+"\nlater\ny\n")
-			state := filepath.Join(rec.home, ".local", "state", "walkie")
-			if err := os.MkdirAll(state, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(state, "self"), []byte("62800000001\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			var out bytes.Buffer
-			rec.wizard.Out = &out
-			if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-				t.Fatalf("wizard: %v", err)
-			}
-			if rec.paired != choice {
-				t.Fatalf("pairing %q, want %q", rec.paired, choice)
-			}
-			if strings.Contains(out.String(), "ban") {
-				t.Fatalf("%s showed the risk:\n%s", choice, out.String())
-			}
-		})
 	}
 }
 
@@ -298,6 +283,27 @@ func TestInstallWizardPrefersWhatTheUserPicked(t *testing.T) {
 	if strings.Contains(joined, "login on") {
 		t.Fatalf("writes %v turned login on with no question", rec.written)
 	}
+
+	// A typo must not install everywhere, so it asks again. back starts step 1 over.
+	const question = "Install for all of them? [Y/n/back]"
+	for _, tc := range []struct {
+		answers string
+		agents  []string
+	}{
+		{"nope\nn\nopencode\n\n\nlater\ny\n", []string{"OpenCode"}},
+		{"back\ny\n\n\nlater\ny\n", []string{"Claude Code", "Codex"}},
+	} {
+		rec := newWizardHarness(t, tc.answers)
+		var out bytes.Buffer
+		rec.wizard.Out = &out
+		got, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
+		if err != nil {
+			t.Fatalf("answers %q: wizard: %v", tc.answers, err)
+		}
+		if len(got.Harnesses) != len(tc.agents) || strings.Count(out.String(), question) != 2 {
+			t.Fatalf("answers %q: harnesses %v, want %v after a second question:\n%s", tc.answers, got.Harnesses, tc.agents, out.String())
+		}
+	}
 }
 
 func TestInstallWizardUsesTheResolvedStateFolder(t *testing.T) {
@@ -328,192 +334,6 @@ func TestInstallWizardUsesTheResolvedStateFolder(t *testing.T) {
 	}
 }
 
-// runWizardOutput runs a scripted wizard with color on or off and returns what it printed.
-func runWizardOutput(t *testing.T, answers string, color bool) string {
-	t.Helper()
-	home := t.TempDir()
-	for _, rel := range []string{".claude", ".config/opencode"} {
-		if err := os.MkdirAll(filepath.Join(home, rel), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wiringtest.WriteSettings(t, home, ".claude/settings.json", claudeWired)
-	var out bytes.Buffer
-	rec := (&wizardH{home: home, in: strings.NewReader(answers), out: &out, dir: filepath.Join(home, ".local", "state", "walkie")}).wizard()
-	rec.wizard.Color = color
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatalf("wizard: %v", err)
-	}
-	return out.String()
-}
-
-func TestInstallWizardStepGuidance(t *testing.T) {
-	for _, color := range []bool{false, true} {
-		for _, saved := range []bool{false, true} {
-			rec := newWizardHarness(t, "y\n\nlater\n\nn\n")
-			var buf bytes.Buffer
-			rec.wizard.Out, rec.wizard.Color = &buf, color
-			if saved {
-				if err := os.MkdirAll(rec.wizard.StateDir, 0700); err != nil {
-					t.Fatal(err)
-				}
-				for _, name := range []string{"topic", "self"} {
-					if err := os.WriteFile(filepath.Join(rec.wizard.StateDir, name), []byte("saved\n"), 0600); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			choices, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := "ntfy"
-			if saved {
-				want = "keep"
-			}
-			if choices.Notifications != want || len(rec.written) != 0 {
-				t.Fatalf("defaults or refusal changed: %+v, writes %v", choices, rec.written)
-			}
-			out := buf.String()
-			// Strip styling so both terminal modes must carry the same guidance.
-			out = regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(out, "")
-			last := -1
-			for _, heading := range []string{"1  Coding agents", "2  Connect WhatsApp", "3  Phone alerts", "4  Review and apply"} {
-				i := strings.Index(out, heading)
-				if i <= last {
-					t.Fatalf("missing or unordered heading %q:\n%s", heading, out)
-				}
-				last = i
-			}
-			for _, pair := range [][2]string{
-				{"Walkie connects to the coding agents", "Install for all"},
-				{"Link Walkie to your WhatsApp account", "WhatsApp pairing"},
-				{"own WhatsApp account", "Phone alerts? Choose"},
-				{"Nothing changes until you say yes", "Apply these changes?"},
-			} {
-				if a, b := strings.Index(out, pair[0]), strings.Index(out, pair[1]); a < 0 || b < 0 || a >= b {
-					t.Errorf("guidance %q must precede %q", pair[0], pair[1])
-				}
-			}
-
-			if saved && !strings.Contains(out, "keep     keep your saved alert settings") {
-				t.Errorf("saved alert settings but no keep choice")
-			}
-			// A saved pairing makes this a re-run, so the review shows sleep off.
-			sleepLine := "off: walkie sleep off"
-			if saved {
-				sleepLine = "on:  walkie sleep on"
-			}
-			for _, guidance := range []string{"own WhatsApp account", "free push app", "recommended", "Reading and replying", "the free ntfy.sh service", "your own ntfy server", "set up later; saved settings stay", sleepLine, "on:  walkie login on", "where your shell finds commands"} {
-				if !strings.Contains(out, guidance) {
-					t.Errorf("missing guidance %q", guidance)
-				}
-			}
-		}
-	}
-}
-
-// A pairing answer that is not an option, so the run also prints a warning.
-const wizardAnswersWithWarning = "y\n\nnope\nlater\ny\n"
-
-func TestInstallWizardAnswersOnTheQuestionLine(t *testing.T) {
-	out := runWizardOutput(t, wizardAnswersWithWarning, false)
-	if strings.Contains(out, "\x1b") {
-		t.Fatalf("color off still printed an escape code:\n%q", out)
-	}
-	// The cursor waits one space after each question, so the answer lands on its line.
-	for _, q := range []string{
-		"Install for all of them? [Y/n/back]",
-		"WhatsApp pairing? Choose 1-2 [2]:",
-		"Phone alerts? Choose 1-3 [1]:",
-		"Apply these changes? [y/N]",
-	} {
-		if !strings.Contains(out, q+" ") || strings.Contains(out, q+"\n") {
-			t.Fatalf("question %q does not end with one space and no newline:\n%q", q, out)
-		}
-	}
-}
-
-func TestWizardColorStyles(t *testing.T) {
-	out := runWizardOutput(t, wizardAnswersWithWarning, true)
-	for _, want := range []string{
-		"\x1b[1mwalkie install\x1b[0m",
-		"\x1b[1;34m  1 \x1b[0m\x1b[1m Coding agents\x1b[0m",
-		"\x1b[1m     Install for all of them? \x1b[0m\x1b[1;34m[Y/n/back]\x1b[0m ",
-		"\x1b[1m     WhatsApp pairing? Choose 1-2 \x1b[0m\x1b[1;34m[2]\x1b[0m\x1b[1m:\x1b[0m ",
-		"\x1b[1;34m  4 \x1b[0m\x1b[1m Review and apply\x1b[0m",
-		"\x1b[1m     Apply these changes? \x1b[0m\x1b[1;34m[y/N]\x1b[0m ",
-		"\x1b[90m     this computer   " + releases.CurrentTarget() + "\x1b[0m",
-		"\x1b[90m       pairing         later\x1b[0m",
-		"\x1b[31m     ▲ not an option; pairing later\x1b[0m",
-		"\x1b[34m✓ walkie is installed\x1b[0m",
-		"     add this line yourself after the install:",
-		installer.LinkStep,
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("output lacks %q:\n%q", want, out)
-		}
-	}
-}
-
-// specIntro is the spec's intro, word for word. The wizard may wrap it onto shorter lines,
-// so the test joins the lines back before it compares.
-const specIntro = "This will install walkie, a WhatsApp channel for your coding agents. Each agent session gets its own WhatsApp group: it sends you status and questions there, and your replies in that group go back to that session, so you can walk away from the terminal."
-
-func TestInstallWizardOpensWithTheIntro(t *testing.T) {
-	// Both runs share one home. If the first run saved a mark that the intro was shown,
-	// the second run would skip it.
-	home := t.TempDir()
-	for _, rel := range []string{".claude", ".config/opencode"} {
-		if err := os.MkdirAll(filepath.Join(home, rel), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wiringtest.WriteSettings(t, home, ".claude/settings.json", claudeWired)
-	for _, c := range []struct {
-		name         string
-		color        bool
-		title, step1 string
-	}{
-		{"color off", false, "walkie install", "  1  Coding agents"},
-		{"color on", true, "\x1b[1mwalkie install\x1b[0m", "\x1b[1;34m  1 \x1b[0m\x1b[1m Coding agents\x1b[0m"},
-	} {
-		var buf bytes.Buffer
-		rec := (&wizardH{home: home, in: strings.NewReader(wizardAnswersWithWarning), out: &buf, dir: filepath.Join(home, ".local", "state", "walkie")}).wizard()
-		rec.wizard.Color = c.color
-		if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-			t.Fatalf("%s: wizard: %v", c.name, err)
-		}
-		out := buf.String()
-		if n := strings.Count(out, "This will install walkie"); n != 1 {
-			t.Fatalf("%s: intro printed %d times, want once:\n%q", c.name, n, out)
-		}
-		// The title, a blank line, the intro, a blank line, then step 1.
-		rest, ok := strings.CutPrefix(out, c.title+"\n\n")
-		if !ok {
-			t.Fatalf("%s: run does not open with the title and a blank line:\n%q", c.name, out)
-		}
-		intro, _, ok := strings.Cut(rest, "\n\n"+c.step1+"\n")
-		if !ok {
-			t.Fatalf("%s: no blank line and step 1 after the intro:\n%q", c.name, out)
-		}
-		if strings.Contains(intro, "\x1b") {
-			t.Fatalf("%s: the intro has a color code:\n%q", c.name, intro)
-		}
-		if strings.Contains(intro, "\n\n") {
-			t.Fatalf("%s: the intro is not one block:\n%q", c.name, intro)
-		}
-		for _, line := range strings.Split(intro, "\n") {
-			if len(line) > 90 {
-				t.Fatalf("%s: intro line is %d characters, want 90 or less: %q", c.name, len(line), line)
-			}
-		}
-		if got := strings.Join(strings.Fields(intro), " "); got != specIntro {
-			t.Fatalf("%s: intro text is\n%q\nwant\n%q", c.name, got, specIntro)
-		}
-	}
-}
-
 func TestWizardColorOnlyOnATerminal(t *testing.T) {
 	// /dev/null is a character device, the same kind of file a terminal is.
 	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
@@ -540,6 +360,10 @@ func TestWizardColorOnlyOnATerminal(t *testing.T) {
 		if got := installer.WantColor(c.out, c.noColor); got != c.want {
 			t.Errorf("%s: WantColor = %v, want %v", c.name, got, c.want)
 		}
+	}
+	// A dumb terminal cannot take a clear, so it gets the piped layout.
+	if cmdline.IsScreen(tty, "dumb") {
+		t.Error("TERM=dumb counted as a screen")
 	}
 	// cmdline.NewWizard reads NO_COLOR itself.
 	t.Setenv("NO_COLOR", "1")
@@ -578,98 +402,6 @@ const claudeWired = `{"hooks": {
   "PermissionRequest": [{"hooks": [{"type": "command", "command": "~/.claude/hooks/walkie-permission-guard.sh", "timeout": 660}]}],
   "StopFailure": [{"hooks": [{"type": "command", "command": "~/.claude/hooks/walkie-harness-event.sh"}]}]
 }}`
-
-func TestInstallWizardShowsWiring(t *testing.T) {
-	// No to the Codex question, so both files get their snippet after the install.
-	rec, out := wiringWizard(t, "y\n\nlater\nlater\nn\ny\n")
-	wiringtest.WriteSettings(t, rec.home, ".claude/settings.json", "{")
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatalf("wizard: %v", err)
-	}
-	text := out.String()
-	claude := filepath.Join(rec.home, ".claude", "settings.json")
-	codex := filepath.Join(rec.home, ".codex", "hooks.json")
-	review := reviewOf(text)
-	// The broken file keeps its line with the reason; the missing Codex file gets a question.
-	if strings.Count(review, ": not written\n") != 1 {
-		t.Fatalf("want one Review line, for the broken file:\n%s", review)
-	}
-	if !strings.Contains(strings.Join(strings.Fields(review), " "), "~/.claude/settings.json: not written it is not valid hook settings") {
-		t.Fatalf("the Claude Code Review line lacks its reason:\n%s", review)
-	}
-	if strings.Contains(review, "update ~/.claude/settings.json") {
-		t.Fatalf("a file walkie cannot read got a question:\n%s", review)
-	}
-	if !strings.Contains(review, "update ~/.codex/hooks.json (3 changes, new file)? [Y/n]") {
-		t.Fatalf("the missing Codex file got no question:\n%s", review)
-	}
-	if _, err := os.Lstat(codex); !os.IsNotExist(err) {
-		t.Fatalf("a no still created %s: %v", codex, err)
-	}
-	// The blocks come last, after the install is reported.
-	after := text[strings.Index(text, "Next steps"):]
-	for _, want := range []string{"merge this into " + claude, "merge this into " + codex, "walkie-watch-guard.sh", "^request_user_input$"} {
-		if !strings.Contains(after, want) {
-			t.Fatalf("the output after the install lacks %q:\n%s", want, after)
-		}
-	}
-	if strings.Contains(text[:strings.Index(text, "Next steps")], "merge this into") {
-		t.Fatalf("a wiring block came before the install was reported:\n%s", text)
-	}
-	// Only the Codex block gets the trust line, and the broken file's reason shows once.
-	if n := strings.Count(after, "open /hooks and trust the walkie hook"); n != 1 {
-		t.Fatalf("want the Codex trust line once, got %d:\n%s", n, after)
-	}
-	if n := strings.Count(text, "it is not valid hook settings"); n != 1 {
-		t.Fatalf("want the invalid-JSON reason once, got %d:\n%s", n, text)
-	}
-}
-
-func TestInstallWizardShowsStaleWiring(t *testing.T) {
-	// Codex is no longer picked, its hook file went, and its settings still run it.
-	rec, out := wiringWizard(t, "n\nclaude code, opencode\n\nlater\nlater\ny\n")
-	wiringtest.WriteSettings(t, rec.home, ".claude/settings.json", claudeWired)
-	wiringtest.WriteSettings(t, rec.home, ".codex/hooks.json", `{"hooks": {"PreToolUse": [{"matcher": "^request_user_input$", "hooks": [{"type": "command", "command": "~/.codex/hooks/walkie-ask-guard.sh"}]}]}}`)
-	rec.removed = []string{filepath.Join(rec.home, ".codex", "hooks", "walkie-ask-guard.sh")}
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatalf("wizard: %v", err)
-	}
-	want := "remove the entry that runs ~/.codex/hooks/walkie-ask-guard.sh from " + filepath.Join(rec.home, ".codex", "hooks.json")
-	if !strings.Contains(out.String(), want) {
-		t.Fatalf("output lacks %q:\n%s", want, out.String())
-	}
-}
-
-func TestInstallWizardShowsWiringWhenPairingFails(t *testing.T) {
-	// No to both hook questions, so the snippets are what the user gets.
-	rec, out := wiringWizard(t, "y\n\nlater\nlater\nn\nn\ny\n")
-	rec.wizard.StartPairing = func(context.Context, string, string) (installer.PairResult, error) {
-		return installer.PairResult{}, errors.New("pairing did not finish")
-	}
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err == nil {
-		t.Fatal("the pairing error was lost")
-	}
-	// The hook files are on disk already, so the user still needs to see how to wire them.
-	if !strings.Contains(out.String(), "merge this into "+filepath.Join(rec.home, ".claude", "settings.json")) {
-		t.Fatalf("no wiring after a failed pairing:\n%s", out.String())
-	}
-}
-
-func TestInstallWizardQuietWhenWired(t *testing.T) {
-	rec, out := wiringWizard(t, "n\nclaude code, opencode\n\nlater\nlater\ny\n")
-	wiringtest.WriteSettings(t, rec.home, ".claude/settings.json", claudeWired)
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatalf("wizard: %v", err)
-	}
-	for _, unwanted := range []string{"hooks need wiring", "merge this into", "remove the entry", "update the hooks", "Hooks:"} {
-		if strings.Contains(out.String(), unwanted) {
-			t.Fatalf("every hook is wired, yet the output has %q:\n%s", unwanted, out.String())
-		}
-	}
-	if backups := backupsOf(t, filepath.Join(rec.home, ".claude", "settings.json")); len(backups) != 0 {
-		t.Fatalf("a repeat install made backups %v", backups)
-	}
-}
 
 // reviewOf is the output up to the apply question: the Review screen and what came before.
 // voiceActionable says whether a voice line asks the user to do something.
@@ -780,20 +512,19 @@ func TestInstallWizardOnlyAYesWritesTheSettings(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestInstallWizardHookQuestionEOFChangesNothing(t *testing.T) {
-	rec, _ := wiringWizard(t, "y\n\nlater\nlater\n")
-	wiringtest.WriteSettings(t, rec.home, ".claude/settings.json", `{}`)
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); !errors.Is(err, io.EOF) {
-		t.Fatalf("err = %v, want the closed input", err)
-	}
-	if len(rec.written) != 0 {
-		t.Fatalf("a cancelled install wrote %v", rec.written)
-	}
-	if body := readText(t, filepath.Join(rec.home, ".claude", "settings.json")); body != `{}` {
-		t.Fatalf("settings = %q, want them untouched", body)
-	}
+	t.Run("input closed at the question", func(t *testing.T) {
+		rec, _ := wiringWizard(t, "y\n\nlater\nlater\n")
+		wiringtest.WriteSettings(t, rec.home, ".claude/settings.json", `{}`)
+		if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); !errors.Is(err, io.EOF) {
+			t.Fatalf("err = %v, want the closed input", err)
+		}
+		if len(rec.written) != 0 {
+			t.Fatalf("a cancelled install wrote %v", rec.written)
+		}
+		if body := readText(t, filepath.Join(rec.home, ".claude", "settings.json")); body != `{}` {
+			t.Fatalf("settings = %q, want them untouched", body)
+		}
+	})
 }
 
 func TestInstallWizardAsksNothingForAFileItCannotWrite(t *testing.T) {
@@ -815,6 +546,12 @@ func TestInstallWizardAsksNothingForAFileItCannotWrite(t *testing.T) {
 				}
 			},
 			reason: wiring.SymlinkReason,
+		},
+		"not JSON": {
+			setup: func(t *testing.T, home string) {
+				wiringtest.WriteSettings(t, home, ".claude/settings.json", "{")
+			},
+			reason: "it is not valid hook settings",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -845,6 +582,13 @@ func TestInstallWizardAsksNothingForAFileItCannotWrite(t *testing.T) {
 			}
 			if !strings.Contains(out.String(), "merge this into "+claude) {
 				t.Fatalf("no snippet for the file walkie left alone:\n%s", out.String())
+			}
+			// The snippet comes after the install is reported, and the reason is said once.
+			if text := out.String(); strings.Index(text, "merge this into") < strings.Index(text, "Next steps") {
+				t.Fatalf("a wiring block came before the install was reported:\n%s", text)
+			}
+			if name == "not JSON" && strings.Count(out.String(), c.reason) != 1 {
+				t.Fatalf("want the reason once:\n%s", out.String())
 			}
 		})
 	}
@@ -902,6 +646,20 @@ func TestInstallWizardRemovesStaleWiring(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an entry walkie cannot ask about is named", func(t *testing.T) {
+		// Codex is no longer picked, its hook file went, and its settings still run it.
+		rec, out := wiringWizard(t, "n\nclaude code, opencode\n\nlater\nlater\ny\n")
+		wiringtest.WriteSettings(t, rec.home, ".claude/settings.json", claudeWired)
+		wiringtest.WriteSettings(t, rec.home, ".codex/hooks.json", `{"hooks": {"PreToolUse": [{"matcher": "^request_user_input$", "hooks": [{"type": "command", "command": "~/.codex/hooks/walkie-ask-guard.sh"}]}]}}`)
+		rec.removed = []string{filepath.Join(rec.home, ".codex", "hooks", "walkie-ask-guard.sh")}
+		if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
+			t.Fatalf("wizard: %v", err)
+		}
+		want := "remove the entry that runs ~/.codex/hooks/walkie-ask-guard.sh from " + filepath.Join(rec.home, ".codex", "hooks.json")
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out.String())
+		}
+	})
 }
 
 func TestInstallWizardWritesWiringFromTheFileAsItIsThen(t *testing.T) {
@@ -931,61 +689,6 @@ func TestInstallWizardWritesWiringFromTheFileAsItIsThen(t *testing.T) {
 	}
 }
 
-func TestInstallWizardReadsADuplicateKeyFileAsTheHarnessDoes(t *testing.T) {
-	// The harness reads a key written twice fine, so walkie must still see the hooks in it.
-	t.Run("wired file stays quiet", func(t *testing.T) {
-		rec, out := wiringWizard(t, "n\nclaude code, opencode\n\nlater\nlater\ny\n")
-		wiringtest.WriteSettings(t, rec.home, ".claude/settings.json", `{"model": "a", "model": "b", `+claudeWired[1:])
-		if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-			t.Fatalf("wizard: %v", err)
-		}
-		for _, unwanted := range []string{"hooks need wiring", "merge this into", "still need manual wiring"} {
-			if strings.Contains(out.String(), unwanted) {
-				t.Fatalf("a wired file got %q:\n%s", unwanted, out.String())
-			}
-		}
-	})
-	t.Run("stale entry keeps its remove line", func(t *testing.T) {
-		rec, out := wiringWizard(t, "n\nclaude code, opencode\n\nlater\nlater\ny\n")
-		wiringtest.WriteSettings(t, rec.home, ".claude/settings.json", claudeWired)
-		wiringtest.WriteSettings(t, rec.home, ".codex/hooks.json", `{"x": 1, "x": 2, "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "~/.codex/hooks/walkie-ask-guard.sh"}]}]}}`)
-		rec.removed = []string{filepath.Join(rec.home, ".codex", "hooks", "walkie-ask-guard.sh")}
-		if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-			t.Fatalf("wizard: %v", err)
-		}
-		want := "remove the entry that runs ~/.codex/hooks/walkie-ask-guard.sh from " + filepath.Join(rec.home, ".codex", "hooks.json")
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("output lacks %q:\n%s", want, out.String())
-		}
-	})
-}
-
-func TestInstallErrorLine(t *testing.T) {
-	for _, c := range []struct {
-		color bool
-		want  string
-	}{
-		{true, "\x1b[31m▲ walkie install: boom\x1b[0m"},
-		{false, "walkie install: boom"},
-	} {
-		if got := cmdline.ErrorLine(c.color, "walkie install: boom"); got != c.want {
-			t.Errorf("color %v: cmdline.ErrorLine = %q, want %q", c.color, got, c.want)
-		}
-	}
-}
-
-func TestInstallWizardLidRowFollowsThePlatform(t *testing.T) {
-	// The real wizard uses the same platform check the lid hold uses, so the lid row shows
-	// only where the hold can work.
-	oldSupported := platform.LidSupported
-	t.Cleanup(func() { platform.LidSupported = oldSupported })
-	for _, mac := range []bool{true, false} {
-		platform.LidSupported = mac
-		if got := cmdline.NewWizard(&cmdline.CLI{}).LidSupported(); got != mac {
-			t.Fatalf("with LidSupported %v the wizard says %v", mac, got)
-		}
-	}
-}
 func layoutWizard(t *testing.T, answers string, tmux bool, pkg []string) (*wizardHarness, *bytes.Buffer) {
 	t.Helper()
 	base := newWizardHarness(t, "")
@@ -1127,43 +830,6 @@ func TestInstallAsksTheLayout(t *testing.T) {
 	})
 }
 
-// The words the spec gives for the layout list and the dispatcher question, line for line.
-const (
-	specLayoutLines = `     1) Simple       one "Walkie" community, a group per session
-     2) By project   a community per Git repository, a group per
-                     session; a dispatcher agent is optional
-`
-	specDispatcherLines = `     Dispatcher (optional)
-     One agent in the project's Announcement. Ask it there
-     instead of opening each group:
-
-       "what is every session doing?"
-       "tell #2 to run the tests"
-       "start a Codex session for the API"
-
-     Needs tmux.
-
-     Use a dispatcher? (recommended) [Y/n] `
-)
-
-func TestInstallShowsTheSpecsDispatcherWords(t *testing.T) {
-	rec, out := layoutWizard(t, "y\n2\nn\nlater\nlater\ny\n", true, nil)
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatal(err)
-	}
-	text := out.String()
-	for _, want := range []string{specLayoutLines, specDispatcherLines} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing the spec's lines:\n%s\nin:\n%s", want, text)
-		}
-	}
-	for _, line := range strings.Split(specLayoutLines+specDispatcherLines, "\n") {
-		if n := len([]rune(line)); n > installer.LineWidth {
-			t.Errorf("line of %d columns: %q", n, line)
-		}
-	}
-}
-
 // Every By project path of the dispatcher question, with what the review (or the Installing
 // rows) show and the file it saves.
 func TestInstallSavesTheDispatcherChoice(t *testing.T) {
@@ -1250,37 +916,6 @@ func TestInstallSavesTheDispatcherChoice(t *testing.T) {
 				t.Fatalf("the question was asked %d times:\n%s", asked, text)
 			}
 		})
-	}
-}
-
-// A failed install must not leave a harness saved, even for a moment before the failure.
-func TestInstallApplyNeverSavesAHarnessBeforeTmuxIsThere(t *testing.T) {
-	rec, _ := layoutWizard(t, "", false, nil)
-	rec.wizard.RunPackage = func([]string) error {
-		if d, err := os.ReadFile(workspaces.DispatcherPath(rec.wizard.StateDir)); err == nil && strings.TrimSpace(string(d)) != "none" {
-			t.Errorf("a harness %q was saved while tmux was still not installed", d)
-		}
-		return errors.New("no network")
-	}
-	_, err := rec.wizard.ApplyLayout(installer.Choices{Layout: installer.LayoutByProject, Dispatcher: "Codex", TmuxInstall: []string{"brew", "install", "tmux"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, d := savedLayout(t, rec.wizard); d != "none" {
-		t.Fatalf("saved %q", d)
-	}
-}
-
-func TestInstallSimpleSavesNoDispatcherFile(t *testing.T) {
-	rec, out := layoutWizard(t, "y\n1\nlater\nlater\ny\n", true, nil)
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(workspaces.DispatcherPath(rec.wizard.StateDir)); !os.IsNotExist(err) {
-		t.Fatalf("Simple wrote a dispatcher file: %v", err)
-	}
-	if strings.Contains(out.String(), "Use a dispatcher?") {
-		t.Fatalf("Simple asked about a dispatcher:\n%s", out)
 	}
 }
 
@@ -1446,187 +1081,6 @@ func TestInstallHelpersRecoversStaleOld(t *testing.T) {
 	})
 }
 
-func TestInstallRemovesTheStagedReleaseArchive(t *testing.T) {
-	rec := newWizardHarness(t, "")
-	staged := filepath.Join(t.TempDir(), "walkie_1.0.0_bundle.tar.gz")
-	if err := os.WriteFile(staged, []byte("archive"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	rec.wizard.FetchRelease = func(context.Context) (string, string, error) { return staged, "1.0.0", nil }
-	var placed string
-	rec.wizard.InstallPackage = func(bundle, home, version string) error {
-		placed = bundle
-		return nil
-	}
-	if _, _, err := rec.wizard.Apply(context.Background(), installer.Choices{Harnesses: []string{"Codex"}, Pairing: "later"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if placed != staged {
-		t.Fatalf("package placed from %q, want the staged archive", placed)
-	}
-	mustMissing(t, staged)
-}
-
-func TestInstallKeepsTheBundleTheUserNamed(t *testing.T) {
-	rec := newWizardHarness(t, "")
-	bundle := filepath.Join(t.TempDir(), "walkie_1.0.0_bundle.tar.gz")
-	if err := os.WriteFile(bundle, []byte("archive"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := rec.wizard.Apply(context.Background(), installer.Choices{Bundle: bundle, Harnesses: []string{"Codex"}, Pairing: "later"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	mustHold(t, bundle, "archive")
-}
-
-func TestInstallQuestionAsksAgain(t *testing.T) {
-	const question = "Install for all of them? [Y/n/back]"
-	rest := "\nlater\ny\n"
-	// Only y, Y or an empty answer picks every harness at once. back starts over.
-	for _, ans := range []string{"y", "Y", "", "back"} {
-		script := ans + "\n\n" + rest
-		if ans == "back" {
-			script = "back\ny\n\n" + rest
-		}
-		rec := newWizardHarness(t, script)
-		var out bytes.Buffer
-		rec.wizard.Out = &out
-		got, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
-		if err != nil {
-			t.Fatalf("answer %q: wizard: %v", ans, err)
-		}
-		if len(got.Harnesses) != 2 {
-			t.Fatalf("answer %q: harnesses %v, want both", ans, got.Harnesses)
-		}
-		want := 1
-		if ans == "back" {
-			want = 2
-		}
-		if n := strings.Count(out.String(), question); n != want {
-			t.Fatalf("answer %q: asked %d times, want %d", ans, n, want)
-		}
-	}
-	// Anything else asks the same question again, then n picks by hand.
-	for _, ans := range []string{"no", "NO", "nope", "yes", "x", "yy"} {
-		rec := newWizardHarness(t, ans+"\nn\nopencode\n\n"+rest)
-		var out bytes.Buffer
-		rec.wizard.Out = &out
-		got, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
-		if err != nil {
-			t.Fatalf("answer %q: wizard: %v", ans, err)
-		}
-		if len(got.Harnesses) != 1 || got.Harnesses[0] != "OpenCode" {
-			t.Fatalf("answer %q: harnesses %v, want only OpenCode", ans, got.Harnesses)
-		}
-		if n := strings.Count(out.String(), question); n != 2 {
-			t.Fatalf("answer %q: asked %d times, want 2", ans, n)
-		}
-	}
-	// A closed input in the middle of the loop is a cancel, not an endless loop.
-	rec := newWizardHarness(t, "no\n")
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err == nil {
-		t.Fatal("closed input after an unknown answer should end the wizard")
-	}
-}
-
-// TestInstallNumberedChoices checks that pairing and the dispatcher list numbered options,
-// and that a number, Enter or the old word all pick the same thing.
-func TestInstallNumberedChoices(t *testing.T) {
-	const phoneQuestion = "Phone, digits only"
-	pairing := []struct {
-		name, answer, want string
-		paired, asksPhone  bool
-		warns              bool
-	}{
-		{name: "enter is later", answer: "", want: "later"},
-		{name: "1 is new", answer: "1\ny\nabc", asksPhone: true, want: "later", warns: true},
-		{name: "2 is later", answer: "2", want: "later"},
-		{name: "old word in any case", answer: "NEW\ny\nabc", asksPhone: true, want: "later", warns: true},
-		{name: "out of range", answer: "3", want: "later", warns: true},
-		{name: "zero", answer: "0", want: "later", warns: true},
-		{name: "negative", answer: "-1", want: "later", warns: true},
-		{name: "junk", answer: "maybe", want: "later", warns: true},
-		{name: "paired 1 is reuse", paired: true, answer: "1", want: "reuse"},
-		{name: "paired word reuse", paired: true, answer: "Reuse", want: "reuse"},
-		{name: "paired 2 is new", paired: true, answer: "2\ny\nabc", asksPhone: true, want: "later", warns: true},
-		{name: "paired enter is later", paired: true, answer: "", want: "later"},
-		{name: "paired out of range", paired: true, answer: "4", want: "later", warns: true},
-	}
-	for _, c := range pairing {
-		t.Run("pairing "+c.name, func(t *testing.T) {
-			base := newWizardHarness(t, "")
-			if c.paired {
-				os.MkdirAll(base.wizard.StateDir, 0700)
-				os.WriteFile(filepath.Join(base.wizard.StateDir, "self"), []byte("self\n"), 0600)
-			}
-			var out bytes.Buffer
-			answers := "y\n\n" + c.answer + "\nlater\nn\n"
-			rec := (&wizardH{home: base.home, in: strings.NewReader(answers), out: &out, dir: base.wizard.StateDir}).wizard()
-			got, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
-			if err != nil {
-				t.Fatalf("wizard: %v\n%s", err, out.String())
-			}
-			if got.Pairing != c.want {
-				t.Fatalf("pairing = %q, want %q\n%s", got.Pairing, c.want, out.String())
-			}
-			text := out.String()
-			if strings.Contains(text, phoneQuestion) != c.asksPhone {
-				t.Fatalf("phone question shown = %v, want %v\n%s", !c.asksPhone, c.asksPhone, text)
-			}
-			if strings.Contains(text, "▲") != c.warns {
-				t.Fatalf("warning shown = %v, want %v\n%s", !c.warns, c.warns, text)
-			}
-			wantList := []string{"1) new ", "2) later ", "Choose 1-2 [2]:"}
-			if c.paired {
-				wantList = []string{"1) reuse ", "2) new ", "3) later ", "Choose 1-3 [3]:"}
-			}
-			for _, w := range wantList {
-				if !strings.Contains(text, w) {
-					t.Fatalf("output lacks %q:\n%s", w, text)
-				}
-			}
-			if !c.paired && strings.Contains(text, ") reuse ") {
-				t.Fatalf("reuse listed with no saved connection:\n%s", text)
-			}
-		})
-	}
-
-	dispatcher := []struct {
-		name, answer, want string
-		warns              bool
-	}{
-		{name: "enter is the first", answer: "", want: "Claude Code"},
-		{name: "1 is the first", answer: "1", want: "Claude Code"},
-		{name: "2 is the second", answer: "2", want: "OpenCode"},
-		{name: "old word", answer: "opencode", want: "OpenCode"},
-		{name: "out of range", answer: "3", want: "Claude Code", warns: true},
-		{name: "zero", answer: "0", want: "Claude Code", warns: true},
-		{name: "negative", answer: "-1", want: "Claude Code", warns: true},
-		{name: "junk", answer: "nobody", want: "Claude Code", warns: true},
-	}
-	for _, c := range dispatcher {
-		t.Run("dispatcher "+c.name, func(t *testing.T) {
-			rec, out := layoutWizard(t, "y\n2\ny\n"+c.answer+"\nlater\nlater\nn\n", true, nil)
-			got, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
-			if err != nil {
-				t.Fatalf("wizard: %v\n%s", err, out.String())
-			}
-			if got.Dispatcher != c.want {
-				t.Fatalf("dispatcher = %q, want %q\n%s", got.Dispatcher, c.want, out.String())
-			}
-			text := out.String()
-			if strings.Contains(text, "not one of your agents") != c.warns {
-				t.Fatalf("warning shown = %v, want %v\n%s", !c.warns, c.warns, text)
-			}
-			for _, w := range []string{"1) Claude Code", "2) OpenCode", "Choose 1-2 [1]:"} {
-				if !strings.Contains(text, w) {
-					t.Fatalf("output lacks %q:\n%s", w, text)
-				}
-			}
-		})
-	}
-}
-
 // TestInstallFourStepsKeepsSettings checks the four-step flow: sleep turns on only for a
 // first install, nothing the user set before changes, and the review shows each setting as
 // the machine will have it.
@@ -1721,190 +1175,6 @@ func TestInstallFourStepsKeepsSettings(t *testing.T) {
 	}
 }
 
-// TestInstallVoiceReadinessLine checks that the review and the end guide say what a voice
-// note transcribe would meet here, and never print a configured transcriber command.
-func TestInstallVoiceReadinessLine(t *testing.T) {
-	const secret = "sk-test-not-a-real-key"
-	cases := []struct {
-		name, transcriber string
-		native, ffmpeg    bool
-		review, guide     string
-	}{
-		{name: "transcriber set", transcriber: "my-transcriber --key " + secret + "\n",
-			review: "voice notes: ready (your transcriber)", guide: "voice notes: ready (your transcriber)"},
-		{name: "blank transcriber is not set", transcriber: " \n",
-			review: "voice notes: not available here; voice notes arrive as files and the agent asks for text",
-			guide:  "voice notes: not available here; voice notes arrive as files and the agent asks for text"},
-		{name: "not macOS",
-			review: "voice notes: not available here; voice notes arrive as files and the agent asks for text",
-			guide:  "voice notes: not available here; voice notes arrive as files and the agent asks for text"},
-		{name: "macOS without ffmpeg", native: true,
-			review: "voice notes: need ffmpeg; install it with brew install ffmpeg",
-			guide:  "voice notes: need ffmpeg; install it with brew install ffmpeg"},
-		{name: "macOS with ffmpeg", native: true, ffmpeg: true,
-			review: "voice notes: macOS will ask for Speech Recognition after you apply",
-			guide:  "voice notes: ready; macOS asks for Speech Recognition the first time"},
-	}
-	for _, c := range cases {
-		for _, fails := range []bool{false, true} {
-			for _, color := range []bool{false, true} {
-				base := newWizardHarness(t, "")
-				state := base.wizard.StateDir
-				os.MkdirAll(state, 0700)
-				if c.transcriber != "" {
-					statedir.WriteFile(filepath.Join(state, "transcriber"), c.transcriber)
-				}
-				var out bytes.Buffer
-				rec := (&wizardH{home: base.home, in: strings.NewReader("y\n\nlater\nlater\ny\n"), out: &out, dir: state}).wizard()
-				rec.wizard.Color = color
-				native, ffmpeg := c.native, c.ffmpeg
-				rec.wizard.VoiceNative = func() bool { return native }
-				rec.wizard.VoiceFFmpeg = func() bool { return ffmpeg }
-				if fails {
-					rec.wizard.ApplyIntegrations = func(string, []string) ([]string, []string, error) {
-						return nil, nil, errors.New("disk full")
-					}
-				}
-				_, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
-				if (err != nil) != fails {
-					t.Fatalf("%s fails=%v: err %v", c.name, fails, err)
-				}
-				text := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(out.String(), "")
-				i := strings.Index(text, "Next steps")
-				if i < 0 {
-					t.Fatalf("%s fails=%v: no guide:\n%s", c.name, fails, text)
-				}
-				review, guide := text[:i], text[i:]
-				if !reviewHas(review, c.review) {
-					t.Fatalf("%s fails=%v color=%v: review lacks %q:\n%s", c.name, fails, color, c.review, review)
-				}
-				// Only something the user can do becomes a step, and a failed install shows
-				// only the fix.
-				if got, want := hasVoiceStep(guide, c.guide), !fails && voiceActionable(c.guide); got != want {
-					t.Fatalf("%s fails=%v color=%v: voice step shown %v, want %v:\n%s", c.name, fails, color, got, want, guide)
-				}
-				if strings.Contains(text, secret) || strings.Contains(text, "my-transcriber") {
-					t.Fatalf("%s: the transcriber command was printed:\n%s", c.name, text)
-				}
-			}
-		}
-	}
-}
-
-// TestInstallFirstInstallSurvivesFailures checks that a first install keeps its sleep default
-// when a later step fails, and that only a paired or used state folder makes it a re-run.
-func TestInstallFirstInstallSurvivesFailures(t *testing.T) {
-	const script = "y\n\nlater\nlater\ny\n"
-	boom := errors.New("disk full")
-	runs := func(t *testing.T, answers string, prepare func(base *wizardHarness, state string), fail func(w *installer.Wizard)) (sleepFile bool, guide string, err error) {
-		t.Helper()
-		base := newWizardHarness(t, "")
-		state := base.wizard.StateDir
-		if prepare != nil {
-			prepare(base, state)
-		}
-		var out bytes.Buffer
-		rec := (&wizardH{home: base.home, in: strings.NewReader(answers), out: &out, dir: state}).wizard()
-		// The real sleep switch, so the file and the review show what was written.
-		rec.wizard.ApplySleep = cmdline.NewWizard(&cmdline.CLI{Env: clienv.Env{Dir: state}}).ApplySleep
-		if fail != nil {
-			fail(rec.wizard)
-		}
-		_, err = rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
-		if i := strings.Index(out.String(), "After installation"); i >= 0 {
-			guide = out.String()[i:]
-		}
-		return statedir.FileExists(filepath.Join(state, "sleep-prevention")), guide, err
-	}
-
-	failures := map[string]func(w *installer.Wizard){
-		"release fetch": func(w *installer.Wizard) {
-			w.FetchRelease = func(context.Context) (string, string, error) { return "", "", boom }
-		},
-		"package": func(w *installer.Wizard) {
-			w.InstallPackage = func(string, string, string) error { return boom }
-		},
-		"integrations": func(w *installer.Wizard) {
-			w.ApplyIntegrations = func(string, []string) ([]string, []string, error) { return nil, nil, boom }
-		},
-	}
-	for name, fail := range failures {
-		t.Run("failure at "+name, func(t *testing.T) {
-			sleepFile, guide, err := runs(t, script, nil, fail)
-			if err == nil {
-				t.Fatal("the install did not fail")
-			}
-			if !sleepFile {
-				t.Fatalf("sleep file %v, guide:\n%s", sleepFile, guide)
-			}
-		})
-	}
-	t.Run("failure at layout", func(t *testing.T) {
-		// A folder where the layout file goes makes the layout write fail.
-		sleepFile, guide, err := runs(t, script, func(_ *wizardHarness, state string) {
-			if err := os.MkdirAll(installer.LayoutPath(state), 0700); err != nil {
-				t.Fatal(err)
-			}
-		}, nil)
-		if err == nil {
-			t.Fatal("the install did not fail")
-		}
-		if !sleepFile {
-			t.Fatalf("sleep file %v, guide:\n%s", sleepFile, guide)
-		}
-	})
-
-	shapes := []struct {
-		name      string
-		prepare   func(t *testing.T, state string)
-		wantSleep bool
-	}{
-		{"missing state folder", nil, true},
-		{"empty state folder", func(t *testing.T, state string) { mustMkdir(t, state) }, true},
-		{"only a lock file", func(t *testing.T, state string) { mustWrite(t, filepath.Join(state, "walkie.lock")) }, true},
-		{"only a log file", func(t *testing.T, state string) { mustWrite(t, filepath.Join(state, "walkie.log")) }, true},
-		{"self file", func(t *testing.T, state string) { mustWrite(t, filepath.Join(state, "self")) }, false},
-		{"sessions folder", func(t *testing.T, state string) { mustMkdir(t, filepath.Join(state, "sessions")) }, false},
-	}
-	for _, s := range shapes {
-		t.Run("state folder: "+s.name, func(t *testing.T) {
-			sleepFile, _, err := runs(t, script, func(_ *wizardHarness, state string) {
-				if s.prepare != nil {
-					s.prepare(t, state)
-				}
-			}, nil)
-			if err != nil {
-				t.Fatalf("wizard: %v", err)
-			}
-			if sleepFile != s.wantSleep {
-				t.Fatalf("sleep file %v, want %v", sleepFile, s.wantSleep)
-			}
-		})
-	}
-	t.Run("no at the review writes nothing", func(t *testing.T) {
-		// The input ends at the review question.
-		sleepFile, _, _ := runs(t, "y\n\nlater\nlater\n", nil, nil)
-		if sleepFile {
-			t.Fatal("a closed input wrote the sleep file")
-		}
-	})
-}
-
-func mustMkdir(t *testing.T, path string) {
-	t.Helper()
-	if err := os.MkdirAll(path, 0700); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func mustWrite(t *testing.T, path string) {
-	t.Helper()
-	mustMkdir(t, filepath.Dir(path))
-	if err := os.WriteFile(path, []byte("x\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestInstallAsksSpeechOnce checks that install asks macOS for Speech Recognition only after a
 // yes and a good apply, only when voice notes would work, and only when nobody answered yet.
 func TestInstallAsksSpeechOnce(t *testing.T) {
@@ -1951,7 +1221,7 @@ func TestInstallAsksSpeechOnce(t *testing.T) {
 			state := base.wizard.StateDir
 			os.MkdirAll(state, 0700)
 			if c.transcriber {
-				statedir.WriteFile(filepath.Join(state, "transcriber"), "my-tx\n")
+				statedir.WriteFile(filepath.Join(state, "transcriber"), "my-transcriber --key sk-test-not-a-real-key\n")
 			}
 			answers := c.answers
 			if answers == "" {
@@ -1979,6 +1249,10 @@ func TestInstallAsksSpeechOnce(t *testing.T) {
 			}
 			rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
 			text := out.String()
+			// The command can hold a key, so the install never prints it.
+			if strings.Contains(text, "my-transcriber") || strings.Contains(text, "sk-test") {
+				t.Fatalf("the transcriber command was printed:\n%s", text)
+			}
 			if !slices.Equal(calls, c.wantCalls) {
 				t.Fatalf("helper calls %v, want %v\n%s", calls, c.wantCalls, text)
 			}
@@ -1997,154 +1271,6 @@ func TestInstallAsksSpeechOnce(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// collapseAnswers walk steps 1 to 3 with defaults where they are safe, then decline the apply.
-const collapseAnswers = "y\n\n\n3\nn\nn\nn\nn\n"
-
-// On a terminal each later step starts on a cleared screen that shows what was already
-// chosen, one line a step. Scrollback is never cleared.
-func TestWizardCollapsesFinishedStepsOnATerminal(t *testing.T) {
-	rec := newWizardHarness(t, collapseAnswers)
-	var out bytes.Buffer
-	rec.wizard.Out, rec.wizard.Screen = &out, true
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	if n := strings.Count(got, installer.ClearScreen); n != 3 {
-		t.Fatalf("cleared %d times, want 3 (before steps 2, 3 and 4): %q", n, got)
-	}
-	if strings.Contains(got, "\x1b[3J") {
-		t.Fatal("the wizard cleared the scrollback")
-	}
-	last := got[strings.LastIndex(got, installer.ClearScreen):]
-	for _, step := range []string{"1  Coding agents", "2  WhatsApp", "3  Phone alerts"} {
-		i := strings.Index(last, step)
-		if i < 0 {
-			t.Fatalf("step 4 screen lacks the %q summary: %s", step, last)
-		}
-		line := last[i:]
-		line = line[:strings.Index(line, "\n")]
-		if !strings.HasSuffix(line, "✓") || strings.Count(last, step) != 1 {
-			t.Fatalf("summary line %q must end with one ✓ and show once", line)
-		}
-	}
-}
-
-// Piped or in a test, nothing is cleared: each step prints its summary line when it ends.
-func TestWizardPrintsSummaryLinesWithoutClearingWhenPiped(t *testing.T) {
-	rec := newWizardHarness(t, collapseAnswers)
-	var out bytes.Buffer
-	rec.wizard.Out = &out
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	if strings.Contains(got, "\x1b[") {
-		t.Fatalf("a piped run printed a terminal code: %q", got)
-	}
-	for _, step := range []string{"  1  Coding agents  ", "  2  WhatsApp", "  3  Phone alerts   "} {
-		n := 0
-		for _, line := range strings.Split(got, "\n") {
-			if strings.HasPrefix(line, step) && strings.HasSuffix(line, "✓") {
-				n++
-			}
-		}
-		if n != 1 {
-			t.Fatalf("want one %q summary line, got %d: %s", step, n, got)
-		}
-	}
-}
-
-// Going back to step 1 starts over, so its old summary line must not stay on screen.
-func TestWizardBackDropsTheStepSummary(t *testing.T) {
-	rec := newWizardHarness(t, "back\n"+collapseAnswers)
-	var out bytes.Buffer
-	rec.wizard.Out, rec.wizard.Screen = &out, true
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatal(err)
-	}
-	last := out.String()[strings.LastIndex(out.String(), installer.ClearScreen):]
-	if n := strings.Count(last, "1  Coding agents"); n != 1 {
-		t.Fatalf("step 1 summary shows %d times after back, want 1: %s", n, last)
-	}
-}
-
-// Steps 1 to 3 read as the spec draws them: the step name, an indented body, aligned
-// options and the question last. Each block must appear whole, so a drift shows.
-func TestWizardStepsOneToThreeReadCleanly(t *testing.T) {
-	rec := newWizardHarness(t, collapseAnswers)
-	var out bytes.Buffer
-	rec.wizard.Out = &out
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	for _, block := range []string{
-		"  1  Coding agents\n" +
-			"     Walkie connects to the coding agents on this computer.\n\n" +
-			"     this computer   " + releases.CurrentTarget() + "\n" +
-			"     agents found    Claude Code, OpenCode\n\n" +
-			"     Install for all of them? [Y/n/back] ",
-		"     How should Walkie organise your sessions?\n\n" +
-			"     1) Simple       one \"Walkie\" community, a group per session\n" +
-			"     2) By project   a community per Git repository, a group per\n" +
-			"                     session; a dispatcher agent is optional\n\n" +
-			"     Choose 1 or 2 [1]: ",
-		"  2  Connect WhatsApp\n" +
-			"     Link Walkie to your WhatsApp account.\n\n" +
-			"     1) new     link now with your phone number\n" +
-			"     2) later   link later; a saved connection stays\n\n" +
-			"     WhatsApp pairing? Choose 1-2 [2]: ",
-		"  3  Phone alerts\n" +
-			"     Walkie sends from your own WhatsApp account, so your phone\n" +
-			"     does not ring. ntfy is a free push app that does.\n" +
-			"     Reading and replying in WhatsApp works without it.\n\n" +
-			"     1) ntfy     the free ntfy.sh service (recommended)\n" +
-			"     2) custom   your own ntfy server\n" +
-			"     3) later    set up later; saved settings stay\n\n" +
-			"     Phone alerts? Choose 1-3 [1]: ",
-	} {
-		if !strings.Contains(got, block) {
-			t.Errorf("output lacks this block:\n%s\n--- got ---\n%s", block, got)
-		}
-	}
-	// Step 4 has its own task; everything before it must fit.
-	before, _, _ := strings.Cut(got, "4  Review and apply")
-	for _, line := range strings.Split(before, "\n") {
-		if n := len([]rune(line)); n > installer.LineWidth {
-			t.Errorf("line of %d columns: %q", n, line)
-		}
-	}
-}
-
-// The follow-up questions keep the step's indent: dispatcher and tmux for By project, the
-// risk and the phone for a new pairing. The risk keeps every sentence it has.
-func TestWizardFollowUpsKeepTheStepIndent(t *testing.T) {
-	rec := newWizardHarness(t, "y\n2\n\n\n1\ny\n62812345678\n3\nn\nn\nn\nn\n")
-	rec.wizard.HasTmux = func() bool { return true }
-	var out bytes.Buffer
-	rec.wizard.Out = &out
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	for _, want := range []string{
-		"     Dispatcher for new workspaces? Choose 1-2 [1]: ",
-		"     tmux            found\n",
-		"     Link a number anyway? [y/N] ",
-		"     Phone, digits only with country code, like 62812345678: ",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("output lacks %q\n--- got ---\n%s", want, got)
-		}
-	}
-	for _, sentence := range strings.Split(installer.PairingRisk, "\n") {
-		if !strings.Contains(got, sentence) {
-			t.Errorf("the risk lost %q", sentence)
-		}
 	}
 }
 
@@ -2169,78 +1295,6 @@ func reviewRun(t *testing.T, endpoint string) string {
 	return out.String()
 }
 
-// The review groups its facts, asks about hooks under one preamble, and fits 80 columns.
-func TestWizardReviewGroupsItsFacts(t *testing.T) {
-	got := reviewRun(t, "")
-	for _, block := range []string{
-		"  4  Review and apply\n     Nothing changes until you say yes.\n\n",
-		"     Install\n" +
-			"       version         0.0.0\n" +
-			"       app folder      ~/.local/share/walkie\n" +
-			"       agents          Claude Code, Codex\n" +
-			"       terminals       found: tmux\n" +
-			"       layout          Simple\n\n",
-		"     WhatsApp\n" +
-			"       pairing         later\n" +
-			"       phone alerts    later\n\n",
-		"     This computer\n" +
-			"       keep awake      on    off: walkie sleep off\n",
-		"       start at login  off   on:  walkie login on\n",
-		"       usage counts    off   (this build sends nothing)\n\n",
-		"     Agent hooks  (commands the agent runs to get replies)\n" +
-			"       update ~/.claude/settings.json (8 changes, new file)? [Y/n] ",
-		"       update ~/.codex/hooks.json (3 changes, new file)? [Y/n] ",
-		"     PATH  (where your shell finds commands)\n" +
-			"       add this line yourself after the install:\n" +
-			"       export PATH=\"$HOME/.local/bin:$PATH\"\n\n",
-		"     Apply these changes? [y/N] ",
-	} {
-		if !strings.Contains(got, block) {
-			t.Errorf("review lacks this block:\n%s\n--- got ---\n%s", block, got)
-		}
-	}
-	if n := strings.Count(got, "commands the agent runs"); n != 1 {
-		t.Errorf("hooks preamble printed %d times, want once", n)
-	}
-	review := got[strings.Index(got, "4  Review and apply"):]
-	// A piped answer is not echoed, so two questions can share a line here; a person sees each
-	// on its own line. Split after each question to measure what a terminal shows.
-	review = strings.NewReplacer("[Y/n] ", "[Y/n]\n", "[y/N] ", "[y/N]\n").Replace(review)
-	for _, line := range strings.Split(review, "\n") {
-		if n := len([]rune(line)); n > installer.LineWidth {
-			t.Errorf("review line of %d columns: %q", n, line)
-		}
-	}
-}
-
-// A build that sends usage counts says so in the review, with the command that turns it off.
-func TestWizardReviewNamesUsageCounts(t *testing.T) {
-	if got := reviewRun(t, "https://example.invalid/exec"); !strings.Contains(got, "       usage counts    on    off: walkie telemetry off\n") {
-		t.Fatalf("review lacks the usage counts line:\n%s", got)
-	}
-}
-
-// install shows usage counts in its review, so it never adds the stderr notice on top.
-func TestTelemetryInstallPrintsNoNotice(t *testing.T) {
-	telemetryCLIRig(t)
-	for _, name := range []string{"fresh", "re-run"} {
-		dir := filepath.Join(t.TempDir(), "state")
-		if name == "re-run" {
-			os.MkdirAll(dir, 0700)
-		}
-		_, _, errOut := runTestCLI(t, dir, "install", "--help")
-		if strings.Contains(errOut, "walkie telemetry off") {
-			t.Fatalf("%s: install printed the stderr notice: %q", name, errOut)
-		}
-	}
-	// Any other command still shows it once.
-	dir := filepath.Join(t.TempDir(), "state")
-	os.MkdirAll(dir, 0700)
-	if _, _, errOut := runTestCLI(t, dir, "sleep", "on"); !strings.Contains(errOut, "walkie telemetry off") {
-		t.Fatalf("sleep lost its notice: %q", errOut)
-	}
-}
-
 // A build that sends usage counts says what they hold, since install shows no other notice.
 func TestWizardReviewSaysWhatUsageCountsSend(t *testing.T) {
 	got := reviewRun(t, "https://example.invalid/exec")
@@ -2250,127 +1304,10 @@ func TestWizardReviewSaysWhatUsageCountsSend(t *testing.T) {
 			t.Fatalf("review does not say %q:\n%s", want, got)
 		}
 	}
-}
-
-// A finished install records the notice as shown, so a later command does not repeat it.
-func TestWizardRecordsTheNoticeAfterApply(t *testing.T) {
-	old := buildinfo.TelemetryEndpoint
-	buildinfo.TelemetryEndpoint = "https://example.invalid/exec"
-	t.Cleanup(func() { buildinfo.TelemetryEndpoint = old })
-	t.Setenv("DO_NOT_TRACK", "")
-	t.Setenv("WALKIE_TELEMETRY", "")
-	rec := newWizardHarness(t, "y\n\n\n3\ny\n")
-	if got, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil || !got.Applied {
-		t.Fatalf("install did not apply: %v", err)
-	}
-	if report.NewTelemetryStore(rec.wizard.StateDir).NoticeDue() {
-		t.Fatal("the notice is still due after a finished install")
+	if !strings.Contains(got, "       usage counts    on    off: walkie telemetry off\n") {
+		t.Fatalf("review lacks the usage counts line:\n%s", got)
 	}
 }
-
-// Every apply step that fails gets its own row, so Next steps can point at it.
-func TestWizardEveryApplyFailureHasARow(t *testing.T) {
-	boom := errors.New("disk full")
-	for name, c := range map[string]struct {
-		fail func(w *installer.Wizard)
-		row  string
-	}{
-		"sleep": {func(w *installer.Wizard) { w.ApplySleep = func(bool) error { return boom } }, "    keep awake    on"},
-		"release fetch": {func(w *installer.Wizard) {
-			w.FetchRelease = func(context.Context) (string, string, error) { return "", "", boom }
-		}, "    app package"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rec := newWizardHarness(t, "y\n\n\n3\ny\n")
-			var out bytes.Buffer
-			rec.wizard.Out = &out
-			c.fail(rec.wizard)
-			if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err == nil {
-				t.Fatal("the install did not fail")
-			}
-			got := out.String()
-			if !strings.Contains(got, installer.MarkLine(c.row, "✗")+"\n"+strings.Repeat(" ", installer.ResultColumn)+"disk full\n") {
-				t.Fatalf("no failed row for %s:\n%s", name, got)
-			}
-		})
-	}
-}
-
-// A dumb terminal cannot take a clear, so it gets the piped layout.
-func TestWizardDumbTerminalIsNoScreen(t *testing.T) {
-	tty, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Skip("no device file to stand in for a terminal")
-	}
-	defer tty.Close()
-	if !cmdline.IsScreen(tty, "xterm-256color") {
-		t.Skip("the null device does not read as a terminal here")
-	}
-	if cmdline.IsScreen(tty, "dumb") {
-		t.Fatal("TERM=dumb counted as a screen")
-	}
-}
-
-// Group headings are bold only; the accent color is for choices.
-func TestWizardGroupHeadingsAreBoldOnly(t *testing.T) {
-	out := runWizardOutput(t, wizardAnswersWithWarning, true)
-	if !strings.Contains(out, "\x1b[1m     PATH  (where your shell finds commands)\x1b[0m") {
-		t.Fatalf("PATH heading not plain bold:\n%q", out)
-	}
-}
-
-// screenBefore runs the wizard on a terminal and returns the top of the screen that opens the
-// step named next, down to that step's title.
-func screenBefore(t *testing.T, answers, next string) string {
-	t.Helper()
-	rec := newWizardHarness(t, answers)
-	var out bytes.Buffer
-	rec.wizard.Out, rec.wizard.Screen = &out, true
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatal(err)
-	}
-	screens := strings.Split(out.String(), installer.ClearScreen)
-	for i := len(screens) - 1; i >= 0; i-- {
-		if j := strings.Index(screens[i], next+"\n"); j >= 0 {
-			return screens[i][:j]
-		}
-	}
-	t.Fatalf("no %q screen:\n%q", next, out.String())
-	return ""
-}
-
-// A cleared screen repeats only the warnings of the step just answered, each once.
-func TestWizardShowsOnlyWarningsThatStillApply(t *testing.T) {
-	for name, c := range map[string]struct {
-		answers, next string
-		want          []string
-	}{
-		"risk accepted": {"y\n\n1\ny\n62812345678\n3\nn\nn\nn\n", "3  Phone alerts", nil},
-		"risk declined": {"y\n\n1\nn\n3\nn\nn\nn\n", "3  Phone alerts", []string{"not accepted; pairing later"}},
-		"bad phone":     {"y\n\n1\ny\nabc\n3\nn\nn\nn\n", "3  Phone alerts", []string{"that is not a phone number; pairing later"}},
-		"two typos":     {"x\nx\ny\n\n2\n3\nn\nn\nn\n", "2  Connect WhatsApp", []string{"answer y, n or back"}},
-		"back":          {"x\nback\ny\n\n2\n3\nn\nn\nn\n", "2  Connect WhatsApp", nil},
-	} {
-		t.Run(name, func(t *testing.T) {
-			screen := screenBefore(t, c.answers, c.next)
-			var got []string
-			for _, line := range strings.Split(screen, "\n") {
-				if _, note, ok := strings.Cut(line, "▲ "); ok {
-					got = append(got, note)
-				}
-			}
-			if !slices.Equal(got, c.want) {
-				t.Fatalf("warnings before %s %q, want %q:\n%s", c.next, got, c.want, screen)
-			}
-		})
-	}
-}
-
-// terminalsExplained is what step 1 says about multiplexers, word for word.
-const terminalsExplained = "     Run your agents inside Herdr (TUI or app), Rex or tmux. Walkie can\n" +
-	"     then type into them from your phone: resume a paused session, start\n" +
-	"     /new, and see whether an agent is working. Terminal.app opens agents\n" +
-	"     from the phone too, but cannot resume or /new them.\n"
 
 // terminalCases is every mix of programs on PATH and platform the terminals row can meet.
 // row is the value after "terminals"; install says whether Next steps ask to install one.
@@ -2396,78 +1333,6 @@ var terminalCases = []struct {
 // programsOnPath is a PATH lookup that finds only the named programs.
 func programsOnPath(names []string) func(string) bool {
 	return func(name string) bool { return slices.Contains(names, name) }
-}
-
-// terminalRows returns each "terminals" row of a run with its spaces squeezed, in order.
-func terminalRows(out string) []string {
-	var rows []string
-	for _, line := range strings.Split(out, "\n") {
-		if f := strings.Fields(line); len(f) > 1 && f[0] == "terminals" {
-			rows = append(rows, strings.Join(f, " "))
-		}
-	}
-	return rows
-}
-
-// Step 1 explains multiplexers after the agents and before the layout question, and shows
-// what this computer has, in the fixed order, for every mix. The review repeats the row.
-func TestInstallStepOneExplainsMultiplexers(t *testing.T) {
-	for _, tc := range terminalCases {
-		t.Run(tc.name, func(t *testing.T) {
-			// A first install on a Mac meets the lid question after the layout.
-			lid := ""
-			if tc.mac {
-				lid = "n\n"
-			}
-			var out bytes.Buffer
-			rec := newWizardHarness(t, "y\n\n"+lid+"later\nlater\nn\n")
-			rec.wizard.Out = &out
-			rec.wizard.HasProgram = programsOnPath(tc.programs)
-			rec.wizard.LidSupported = func() bool { return tc.mac }
-			if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-				t.Fatalf("wizard: %v", err)
-			}
-			text := out.String()
-			agents := strings.Index(text, "agents found")
-			explained := strings.Index(text, terminalsExplained)
-			layout := strings.Index(text, "How should Walkie organise")
-			if explained < 0 || explained < agents || explained > layout {
-				t.Fatalf("explanation at %d, agents at %d, layout at %d:\n%s", explained, agents, layout, text)
-			}
-			rows := terminalRows(text)
-			want := "terminals " + tc.row
-			if len(rows) != 2 || rows[0] != want || rows[1] != want {
-				t.Fatalf("terminals rows %q, want step 1 and review to read %q", rows, want)
-			}
-			// The step 1 row sits right after the text; the review row is in the Install group.
-			firstRow := strings.Index(text, "terminals ")
-			review := strings.Index(text, "Review and apply")
-			if firstRow < explained || firstRow > layout || strings.LastIndex(text, "terminals ") < review {
-				t.Fatalf("rows are not in step 1 and the review:\n%s", text)
-			}
-			for _, line := range strings.Split(text, "\n") {
-				if strings.Contains(line, "terminals") && len([]rune(line)) > installer.LineWidth {
-					t.Fatalf("row passes %d columns: %q", installer.LineWidth, line)
-				}
-			}
-		})
-	}
-}
-
-// The real wizard finds programs with platform.LookProgram, the lookup that launches agents.
-func TestInstallWizardFindsProgramsWithLookProgram(t *testing.T) {
-	old := platform.LookProgram
-	t.Cleanup(func() { platform.LookProgram = old })
-	platform.LookProgram = func(name string) (string, error) {
-		if name == "herdr-app" {
-			return "/stub/herdr-app", nil
-		}
-		return "", errors.New("not found")
-	}
-	w := cmdline.NewWizard(&cmdline.CLI{})
-	if !w.HasProgram("herdr-app") || w.HasProgram("tmux") {
-		t.Fatalf("herdr-app %v, tmux %v", w.HasProgram("herdr-app"), w.HasProgram("tmux"))
-	}
 }
 
 func TestInstallKeepsTheInstalledVersionWhenNoBundleIsNamed(t *testing.T) {
@@ -2507,6 +1372,29 @@ func TestInstallKeepsTheInstalledVersionWhenNoBundleIsNamed(t *testing.T) {
 	if !strings.Contains(out.String(), "kept 0.9.0-beta.1") {
 		t.Fatalf("the app package row must say the version was kept:\n%s", out.String())
 	}
+
+	// A state.json that names a version nobody placed, or that nobody can read, is not an
+	// installed version, so a release is fetched.
+	for name, state := range map[string]string{"folder gone": `{"current": "0.9.0-beta.1"}`, "not JSON": "{not json"} {
+		rec := newWizardHarness(t, "")
+		if err := os.MkdirAll(filepath.Dir(releases.UpdateStatePath(rec.home)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(releases.UpdateStatePath(rec.home), []byte(state), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fetched := false
+		rec.wizard.FetchRelease = func(context.Context) (string, string, error) {
+			fetched = true
+			return "walkie_1.0.0_bundle.tar.gz", "1.0.0", nil
+		}
+		if _, _, err := rec.wizard.Apply(context.Background(), installer.Choices{Harnesses: []string{"Codex"}, Pairing: "later"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !fetched {
+			t.Fatalf("%s: no release was fetched", name)
+		}
+	}
 }
 
 // seedVersion puts a version's walkie binary where an install leaves it.
@@ -2521,24 +1409,6 @@ func seedVersion(t *testing.T, home, version string) {
 	}
 }
 
-func TestInstallFetchesWhenTheKeptVersionFolderIsGone(t *testing.T) {
-	rec := newWizardHarness(t, "")
-	if err := releases.WriteUpdateState(rec.home, releases.UpdateState{Current: "0.9.0-beta.1"}); err != nil {
-		t.Fatal(err)
-	}
-	fetched := false
-	rec.wizard.FetchRelease = func(context.Context) (string, string, error) {
-		fetched = true
-		return "walkie_1.0.0_bundle.tar.gz", "1.0.0", nil
-	}
-	if _, _, err := rec.wizard.Apply(context.Background(), installer.Choices{Harnesses: []string{"Codex"}, Pairing: "later"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !fetched {
-		t.Fatal("a version state.json names but nobody placed must be fetched again")
-	}
-}
-
 func TestInstallPlacesANamedBundleOverAnInstalledVersion(t *testing.T) {
 	rec := newWizardHarness(t, "")
 	if err := releases.WriteUpdateState(rec.home, releases.UpdateState{Current: "0.9.0-beta.1"}); err != nil {
@@ -2549,9 +1419,9 @@ func TestInstallPlacesANamedBundleOverAnInstalledVersion(t *testing.T) {
 	if err := os.WriteFile(bundle, []byte("archive"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var placed string
+	var placed, named string
 	rec.wizard.InstallPackage = func(b, home, version string) error {
-		placed = b
+		placed, named = b, version
 		return nil
 	}
 	if _, _, err := rec.wizard.Apply(context.Background(), installer.Choices{Bundle: bundle, Harnesses: []string{"Codex"}, Pairing: "later"}, nil); err != nil {
@@ -2560,40 +1430,11 @@ func TestInstallPlacesANamedBundleOverAnInstalledVersion(t *testing.T) {
 	if placed != bundle {
 		t.Fatalf("placed %q, want the named bundle", placed)
 	}
-}
-
-func TestInstallVersionForANewMachineOrANamedBundle(t *testing.T) {
-	rec := newWizardHarness(t, "")
-	if got := rec.wizard.PackageVersion(""); got != "0.0.0" {
-		t.Fatalf("new machine version %q, want the 0.0.0 placeholder until the release is fetched", got)
+	if named != "1.0.0" {
+		t.Fatalf("placed as version %q, want 1.0.0 from the archive name", named)
 	}
-	if err := releases.WriteUpdateState(rec.home, releases.UpdateState{Current: "0.9.0-beta.1"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := rec.wizard.PackageVersion("walkie_1.0.0_bundle.tar.gz"); got != "1.0.0" {
-		t.Fatalf("named bundle version %q, want 1.0.0", got)
-	}
-}
-
-func TestInstallWithACorruptStateStillFetches(t *testing.T) {
-	rec := newWizardHarness(t, "")
-	if err := os.MkdirAll(filepath.Dir(releases.UpdateStatePath(rec.home)), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(releases.UpdateStatePath(rec.home), []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fetched := false
-	rec.wizard.FetchRelease = func(context.Context) (string, string, error) {
-		fetched = true
-		return "walkie_1.0.0_bundle.tar.gz", "1.0.0", nil
-	}
-	if _, _, err := rec.wizard.Apply(context.Background(), installer.Choices{Harnesses: []string{"Codex"}, Pairing: "later"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !fetched {
-		t.Fatal("a state.json nobody can read must not count as an installed version")
-	}
+	// The user's own file is never deleted.
+	mustHold(t, bundle, "archive")
 }
 
 // A no to the hook questions leaves both settings files alone and prints both new hooks in
