@@ -41,8 +41,6 @@ slow_allowlist='
 walkie/internal/cmdline TestDocsHoldNoPersonalData
 # Builds the release archives with real go builds.
 walkie/internal/releases TestReleasePackaging
-# Builds a release binary with and without the telemetry endpoint.
-walkie/internal/releases TestReleaseBuildsTheTelemetryEndpointOnlyWhenSet
 # Builds a release binary with both feedback values.
 walkie/internal/releases TestReleaseBuildsFeedbackOnlyWhenBothValuesAreSet/both
 # Builds a release binary with only the feedback endpoint.

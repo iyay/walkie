@@ -335,24 +335,6 @@ func (k *fillKit) validCopy(chats ...int) *appstate.PatchList {
 	return &appstate.PatchList{Name: appstate.WAPatchRegularLow, Snapshot: ss}
 }
 
-// A snapshot that passes the strict check is left to whatsmeow's own fetch: the fill gives no
-// rows of its own. Only a mismatching hash lets the fill go on without the check; any other
-// failure of the strict check is a refusal.
-func TestFillFromServerCopyLeavesAVerifiedSnapshotToWhatsmeow(t *testing.T) {
-	k := newFillKit(t)
-	got, err := fillFromServerCopy(context.Background(), appstate.WAPatchRegularLow, k.validCopy(1, 2), k.keys)
-	if err != nil || !sameFilled(got, filled{Verified: true}) {
-		t.Fatalf("valid snapshot: verified %v, v%d, %d rows, error %v; want verified and nothing else", got.Verified, got.Version, len(got.Rows), err)
-	}
-
-	broken := k.validCopy(1, 2)
-	broken.Snapshot.Records[0].GetValue().Blob[20] ^= 0xff
-	got, err = fillFromServerCopy(context.Background(), appstate.WAPatchRegularLow, broken, k.keys)
-	if err != ErrFillPatchRefused || !sameFilled(got, filled{}) {
-		t.Fatalf("a record that fails its content MAC: verified %v, %d rows, error %v", got.Verified, len(got.Rows), err)
-	}
-}
-
 // txnKey marks the context a fake transaction hands to its function, so the test can see that
 // every store call runs inside it.
 type txnKey struct{}

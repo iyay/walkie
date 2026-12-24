@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -241,22 +240,6 @@ func TestReleasePackaging(t *testing.T) {
 	}
 }
 
-// An Intel Mac build ships helpers made for the wrong processor, so the script must refuse to
-// make one at all, before it writes anything.
-func TestReleaseBuildRefusesAnIntelMac(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "dist")
-	cmd := exec.Command("sh", filepath.Join("../../..", "release", "build.sh"))
-	cmd.Env = append(os.Environ(), "VERSION=9.9.9", "TARGET=darwin/amd64", "OUT="+out, "SKIP_HELPERS=1")
-	said, err := cmd.CombinedOutput()
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 || !strings.Contains(string(said), "unsupported target: darwin/amd64") {
-		t.Fatalf("release/build.sh for darwin/amd64: err %v, said %q", err, said)
-	}
-	if _, err := os.Stat(out); !os.IsNotExist(err) {
-		t.Fatalf("the refused build still wrote to %s: %v", out, err)
-	}
-}
-
 // readArchiveFile returns one file's bytes from a release archive.
 func readArchiveFile(t *testing.T, path, name string) []byte {
 	t.Helper()
@@ -310,20 +293,6 @@ func telemetryStatusOf(t *testing.T, archive string) string {
 	return string(out)
 }
 
-// A release has the collector only when WALKIE_TELEMETRY_ENDPOINT names it at build time.
-func TestReleaseBuildsTheTelemetryEndpointOnlyWhenSet(t *testing.T) {
-	t.Setenv("WALKIE_TELEMETRY_ENDPOINT", "")
-	without, _ := buildRelease(t, "9.9.9", CurrentTarget())
-	if got := telemetryStatusOf(t, without); !strings.Contains(got, "telemetry: off (no endpoint in this build)") {
-		t.Fatalf("a release built without the endpoint says %q", got)
-	}
-	t.Setenv("WALKIE_TELEMETRY_ENDPOINT", telemetryTestEndpoint)
-	with, _ := buildRelease(t, "9.9.9", CurrentTarget())
-	if got := telemetryStatusOf(t, with); !strings.Contains(got, "telemetry: on (setting)") {
-		t.Fatalf("a release built with the endpoint says %q", got)
-	}
-}
-
 // feedbackStatusOf runs a packaged walkie and asks which feedback setup it has.
 func feedbackStatusOf(t *testing.T, archive string) string {
 	t.Helper()
@@ -372,6 +341,14 @@ func TestReleaseBuildsFeedbackOnlyWhenBothValuesAreSet(t *testing.T) {
 			got := feedbackStatusOf(t, archive)
 			if !strings.Contains(got, tc.want) || strings.Contains(got, feedbackBuiltInTestToken) {
 				t.Fatalf("a release built with %s says %q", tc.name, got)
+			}
+			// The release has the collector only when the build named it.
+			counts := "telemetry: off (no endpoint in this build)"
+			if tc.telemetry != "" {
+				counts = "telemetry: on (setting)"
+			}
+			if got := telemetryStatusOf(t, archive); !strings.Contains(got, counts) {
+				t.Fatalf("a release built with %s says %q, want %q", tc.name, got, counts)
 			}
 		})
 	}

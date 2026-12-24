@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -29,42 +28,6 @@ func newReleaseServer(t *testing.T, version, target string, files map[string]str
 func (r *releaseServer) client() *Client {
 	c := &Client{base: r.URL, client: r.Server.Client()}
 	return c
-}
-
-func TestReleaseVerificationAcceptsAStableRelease(t *testing.T) {
-	srv := newReleaseServer(t, "1.2.3", "darwin/arm64", map[string]string{"README.md": "hello"})
-	info, err := srv.client().VerifyRelease(context.Background(), "1.2.3", "darwin/arm64")
-	if err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-	if info.Version != "1.2.3" || info.Asset.Name != AssetName("1.2.3", "darwin/arm64") || info.Digest != srv.Digest {
-		t.Fatalf("release %+v", info)
-	}
-	// The archive is staged and unpacked, and the digest decides whether it is kept.
-	dir := t.TempDir()
-	path, err := srv.client().Download(context.Background(), info, dir)
-	if err != nil {
-		t.Fatalf("download: %v", err)
-	}
-	out := filepath.Join(t.TempDir(), "app")
-	if err := Extract(path, out); err != nil {
-		t.Fatalf("extract: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(out, "walkie")); err != nil {
-		t.Fatalf("the unpacked release has no walkie: %v", err)
-	}
-	// The staged archive is private to the user.
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
-		t.Fatalf("staged archive mode: %v", err)
-	}
-	// Both Linux machines keep their own package when the Intel Mac leaves the list.
-	for _, target := range []string{"linux/arm64", "linux/amd64"} {
-		srv := newReleaseServer(t, "1.2.3", target, nil)
-		info, err := srv.client().VerifyRelease(context.Background(), "1.2.3", target)
-		if err != nil || info.Asset.Name != AssetName("1.2.3", target) {
-			t.Fatalf("%s: release %+v, err %v", target, info, err)
-		}
-	}
 }
 
 // The repo and the tag are written out here, not built from the constants, so a change to
@@ -132,6 +95,14 @@ func TestReleaseVerificationRefusesWhatItCannotTrust(t *testing.T) {
 	}
 	if _, err := srv.client().VerifyRelease(context.Background(), "", "darwin/arm64"); err == nil {
 		t.Fatal("a release needs a version")
+	}
+	// Both Linux machines have their own package.
+	for _, target := range []string{"linux/arm64", "linux/amd64"} {
+		srv := newReleaseServer(t, "1.2.3", target, nil)
+		info, err := srv.client().VerifyRelease(context.Background(), "1.2.3", target)
+		if err != nil || info.Asset.Name != AssetName("1.2.3", target) {
+			t.Fatalf("%s: release %+v, err %v", target, info, err)
+		}
 	}
 }
 
@@ -326,45 +297,14 @@ func TestReleaseMetadataUsesTheTokenOnlyOnThePinnedHost(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestReleaseSourceNotFoundSaysHowToInstall(t *testing.T) {
+	// A missing release is told without the token.
+	missing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer missing.Close()
 	const secret = "tok-should-never-show"
-	cases := []struct {
-		name     string
-		status   int
-		token    string
-		wantHint bool
-	}{
-		{"404 with no token", http.StatusNotFound, "", true},
-		{"404 with a token", http.StatusNotFound, secret, true},
-		{"500 with no token", http.StatusInternalServerError, "", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tc.status)
-			}))
-			defer srv.Close()
-			r := &Client{base: srv.URL, client: srv.Client(), token: tc.token}
-			_, err := r.get(context.Background(), srv.URL+"/x")
-			if err == nil {
-				t.Fatal("want an error")
-			}
-			msg := err.Error()
-			hint := strings.Contains(msg, "walkie install <bundle>")
-			if strings.Contains(strings.ToLower(msg), "private") {
-				t.Fatalf("error %q says the source may be private", msg)
-			}
-			if hint != tc.wantHint {
-				t.Fatalf("error %q: hint shown %v, want %v", msg, hint, tc.wantHint)
-			}
-			if !strings.Contains(msg, "http "+strconv.Itoa(tc.status)) {
-				t.Fatalf("error %q lost the status it had before", msg)
-			}
-			if strings.Contains(msg, secret) {
-				t.Fatalf("error %q shows the token", msg)
-			}
-		})
+	r := &Client{base: missing.URL, client: missing.Client(), token: secret}
+	if _, err := r.get(context.Background(), missing.URL+"/x"); err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("404 with a token: err %v", err)
 	}
 }

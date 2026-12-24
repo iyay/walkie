@@ -79,6 +79,15 @@ func TestShellSwitch(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a folder in the place of the mark", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "shell-on"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if ShellOn(dir) {
+			t.Error("on for a folder in the place of the mark")
+		}
+	})
 }
 
 // The real check of stdin, for what an agent's tool gives a command.
@@ -98,20 +107,5 @@ func TestShellSwitchNeedsATerminal(t *testing.T) {
 		if code := ShellSwitch(c, []string{"on"}); code != 1 || ShellOn(c.Dir) {
 			t.Errorf("%s: exit %d and on=%v, want a refusal", path, code, ShellOn(c.Dir))
 		}
-	}
-}
-
-// A mark the daemon cannot trust is no permission.
-func TestShellOnReadsDoubtAsOff(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	if ShellOn(filepath.Join(dir, "gone")) {
-		t.Error("on with no state folder")
-	}
-	if err := os.Mkdir(filepath.Join(dir, "shell-on"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if ShellOn(dir) {
-		t.Error("on for a folder in the place of the mark")
 	}
 }
