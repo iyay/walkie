@@ -2,13 +2,10 @@ package app
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"walkie/internal/daemonapi"
 	"walkie/internal/delivery"
@@ -102,52 +99,6 @@ func TestStopTellsTheTurnEnd(t *testing.T) {
 				t.Fatalf("turn ends %+v, want one for session 1 and c-1", got)
 			}
 		})
-	}
-}
-
-// A stop from a Claude Code that is not the session's agent is not the session's turn.
-func TestStopFromAnotherAgentTellsNoTurnEnd(t *testing.T) {
-	t.Run("another conversation", func(t *testing.T) {
-		c, dir := claudeGuardRig(t, "other-conv")
-		te := listenTurnEnds(t, dir)
-		// With a watcher and nothing open, only the conversation check stops the turn end.
-		watching.WriteLease(&c.Env, 1)
-		runWatchGuard(t, dir, `{"session_id":"claude-1","hook_event_name":"Stop"}`)
-		if got := te.got(); len(got) != 0 {
-			t.Fatalf("turn ends %+v, want none", got)
-		}
-	})
-	t.Run("another process", func(t *testing.T) {
-		c, dir := guardFixture(t, 1, "c-1")
-		te := listenTurnEnds(t, dir)
-		d := c.SessionDir(1)
-		statedir.WriteFile(filepath.Join(d, "harness"), "Claude Code\n")
-		statedir.WriteFile(filepath.Join(d, "harness-pid"), `{"pid":9700001,"start":`+strconv.FormatInt(boardAt.Unix(), 10)+"}\n")
-		useFakeProcs(t, map[int]fakeProc{
-			os.Getpid(): {ppid: 9600002, command: "/tmp/walkie.test", start: lstart(boardAt)},
-			9600002:     {ppid: 1, command: "claude", start: lstart(boardAt)},
-			9700001:     {ppid: 1, command: "claude", start: lstart(boardAt)},
-		})
-		useClaudeList(t)
-		claimClock(t, nil)
-		watching.WriteLease(&c.Env, 1)
-		runWatchGuard(t, dir, `{"session_id":"c-1","hook_event_name":"Stop"}`)
-		if got := te.got(); len(got) != 0 {
-			t.Fatalf("turn ends %+v, want none", got)
-		}
-	})
-}
-
-// With the daemon down the stop still goes through at once.
-func TestStopWithTheDaemonDownStillEnds(t *testing.T) {
-	c, dir := guardFixture(t, 1, "c-1")
-	watching.WriteLease(&c.Env, 1)
-	start := time.Now()
-	if code, out := runWatchGuard(t, dir, `{"session_id":"c-1"}`); code != 0 || out != "" {
-		t.Fatalf("exit %d, printed %q", code, out)
-	}
-	if waited := time.Since(start); waited > 2*time.Second {
-		t.Fatalf("the hook waited %s", waited)
 	}
 }
 

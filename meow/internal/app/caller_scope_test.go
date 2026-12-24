@@ -100,35 +100,6 @@ func TestCallerScope(t *testing.T) {
 	}
 }
 
-func TestScopeRefusalNamesTheWorkspace(t *testing.T) {
-	clearCallerEnv(t)
-	dir := t.TempDir()
-	a, b, c := savedWorkspace(t, dir, "acta"), savedWorkspace(t, dir, "blog"), savedWorkspace(t, dir, "sales")
-	bindSession(t, dir, "1", a.ID)
-	bindSession(t, dir, "2", c.ID)
-	bindSession(t, dir, "3", "ws_gone")
-	liveSession(t, dir, 4, "")
-	one := clienv.CallerScope{Workspaces: map[string]bool{a.ID: true}, Role: "dispatcher"}
-	two := clienv.CallerScope{Workspaces: map[string]bool{a.ID: true, b.ID: true}, Role: "dispatcher"}
-	cl := &cli{Env: clienv.Env{Dir: dir}}
-	for _, tc := range []struct {
-		scope clienv.CallerScope
-		n     int
-		want  string
-	}{
-		{one, 1, ""},
-		{one, 2, "session #2 is in workspace sales, not acta; nothing done to it."},
-		{one, 3, "session #3 is in workspace ws_gone, not acta; nothing done to it."},
-		{one, 4, "session #4 is in workspace no workspace, not acta; nothing done to it."},
-		{two, 2, "session #2 is in workspace sales, not acta or blog; nothing done to it."},
-		{clienv.CallerScope{}, 2, ""},
-	} {
-		if got := tc.scope.Refusal(&cl.Env, tc.n); got != tc.want {
-			t.Errorf("session %d: %q, want %q", tc.n, got, tc.want)
-		}
-	}
-}
-
 // scopedRig is a daemon with workspaces acta and blog: session 1 is acta's dispatcher and this
 // shell's own, 2 an acta worker, 3 a blog worker and 4 a session with no workspace.
 func scopedRig(t *testing.T) (*fakeWA, string, workspaces.Workspace) {

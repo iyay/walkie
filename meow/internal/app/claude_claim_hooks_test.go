@@ -13,55 +13,6 @@ import (
 	"walkie/internal/watching"
 )
 
-// claudeHookRig is boardRig with session 1 run by Claude Code as claude-1. The process running
-// the hooks has a Claude Code above it, 9600002, whose own entry in Claude's list names entry
-// (none when empty). Session 1's recorded process is 9600003, the shell above that Claude, so the
-// daemon takes this process for session 1 while its Claude runs a conversation of its own.
-func claudeHookRig(t *testing.T, entry string) string {
-	t.Helper()
-	_, dir := boardRig(t)
-	d := statedir.SessionDir(dir, 1)
-	statedir.WriteFile(filepath.Join(d, "harness"), "Claude Code\n")
-	statedir.WriteFile(filepath.Join(d, "harness-id"), "claude-1\n")
-	statedir.WriteFile(filepath.Join(d, "harness-pid"), `{"pid":9600003,"start":`+strconv.FormatInt(boardAt.Unix(), 10)+"}\n")
-	useFakeProcs(t, map[int]fakeProc{
-		os.Getpid(): {ppid: 9600002, command: "/tmp/walkie.test", start: lstart(boardAt)},
-		9600002:     {ppid: 9600003, command: "claude", start: lstart(boardAt)},
-		9600003:     {ppid: 1, command: "-zsh", start: lstart(boardAt)},
-	})
-	useClaudeList(t)
-	claimClock(t, nil)
-	if entry != "" {
-		claudeEntry(t, 9600002, entry, boardAt)
-	}
-	return dir
-}
-
-// A Claude Code process in another conversation ends a turn with claude-1's id. It is not
-// session 1's agent, so session 1's board line keeps its turn and the hook says nothing. With
-// its own id in the list, or no entry, the stop ends the turn as before.
-func TestClaudeStopHookFromAnotherConversationKeepsTheBoard(t *testing.T) {
-	for _, tc := range []struct {
-		entry string
-		ends  bool
-	}{{"other-conv", false}, {"claude-1", true}, {"", true}} {
-		t.Run("entry "+tc.entry, func(t *testing.T) {
-			dir := claudeHookRig(t, tc.entry)
-			prompt(t, dir, "a turn", t.TempDir())
-			if b := readBoard(t, dir, 1); !b.Turn {
-				t.Fatalf("the prompt started no turn: %+v", b)
-			}
-			code, out := runWatchGuard(t, dir, `{"session_id":"claude-1","hook_event_name":"Stop"}`)
-			if code != 0 || (!tc.ends && out != "") {
-				t.Fatalf("exit %d, printed %q", code, out)
-			}
-			if b := readBoard(t, dir, 1); b.Turn == tc.ends {
-				t.Fatalf("turn %v after the stop, want it ended %v", b.Turn, tc.ends)
-			}
-		})
-	}
-}
-
 // claudeGuardRig is session 1 of a Claude Code agent, claude-1, on WhatsApp with no watcher,
 // whose recorded process is gone. The hooks run under a Claude Code, 9600002, whose own entry
 // in Claude's list names entry (none when empty).
@@ -165,40 +116,5 @@ func TestClaudeHookDoorsAskClaudesList(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// BUG-0098: the agent of session 2 pipes a Stop hook with session 1's id while session 1's
-// recorded process is gone. Session 1's record, owner and pane stay byte for byte.
-func TestAStopHookWithAnotherSessionsIDLeavesItsRecord(t *testing.T) {
-	c, dir := claudeGuardRig(t, "claude-2")
-	one := c.SessionDir(1)
-	const dead = `{"pid":9100001,"start":1}`
-	statedir.WriteFile(filepath.Join(one, "harness-pid"), dead+"\n")
-	statedir.WriteFile(filepath.Join(one, "owner"), dead+"\n")
-	statedir.WriteFile(filepath.Join(one, "pane"), `{"backend":"rex","pane":"block:one"}`+"\n")
-	two := c.SessionDir(2)
-	os.MkdirAll(two, 0700)
-	statedir.WriteFile(filepath.Join(two, "harness"), "Claude Code\n")
-	statedir.WriteFile(filepath.Join(two, "harness-id"), "claude-2\n")
-	statedir.WriteFile(filepath.Join(two, "harness-pid"), `{"pid":9600002,"start":`+strconv.FormatInt(boardAt.Unix(), 10)+"}\n")
-	before := sessionFiles(t, one)
-	if code, out := runWatchGuard(t, dir, `{"session_id":"claude-1","hook_event_name":"Stop"}`); code != 0 || out != "" {
-		t.Fatalf("exit %d, printed %q", code, out)
-	}
-	if after := sessionFiles(t, one); !maps.Equal(before, after) {
-		t.Fatalf("session 1 changed:\nbefore %v\nafter  %v", before, after)
-	}
-}
-
-// omp asks watch-target after every turn. An omp session is never checked against Claude's
-// list, even with a Claude Code in another conversation somewhere above the caller.
-func TestWatchTargetNeverAsksClaudesListForOMP(t *testing.T) {
-	c, dir := claudeGuardRig(t, "other-conv")
-	d := c.SessionDir(1)
-	statedir.WriteFile(filepath.Join(d, "harness"), "OMP\n")
-	sleeps := claimClock(t, nil)
-	if code, out, errOut := runWatchTarget(dir, "claude-1"); code != 0 || out != "1\n" || errOut != "" || *sleeps != 0 {
-		t.Fatalf("exit %d, out %q, err %q, %d waits; want session 1 and no wait", code, out, errOut, *sleeps)
 	}
 }

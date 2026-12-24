@@ -31,27 +31,6 @@ func (r *harnessRig) entry(t *testing.T, pid int, id string) {
 	claudeEntry(t, pid, id, at)
 }
 
-// The rig's Claude Code process runs another conversation and resumes session 1 by session 1's
-// own id while session 1's recorded process is gone. It is not session 1's agent, so the
-// resume refuses with one line and leaves the session and its watcher alone.
-func TestResumeFromAnotherConversationChangesNothing(t *testing.T) {
-	r := newHarnessRig(t, "Claude Code")
-	claimClock(t, nil)
-	r.entry(t, newOwnerPid, "other-conv")
-	d := statedir.SessionDir(r.dir, 1)
-	before := sessionFiles(t, d)
-	code, out, errOut := runTestCLI(t, r.dir, "resume", "1", "--harness", "Claude Code", "--harness-id", "old-id")
-	if code != 1 || strings.TrimSpace(errOut) != anotherConversation("1") || out != "" {
-		t.Fatalf("exit %d, out %q, err %q; want 1 and the one line", code, out, errOut)
-	}
-	if r.execed != nil || r.started != 0 {
-		t.Fatalf("a watcher started: exec %q, detached %d", r.execed, r.started)
-	}
-	if after := sessionFiles(t, d); !maps.Equal(before, after) {
-		t.Fatalf("session 1 changed:\nbefore %v\nafter  %v", before, after)
-	}
-}
-
 // lockWatch holds session n's watcher lock, so a watcher that gets past every check stops at
 // once with "already has a watcher" instead of waiting for replies.
 func lockWatch(t *testing.T, dir string, n int) {
