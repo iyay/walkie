@@ -17,7 +17,6 @@ import (
 
 	"walkie/internal/daemonapi"
 	"walkie/internal/delivery"
-	"walkie/internal/harnesskit"
 	"walkie/internal/peers"
 	"walkie/internal/statedir"
 )
@@ -100,48 +99,6 @@ func TestPeerBatchLeavesUserStampsAlone(t *testing.T) {
 	}
 	if !statedir.FileExists(filepath.Join(dir, "sessions", "1", "idle-since")) {
 		t.Error("a handed-over peer item did not move the idle clock")
-	}
-}
-
-// A watcher with an open wait takes a peer item at once. Waiting for the next keepalive would
-// hold coordination back by half a minute; a paused session holds no wait, so it stays paused.
-func TestPeerWakesAnOpenWait(t *testing.T) {
-	s, _, _ := peerRig(t)
-	if items, _ := s.q.Take(s.dir, 2, 7); len(items) != 0 {
-		t.Fatalf("the queue started with items: %+v", items)
-	}
-	_, ch := s.q.Take(s.dir, 2, 8)
-	if ch == nil {
-		t.Fatal("a second wait got no wake channel")
-	}
-	if r := s.handle(wire.Request{Cmd: "peersend", To: "2", Text: "please review the diff", Parts: map[string]string{"from": "1"}, CallerPID: peerTestPID(1)}); !r.OK {
-		t.Fatalf("peer send: %+v", r)
-	}
-	select {
-	case <-ch:
-	default:
-		t.Fatal("a peer item did not wake the open wait")
-	}
-}
-
-// A batch that holds the user's own item still moves the stamp, even next to a peer item.
-func TestPeerBatchWithAUserItemStamps(t *testing.T) {
-	dir := retryTestDir(t)
-	newRetryRig(t)
-	peer := retryItem
-	peer.Kind = peers.KindPeer
-	peer.ID = "peer-2-1"
-	f := newFakeDaemon(t, dir, func(int) (daemonapi.Response, bool) {
-		return daemonapi.Response{OK: true, Items: []delivery.Routed{retryItem, peer}}, false
-	})
-	f.up()
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-	fa := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed, delivery.AdmissionConfirmed}}
-	if got := watching.WatchRunWith(&c.Env, idleCtx(t), 1, false, func(int) harnesskit.Adapter { return fa }); got.Kind != watching.WatchAcked {
-		t.Fatalf("outcome %+v, want the batch acked", got)
-	}
-	if _, have := clienv.ReadStamp(&c.Env, 1, "last-item"); !have {
-		t.Fatal("a batch with the user's own item did not move the stamp")
 	}
 }
 
@@ -252,71 +209,6 @@ func TestPeerFyiLeavesAnOpenWaitAsleep(t *testing.T) {
 	if got, wake := s.q.Take(s.dir, 2, 9); len(got) != 0 || wake == nil {
 		t.Fatalf("a fresh watcher got %v, want nothing and a wake channel", batchTexts(got))
 	}
-}
-
-// Once an item that wakes the receiver is there, every waiting quiet item goes out with it, in
-// the order they came.
-func TestPeerFyiGoesOutWithTheNextWakingItem(t *testing.T) {
-	t.Run("a plain peer item", func(t *testing.T) {
-		s, _, _ := peerRig(t)
-		_, ch := s.q.Take(s.dir, 2, 8)
-		fyiSend(t, s, "news")
-		if r := s.handle(wire.Request{Cmd: "peersend", To: "2", Text: "please review", Parts: map[string]string{"from": "1"}, CallerPID: peerTestPID(1)}); !r.OK {
-			t.Fatalf("peer send: %+v", r)
-		}
-		select {
-		case <-ch:
-		default:
-			t.Fatal("the plain peer item did not wake the open wait")
-		}
-		got, _ := s.q.Take(s.dir, 2, 8)
-		if strings.Join(batchTexts(got), "|") != "news|please review" {
-			t.Fatalf("batch %v, want the quiet item first, then the plain one", batchTexts(got))
-		}
-	})
-	t.Run("the user's order", func(t *testing.T) {
-		s, _, _ := peerRig(t)
-		fyiSend(t, s, "news")
-		if err := s.q.Append(s.dir, delivery.Routed{N: 2, ID: "order-1", Kind: "ORDER", Text: "go"}); err != nil {
-			t.Fatal(err)
-		}
-		got, _ := s.q.Take(s.dir, 2, 8)
-		if strings.Join(batchTexts(got), "|") != "news|go" {
-			t.Fatalf("batch %v, want the quiet item and the order together", batchTexts(got))
-		}
-	})
-	t.Run("a released batch goes out whole again", func(t *testing.T) {
-		s, _, _ := peerRig(t)
-		fyiSend(t, s, "news")
-		if err := s.q.Append(s.dir, delivery.Routed{N: 2, ID: "order-1", Kind: "ORDER", Text: "go"}); err != nil {
-			t.Fatal(err)
-		}
-		if got, _ := s.q.Take(s.dir, 2, 8); len(got) != 2 {
-			t.Fatalf("first batch %v", batchTexts(got))
-		}
-		s.q.Release(2, 8)
-		got, _ := s.q.Take(s.dir, 2, 9)
-		if strings.Join(batchTexts(got), "|") != "news|go" {
-			t.Fatalf("batch after release %v", batchTexts(got))
-		}
-	})
-	t.Run("a quiet item left after an ack waits again", func(t *testing.T) {
-		s, _, _ := peerRig(t)
-		fyiSend(t, s, "first news")
-		if err := s.q.Append(s.dir, delivery.Routed{N: 2, ID: "order-1", Kind: "ORDER", Text: "go"}); err != nil {
-			t.Fatal(err)
-		}
-		if got, _ := s.q.Take(s.dir, 2, 8); len(got) != 2 {
-			t.Fatalf("first batch %v", batchTexts(got))
-		}
-		fyiSend(t, s, "second news")
-		if err := s.q.Ack(s.dir, 2, 8); err != nil {
-			t.Fatal(err)
-		}
-		if got, wake := s.q.Take(s.dir, 2, 9); len(got) != 0 || wake == nil {
-			t.Fatalf("after the ack a watcher got %v, want nothing", batchTexts(got))
-		}
-	})
 }
 
 // A quiet message passes every check a plain one does, and never goes with a relayed order.

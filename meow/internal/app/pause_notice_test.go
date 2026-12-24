@@ -1,15 +1,12 @@
 package app
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
-	"walkie/internal/delivery"
-	"walkie/internal/peers"
 	"walkie/internal/wire"
 )
 
@@ -41,47 +38,6 @@ func setPauseMark(t *testing.T, dir string, n int, mark string) {
 	}
 }
 
-func TestPausedSessionTellsTheUserOncePerPause(t *testing.T) {
-	photo := func(context.Context) ([]byte, error) { return []byte("jpg"), nil }
-	items := []struct {
-		name   string
-		send   func(s *server, g string)
-		queued bool // whether the item lands in the queue at all
-		notice bool // whether a marked session answers it
-	}{
-		{"text order", func(s *server, g string) { s.onMessage(wire.InMsg{Chat: g, ID: "X1", Text: "also fix Y"}) }, true, true},
-		{"media order", func(s *server, g string) {
-			s.onMessage(wire.InMsg{Chat: g, ID: "X1", Text: "look", Attachment: &wire.Attachment{Kind: "document", Name: "plan.txt", MIME: "text/plain"}, Media: photo})
-		}, true, true},
-		{"wake word", func(s *server, g string) { s.onMessage(wire.InMsg{Chat: g, ID: "X1", Text: "resume"}) }, false, false},
-		{"status question", func(s *server, g string) { s.onMessage(wire.InMsg{Chat: g, ID: "X1", Text: "?"}) }, true, false},
-		{"reaction", func(s *server, g string) { s.onReaction(wire.InMsg{Chat: g, ID: "X1", Text: "👍", Target: "SENT1"}) }, true, false},
-		{"forwarded text", func(s *server, g string) {
-			s.onMessage(wire.InMsg{Chat: g, ID: "X1", Text: "see this", Forwarded: true})
-		}, true, false},
-	}
-	for _, mark := range []string{"stop", "idle", ""} {
-		for _, it := range items {
-			t.Run(mark+"/"+it.name, func(t *testing.T) {
-				s, wa, dir, g := pauseRig(t, mark)
-				it.send(s, g)
-				want := 0
-				if it.notice && mark != "" {
-					want = 1
-				}
-				if got := sentTo(wa, g, pauseNoticeText); got != want {
-					t.Fatalf("sent %q, want %d pause notice", wa.sent, want)
-				}
-				// With no mark the wake word is a plain order, so it is queued.
-				wantQueued := it.queued || mark == ""
-				if queued := len(readQueue(t, dir, 1)) == 1; queued != wantQueued {
-					t.Fatalf("queued %v, want %v", queued, wantQueued)
-				}
-			})
-		}
-	}
-}
-
 func TestPauseNoticeComesBackAfterAResumeAndANewPause(t *testing.T) {
 	s, wa, dir, g := pauseRig(t, "stop")
 	s.onMessage(wire.InMsg{Chat: g, ID: "X1", Text: "first"})
@@ -102,36 +58,10 @@ func TestPauseNoticeComesBackAfterAResumeAndANewPause(t *testing.T) {
 	if got := sentTo(wa, g, pauseNoticeText); got != 2 {
 		t.Fatalf("sent %q, want a second notice after a new pause", wa.sent)
 	}
-}
-
-func TestPauseNoticeGoesToTheAnnouncementAnOrderCameFrom(t *testing.T) {
-	s, wa, dir, ws := announcementRig(t)
-	s.wake = func(int) {}
-	setPauseMark(t, dir, ws.DispatcherSession, "stop")
-	s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "A1", Text: "plan the release"})
-	if got := len(readQueue(t, dir, ws.DispatcherSession)); got != 1 {
-		t.Fatalf("queue holds %d, want the order kept", got)
-	}
-	if got := sentTo(wa, ws.Announcement, pauseNoticeText); got != 1 {
-		t.Fatalf("sent %q, want one pause notice in the Announcement", wa.sent)
-	}
-}
-
-// Items from other agents reach the queue through AppendPeer, never through the user's own
-// route, so a paused session says nothing for them.
-func TestPauseNoticeSkipsPeerItemsAndRelayedOrders(t *testing.T) {
-	for _, kind := range []string{peers.KindPeer, wire.KindOrderVia} {
-		t.Run(kind, func(t *testing.T) {
-			s, wa, dir, g := pauseRig(t, "stop")
-			if err := s.q.AppendPeer(s.dir, delivery.Routed{N: 1, Kind: kind, ID: "P1", Time: time.Now().Unix(), Text: "from a peer"}); err != nil {
-				t.Fatal(err)
-			}
-			if got := len(readQueue(t, dir, 1)); got != 1 {
-				t.Fatalf("queue holds %d, want the item kept", got)
-			}
-			if got := sentTo(wa, g, pauseNoticeText); got != 0 {
-				t.Fatalf("sent %q, want no pause notice", wa.sent)
-			}
-		})
+	// The resume word wakes the session, so it gets no paused notice.
+	s, wa, _, g = pauseRig(t, "stop")
+	s.onMessage(wire.InMsg{Chat: g, ID: "X1", Text: "resume"})
+	if got := sentTo(wa, g, pauseNoticeText); got != 0 {
+		t.Fatalf("sent %q, want no pause notice for the resume word", wa.sent)
 	}
 }

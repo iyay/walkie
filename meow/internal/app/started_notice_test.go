@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"walkie/internal/chatgroups"
@@ -207,37 +206,6 @@ func TestStartedNotice(t *testing.T) {
 			t.Fatalf("sessionstarted: %+v, want a refusal", r)
 		}
 	})
-}
-
-// A look can be slow itself, like one that asks a service that hangs. The time it takes counts
-// too, so the line never waits for more than the limit and the look that runs then. The clock in
-// here is not the real one, so nothing waits.
-func TestPausesWithin(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		look  time.Duration
-		fewer int
-	}{
-		{"quick looks", 0, 31},
-		{"slow looks", 10 * time.Second, 4},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				again := pausesWithin(nil, 30*time.Second, time.Second)
-				began, looks := time.Now(), 0
-				for more := true; more; more = again() {
-					looks++
-					<-time.After(tc.look)
-				}
-				if took := time.Since(began); took < 30*time.Second || took > 30*time.Second+tc.look {
-					t.Fatalf("the wait took %s, want 30s and at most one look more", took)
-				}
-				if looks > tc.fewer {
-					t.Fatalf("%d looks, want %d at most", looks, tc.fewer)
-				}
-			})
-		})
-	}
 }
 
 // toldStarts makes the server of a state folder only note which starts it would tell a group

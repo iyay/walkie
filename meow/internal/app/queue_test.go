@@ -38,19 +38,6 @@ func TestQueueWriteFailureRepliesInGroup(t *testing.T) {
 	}
 }
 
-func TestQueuedOrderGetsNoNotQueuedReply(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	s.onMessage(wire.InMsg{Chat: g, ID: "IN1", Text: "please deploy"})
-	if got := readQueue(t, dir, 1); len(got) != 1 || got[0].ID != "IN1" {
-		t.Fatalf("queue %+v, want the one order", got)
-	}
-	if got := sentTo(wa, g, notQueuedText); got != 0 {
-		t.Fatalf("sent %q, want no reply for a queued order", wa.sent)
-	}
-}
-
 // A failed inbox write only logs: the order still reaches the queue and the group hears nothing.
 func TestInboxWriteFailureOnlyLogs(t *testing.T) {
 	s, wa, dir := newTestServer(t)

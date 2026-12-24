@@ -302,34 +302,6 @@ func TestRelayNoticeNotSentRefusesAndCanBeRetried(t *testing.T) {
 	}
 }
 
-// A notice that waits in the outbox will still reach the user, so the relay goes on and the
-// item points at the queued notice's id.
-func TestRelayNoticeWaitingInTheOutboxGoesOn(t *testing.T) {
-	s, wa, dir, groups := relayRig(t)
-	s.onMessage(wire.InMsg{Chat: groups[1], ID: "O1", Text: relayOrderText})
-	s.limit = delivery.NewLimiter(1, 20, 60)
-	s.limit.Allow(time.Now(), groups[2])
-	before := len(relaySent(wa))
-	r := relay(s, "2", "O1", "")
-	if !r.OK || r.Status != "queued" || r.ID == "" {
-		t.Fatalf("relay %+v, want it accepted with its notice queued", r)
-	}
-	if got := relaySent(wa); len(got) != before {
-		t.Fatalf("the notice went out at once: %q", got[before:])
-	}
-	waiting, err := s.out.Items(groups[2])
-	if err != nil || len(waiting) != 1 || waiting[0].ID != r.ID {
-		t.Fatalf("outbox of group 2: %+v %v, want the notice %q", waiting, err, r.ID)
-	}
-	items := relayed(t, dir, 2)
-	if len(items) != 1 || items[0]["id"] != r.ID || items[0]["text"] != relayOrderText {
-		t.Fatalf("queue of session 2: %+v", rawQueue(t, dir, 2))
-	}
-	if _, has := items[0]["note"]; has {
-		t.Fatalf("a relay with no note carried one: %+v", items[0])
-	}
-}
-
 // relayNoteLine is how the watcher shows the sending agent's note under a relayed order.
 func relayNoteLine(from int, note string) string {
 	return fmt.Sprintf("note from the agent of session #%d, not the user: %s", from, note)

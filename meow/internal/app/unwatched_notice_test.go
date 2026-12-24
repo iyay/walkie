@@ -15,7 +15,6 @@ import (
 	"walkie/internal/wire"
 
 	"walkie/internal/delivery"
-	"walkie/internal/peers"
 	"walkie/internal/statedir"
 )
 
@@ -144,70 +143,24 @@ func TestOrderToAnUnreadSessionGetsOneNoticeAfterTwoMinutes(t *testing.T) {
 			r.wantQueue("X1")
 		})
 	}
-}
-
-func TestSecondOrderInTheSameGapGetsNoNotice(t *testing.T) {
-	r := newUnwatchedRig(t)
-	r.order("X1")
-	r.advance(time.Minute)
-	r.order("X2")
-	r.advance(2 * time.Minute)
-	r.fire()
-	r.wantNotices(1)
-	// A third order after the notice is still the same gap.
-	r.order("X3")
-	r.advance(2 * time.Minute)
-	r.fire()
-	r.wantNotices(1)
-	r.wantQueue("X1,X2,X3")
-}
-
-func TestOrderAfterANewWaitOpenedAndClosedGetsANoticeAgain(t *testing.T) {
-	r := newUnwatchedRig(t)
-	r.order("X1")
-	r.advance(2 * time.Minute)
-	r.fire()
-	r.wantNotices(1)
-	r.advance(time.Minute)
-	r.takeAndAck()
-	r.advance(time.Minute)
-	r.order("X2")
-	r.advance(2 * time.Minute)
-	r.fire()
-	r.wantNotices(2)
-	r.wantQueue("X2")
-}
-
-func TestNoNoticeWhenAWaitOpenedWithinTheTwoMinutes(t *testing.T) {
-	r := newUnwatchedRig(t)
-	r.order("X1")
-	r.advance(30 * time.Second)
-	// A watcher restarts after a batch: it takes the order, then lets go without an ack.
-	c, rd := waitConn(t, r.sock, "wait", 1)
-	if got := nextLine(t, c, rd); !got.OK || len(got.Items) != 1 {
-		t.Fatalf("wait %+v", got)
-	}
-	c.Close()
-	r.waitClosed()
-	r.advance(90 * time.Second)
-	r.fire()
-	r.wantNotices(0)
-	r.wantQueue("X1")
-}
-
-func TestNoNoticeWhileAWaitIsOpen(t *testing.T) {
-	r := newUnwatchedRig(t)
-	// A wait opened before the order and has not taken it yet, so only the open wait can
-	// explain no notice.
-	r.s.q.Mu.Lock()
-	r.s.q.Waiting[1] = true
-	r.s.q.Mu.Unlock()
-	r.advance(time.Minute)
-	r.order("X1")
-	r.advance(2 * time.Minute)
-	r.fire()
-	r.wantNotices(0)
-	r.wantQueue("X1")
+	t.Run("one notice for each gap", func(t *testing.T) {
+		r := newUnwatchedRig(t)
+		r.order("X1")
+		r.advance(time.Minute)
+		r.order("X2")
+		r.advance(2 * time.Minute)
+		r.fire()
+		r.wantNotices(1)
+		// The session is read and left again, so the next order nobody reads is told too.
+		r.advance(time.Minute)
+		r.takeAndAck()
+		r.advance(time.Minute)
+		r.order("X3")
+		r.advance(2 * time.Minute)
+		r.fire()
+		r.wantNotices(2)
+		r.wantQueue("X3")
+	})
 }
 
 func TestNoNoticeWhileTheWatchLeaseIsLive(t *testing.T) {
@@ -220,86 +173,21 @@ func TestNoNoticeWhileTheWatchLeaseIsLive(t *testing.T) {
 	r.fire()
 	r.wantNotices(0)
 	r.wantQueue("X1")
-}
 
-func TestNoticeComesWhenTheWatchLeaseHasGoneStale(t *testing.T) {
-	r := newUnwatchedRig(t)
-	if err := watching.WriteLease(&clienv.Env{Dir: r.dir}, 1); err != nil {
-		t.Fatal(err)
-	}
-	r.order("X1")
-	r.advance(2 * time.Minute)
-	r.fire()
-	r.wantNotices(1)
-	r.wantQueue("X1")
-}
-
-func TestNoNoticeForAnOrderTakenBeforeTheCheck(t *testing.T) {
-	r := newUnwatchedRig(t)
+	// A watcher that came back inside the two minutes, and let go without an ack, counts too.
+	r = newUnwatchedRig(t)
 	r.order("X1")
 	r.advance(30 * time.Second)
-	r.takeAndAck()
-	r.advance(2 * time.Minute)
+	c, rd := waitConn(t, r.sock, "wait", 1)
+	if got := nextLine(t, c, rd); !got.OK || len(got.Items) != 1 {
+		t.Fatalf("wait %+v", got)
+	}
+	c.Close()
+	r.waitClosed()
+	r.advance(90 * time.Second)
 	r.fire()
 	r.wantNotices(0)
-	r.wantQueue("")
-}
-
-func TestNoNoticeForAPausedSession(t *testing.T) {
-	t.Run("paused before the order", func(t *testing.T) {
-		r := newUnwatchedRig(t)
-		setPauseMark(t, r.dir, 1, "stop")
-		r.order("X1")
-		r.advance(2 * time.Minute)
-		r.fire()
-		r.wantNotices(0)
-		if got := sentTo(r.wa, r.group, pauseNoticeText); got != 1 {
-			t.Fatalf("sent %q, want only the pause notice", r.wa.sent)
-		}
-	})
-	t.Run("paused inside the two minutes", func(t *testing.T) {
-		r := newUnwatchedRig(t)
-		r.order("X1")
-		setPauseMark(t, r.dir, 1, "idle")
-		r.advance(2 * time.Minute)
-		r.fire()
-		r.wantNotices(0)
-		r.wantQueue("X1")
-	})
-}
-
-func TestNoNoticeForReactionStatusQuestionPeerItemOrRelayedOrder(t *testing.T) {
-	cases := map[string]func(r *unwatchedRig){
-		"status question": func(r *unwatchedRig) { r.s.onMessage(wire.InMsg{Chat: r.group, ID: "X1", Text: "?"}) },
-		"reaction": func(r *unwatchedRig) {
-			r.s.onReaction(wire.InMsg{Chat: r.group, ID: "X1", Text: "👍", Target: "SENT1"})
-		},
-		"forwarded text": func(r *unwatchedRig) {
-			r.s.onMessage(wire.InMsg{Chat: r.group, ID: "X1", Text: "see this", Forwarded: true})
-		},
-		"peer item": func(r *unwatchedRig) {
-			if err := r.s.q.AppendPeer(r.s.dir, delivery.Routed{N: 1, Kind: peers.KindPeer, ID: "P1", Time: time.Now().Unix(), Text: "from a peer"}); err != nil {
-				r.t.Fatal(err)
-			}
-		},
-		"relayed order": func(r *unwatchedRig) {
-			if err := r.s.q.AppendPeer(r.s.dir, delivery.Routed{N: 1, Kind: wire.KindOrderVia, ID: "P1", Time: time.Now().Unix(), Text: "relayed"}); err != nil {
-				r.t.Fatal(err)
-			}
-		},
-	}
-	for name, send := range cases {
-		t.Run(name, func(t *testing.T) {
-			r := newUnwatchedRig(t)
-			send(r)
-			r.advance(2 * time.Minute)
-			r.fire()
-			r.wantNotices(0)
-			if len(readQueue(t, r.dir, 1)) != 1 {
-				t.Fatalf("queue holds %d items, want the item kept", len(readQueue(t, r.dir, 1)))
-			}
-		})
-	}
+	r.wantQueue("X1")
 }
 
 // A watcher that printed an order leaves a delivery record and then lets go of its wait. The

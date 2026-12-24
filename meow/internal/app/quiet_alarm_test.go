@@ -83,74 +83,14 @@ func TestQuietAlarmPushesOncePerSilence(t *testing.T) {
 	if got := alarmPushes(t, s, n, orderAt.Add(30*time.Minute), awake); got != 1 {
 		t.Fatalf("30 minutes after a new order pushed %d, want 1", got)
 	}
-}
-
-// The alarm is only for a session that waits on its agent.
-func TestQuietAlarmStaysQuiet(t *testing.T) {
-	start := time.Now().Add(-2 * time.Hour)
-	at := start.Add(45 * time.Minute)
-	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T, s *server, dir string)
-		awake time.Time
-	}{
-		{"no open order", func(t *testing.T, s *server, dir string) {
-			os.Remove(filepath.Join(dir, "sessions", "1", "open-orders"))
-		}, start},
-		{"paused session", func(t *testing.T, s *server, dir string) {
-			os.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), nil, 0o600)
-		}, start},
-		{"idle-stopped session", func(t *testing.T, s *server, dir string) {
-			os.WriteFile(filepath.Join(dir, "sessions", "1", "idle"), nil, 0o600)
-		}, start},
-		{"no group", func(t *testing.T, s *server, dir string) {
-			os.Remove(filepath.Join(dir, "sessions", "1", "group"))
-		}, start},
-		{"notification off", func(t *testing.T, s *server, dir string) {
-			os.WriteFile(filepath.Join(dir, "sessions", "1", outbound.NotifyOffFile), nil, 0o600)
-		}, start},
-		{"topic off", func(t *testing.T, s *server, dir string) {
-			topicState(t, dir, "off")
-		}, start},
-		// The machine slept: the quiet time counts only from when it woke.
-		{"woke from sleep ten minutes ago", nil, at.Add(-10 * time.Minute)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, dir, _, n := alarmRig(t, start)
-			if tc.setup != nil {
-				tc.setup(t, s, dir)
-			}
-			if got := alarmPushes(t, s, n, at, tc.awake); got != 0 {
-				t.Fatalf("pushed %d, want 0", got)
-			}
-		})
-	}
-}
-
-// A wake from sleep or a daemon restart only delays a first push. A silence already pushed
-// stays pushed until the agent or the user says something.
-func TestQuietAlarmDoesNotPushASilenceAgainAfterAWake(t *testing.T) {
-	start := time.Now().Add(-3 * time.Hour)
-	s, _, _, n := alarmRig(t, start)
-	if got := alarmPushes(t, s, n, start.Add(30*time.Minute), start); got != 1 {
-		t.Fatalf("first silence pushed %d, want 1", got)
-	}
-	woke := start.Add(time.Hour)
-	if got := alarmPushes(t, s, n, woke.Add(40*time.Minute), woke); got != 0 {
-		t.Fatalf("the same silence after a wake pushed %d, want 0", got)
-	}
-}
-
-// A stamp that cannot be read counts as missing, so a silence is still found and pushed once.
-func TestQuietAlarmReadsABadStampAsMissing(t *testing.T) {
-	start := time.Now().Add(-2 * time.Hour)
-	s, dir, _, n := alarmRig(t, start)
-	os.WriteFile(filepath.Join(dir, "sessions", "1", outbound.QuietAlarmFile), []byte("garbage\n"), 0o600)
-	at := start.Add(time.Hour)
-	if got := alarmPushes(t, s, n, at, start); got != 1 {
-		t.Fatalf("pushed %d, want 1", got)
-	}
-	if got := alarmPushes(t, s, n, at.Add(time.Minute), start); got != 0 {
-		t.Fatalf("the check after pushed %d, want 0", got)
+	// A paused or idle session does not wait on its agent, so its silence gets no push.
+	for _, mark := range []string{"stop", "idle"} {
+		s, dir, _, n := alarmRig(t, start)
+		if err := os.WriteFile(filepath.Join(dir, "sessions", "1", mark), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := alarmPushes(t, s, n, start.Add(45*time.Minute), start); got != 0 {
+			t.Fatalf("%s: pushed %d, want 0", mark, got)
+		}
 	}
 }

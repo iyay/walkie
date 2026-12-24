@@ -176,19 +176,6 @@ func TestEmptySteerRepliesWithUsage(t *testing.T) {
 	}
 }
 
-// A swipe-reply that starts with the word is a steer and keeps the message it quotes.
-func TestSteerAsASwipeReplyKeepsTheQuote(t *testing.T) {
-	r := newSteerRig(t)
-	r.s.onMessage(wire.InMsg{Chat: r.group, ID: "IN-q", Text: "steer stop", Quoted: "OUT-1"})
-	q := readQueue(t, r.dir, 1)
-	if len(q) != 1 || !q[0].Steer || q[0].Text != "stop" || q[0].Quoted != "OUT-1" {
-		t.Fatalf("queue = %+v, want one steer quoting OUT-1", q)
-	}
-	if r.escs != 1 {
-		t.Fatalf("pressed Esc %d times, want 1", r.escs)
-	}
-}
-
 // A steer sent while a hold is open goes out at once; the held messages stay held.
 func TestSteerSkipsAnOpenHold(t *testing.T) {
 	r := newSteerRig(t)

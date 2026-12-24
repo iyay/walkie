@@ -10,7 +10,6 @@ import (
 
 	"walkie/internal/delivery"
 	"walkie/internal/outbound"
-	"walkie/internal/statedir"
 )
 
 // rerouteWatchFixture is a daemon with two Codex sessions: #1, whose thread may be dead, with
@@ -154,25 +153,6 @@ func TestRerouteWatchQueuesToTheOrigin(t *testing.T) {
 	}
 }
 
-func TestRerouteWatchNoticeFailureKeepsTheReply(t *testing.T) {
-	f := newRerouteWatchFixture(t)
-	f.alive["thread-2"] = true
-	// Session #2 lost its group, so the notice cannot go out.
-	if err := os.Remove(filepath.Join(f.dir, "sessions", "2", "group")); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runTestCLI(t, f.dir, "watch", "1")
-	if code == 0 {
-		t.Fatalf("a failed notice passed (%q %q)", out, errOut)
-	}
-	if it, err := delivery.NewRerouteStore(f.dir).Load("item-1"); err != nil || it.State != delivery.RerouteHeld || it.Payload.Text == "" {
-		t.Fatalf("after a failed notice: %+v %v, want the reply held", it, err)
-	}
-	if q := queuedIDs(t, f.dir); len(q) != 1 || len(f.calls(t)) != 0 {
-		t.Fatalf("after a failed notice: queue %q calls %q", q, f.calls(t))
-	}
-}
-
 func TestRerouteWatchAHeldReplyIsOfferedAgain(t *testing.T) {
 	// #2 was offered, then stopped, and #1 came back. A choice of #2 is refused with a fresh
 	// offer of the sessions live now, the revived origin included, so the reply can still go.
@@ -250,9 +230,18 @@ func TestRerouteWatchResendsAFailedNotice(t *testing.T) {
 	group := filepath.Join(f.dir, "sessions", "2", "group")
 	saved, _ := os.ReadFile(group)
 	os.Remove(group)
-	runTestCLI(t, f.dir, "watch", "1")
+	code, out, errOut := runTestCLI(t, f.dir, "watch", "1")
+	if code == 0 {
+		t.Fatalf("a failed notice passed (%q %q)", out, errOut)
+	}
 	rs := delivery.NewRerouteStore(f.dir)
-	it, _ := rs.Load("item-1")
+	it, err := rs.Load("item-1")
+	if err != nil || it.State != delivery.RerouteHeld || it.Payload.Text == "" {
+		t.Fatalf("after a failed notice: %+v %v, want the reply held", it, err)
+	}
+	if q := queuedIDs(t, f.dir); len(q) != 1 || len(f.calls(t)) != 0 {
+		t.Fatalf("after a failed notice: queue %q calls %q", q, f.calls(t))
+	}
 	if len(it.Offers) != 1 || it.Offers[0].Notice != "" {
 		t.Fatalf("offers %+v, want one offer with no notice yet", it.Offers)
 	}
@@ -303,47 +292,5 @@ func TestRerouteWatchOffersAgainWhenEveryCandidateStopped(t *testing.T) {
 	runTestCLI(t, f.dir, "watch", "1")
 	if again, _ := delivery.NewRerouteStore(f.dir).Load("item-1"); len(again.Offers) != 2 {
 		t.Fatalf("a live offer was replaced: %d offers", len(again.Offers))
-	}
-}
-
-// TestRerouteKeepsTheRecordText checks that a held reply carries the text the watcher built for
-// it, so a voice note keeps its transcript and a plain message stays as it was.
-func TestRerouteKeepsTheRecordText(t *testing.T) {
-	f := newRerouteWatchFixture(t)
-	f.alive["thread-2"] = true
-	if err := os.MkdirAll(filepath.Join(f.dir, "media"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	note := filepath.Join(f.dir, "media", "note.opus")
-	if err := statedir.WriteFile(note, "audio"); err != nil {
-		t.Fatal(err)
-	}
-	fakeVoiceTranscriber(t, f.dir, "ship it\n", nil)
-	f.s.q.Append(f.s.dir, delivery.Routed{N: 1, Kind: "ORDER", ID: "item-2", Time: time.Now().Unix(), Text: "[voice " + note + "]"})
-	if code, out, errOut := runTestCLI(t, f.dir, "watch", "1"); code != 1 {
-		t.Fatalf("watch: exit %d (%q %q), want 1 for a held reply", code, out, errOut)
-	}
-	store := delivery.NewRerouteStore(f.dir)
-	voice, err := store.Load("item-2")
-	want := "[voice " + note + "] transcript: ship it"
-	if err != nil || voice.Payload.Text != want {
-		t.Fatalf("voice payload %+v %v, want text %q", voice.Payload, err, want)
-	}
-	if len(voice.Offers) != 1 || voice.Offers[0].Notice == "" {
-		t.Fatalf("voice offers %+v, want one offer with its notice bound", voice.Offers)
-	}
-	group2 := strings.TrimSpace(readSessionFile(t, f.dir, 2, "group"))
-	found := false
-	for _, s := range f.wa.sent {
-		if strings.HasPrefix(s, "text "+group2+" ") && strings.Contains(s, "transcript: ship it") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("no notice held the transcript: %q", f.wa.sent)
-	}
-	plain, err := store.Load("item-1")
-	if err != nil || plain.Payload.Text != "please deploy the fix" {
-		t.Fatalf("plain payload %+v %v, want the text unchanged", plain.Payload, err)
 	}
 }

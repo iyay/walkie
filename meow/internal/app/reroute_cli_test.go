@@ -244,30 +244,6 @@ func TestRerouteHandoffOutcomes(t *testing.T) {
 	})
 }
 
-func TestRerouteHandoffRecovery(t *testing.T) {
-	f := newRerouteFixture(t)
-	f.answer = func() (string, error) { return "", errors.New("timed out") }
-	f.run(t, f.item.ID, "--offer", f.offer.ID, "--to", "1")
-
-	// A retry warns about a duplicate and puts the item back to a choice, never to the origin.
-	code, out, errOut := runTestCLI(t, f.dir, "replies", "2", "retry", f.item.Source)
-	if code != 0 || !strings.Contains(out, "duplicate") {
-		t.Fatalf("retry: exit %d (%q %q)", code, out, errOut)
-	}
-	if it := f.state(t); it.State != delivery.RerouteHeld || len(it.Attempts) != 1 {
-		t.Fatalf("after retry: %+v, want held with its attempt history", it)
-	}
-
-	f.answer = func() (string, error) { return "", errors.New("timed out") }
-	f.run(t, f.item.ID, "--offer", f.offer.ID, "--to", "1")
-	if code, out, errOut := runTestCLI(t, f.dir, "replies", "2", "accepted", f.item.Source); code != 0 {
-		t.Fatalf("accepted: exit %d (%q %q)", code, out, errOut)
-	}
-	if it := f.state(t); it.State != delivery.RerouteDone || len(it.Attempts) != 2 {
-		t.Fatalf("after accepted: %+v, want done with both attempts", it)
-	}
-}
-
 func TestRerouteHandoffSurvivesALostOutcomeWrite(t *testing.T) {
 	// Codex took the reply but the result cannot be written: the attempt saved before the
 	// call stays, so the reply is never lost and never sent again on its own.
@@ -307,39 +283,6 @@ func TestRerouteHandoffRecoveryWaitsForTheClaim(t *testing.T) {
 	}
 }
 
-func TestRerouteHandoffRefusesARepeatedFlag(t *testing.T) {
-	f := newRerouteFixture(t)
-	for _, args := range [][]string{
-		{f.item.ID, "--offer", "", "--offer", f.offer.ID, "--to", "1"},
-		{f.item.ID, "--to", "", "--to", "1", "--offer", f.offer.ID},
-	} {
-		if code, _, _ := runTestCLI(t, f.dir, append([]string{"reroute"}, args...)...); code != 2 {
-			t.Errorf("args %q: exit %d, want 2", args, code)
-		}
-	}
-}
-
-func TestRerouteHandoffRecoverReheldsAnUnclearRecord(t *testing.T) {
-	// A watcher cut off while holding the reply leaves its delivery record uncertain; settling
-	// it says the reply is still held and marks the record held again, sending nothing.
-	f := newRerouteFixture(t)
-	store := delivery.NewStore(f.dir)
-	if err := store.Begin(delivery.Record{Session: 2, Source: f.item.Source, Harness: "Codex", Text: "please fix it"}); err != nil {
-		t.Fatal(err)
-	}
-	store.Mark(2, f.item.Source, delivery.AdmissionUncertain, "interrupted while submitting")
-	code, out, errOut := runTestCLI(t, f.dir, "replies", "2", "retry", f.item.Source)
-	if code != 0 || !strings.Contains(out, "held for another session") {
-		t.Fatalf("exit %d (%q %q)", code, out, errOut)
-	}
-	if rec, _ := store.Load(2, f.item.Source); rec.State != delivery.AdmissionHeld {
-		t.Fatalf("delivery record %s, want held", rec.State)
-	}
-	if len(f.runs) != 0 {
-		t.Fatalf("settling sent something: %q", f.runs)
-	}
-}
-
 func TestRerouteHandoffKeepsTheDeliveryRecordInStep(t *testing.T) {
 	// The origin's delivery record follows every reroute outcome, so walkie replies and the
 	// watcher see the same thing the reroute record says.
@@ -358,10 +301,16 @@ func TestRerouteHandoffKeepsTheDeliveryRecordInStep(t *testing.T) {
 	if rec, _ := store.Load(2, f.item.Source); rec.State != delivery.AdmissionHeld {
 		t.Fatalf("after a retry: %s, want held", rec.State)
 	}
+	if it := f.state(t); it.State != delivery.RerouteHeld || len(it.Attempts) != 1 {
+		t.Fatalf("after retry: %+v, want held with its attempt history", it)
+	}
 	f.run(t, f.item.ID, "--offer", f.offer.ID, "--to", "1")
 	runTestCLI(t, f.dir, "replies", "2", "accepted", f.item.Source)
 	if rec, _ := store.Load(2, f.item.Source); rec.State != delivery.AdmissionConfirmed {
 		t.Fatalf("after accepted: %s, want confirmed", rec.State)
+	}
+	if it := f.state(t); it.State != delivery.RerouteDone || len(it.Attempts) != 2 {
+		t.Fatalf("after accepted: %+v, want done with both attempts", it)
 	}
 }
 

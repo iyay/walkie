@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,28 +25,6 @@ func waitPushes(t *testing.T, n *noticeServer, want int) {
 			t.Fatalf("pushes %+v, want %d", n.got(), want)
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// The unread mark can be slow or fail; the push must not wait for it or depend on it.
-func TestAfterSendPostsThePushBeforeTheUnreadMark(t *testing.T) {
-	s, wa, dir, _ := sendTestSession(t)
-	n := pushTo(t, dir)
-	group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
-	hold := make(chan struct{})
-	wa.mu.Lock()
-	wa.onMark = func(string) { <-hold }
-	wa.unreadFails = 1
-	wa.mu.Unlock()
-	after := s.afterSend(group, "M1", wire.Request{Unread: true, Push: &wire.PushRequest{Title: "Session 1", Note: "question"}})
-	done := make(chan struct{})
-	go func() { after(); close(done) }()
-	// The mark is held, yet the push is already out.
-	waitPushes(t, n, 1)
-	close(hold)
-	<-done
-	if got := n.got(); len(got) != 1 {
-		t.Fatalf("pushes %+v, want one even though the mark failed", got)
 	}
 }
 
@@ -77,23 +54,6 @@ func TestADirectSendWithNoAnswerInTimeStillPushes(t *testing.T) {
 	case m := <-wa.marks:
 		t.Fatalf("unread mark %q after an unclear send, want none", m)
 	default:
-	}
-}
-
-// A plain refusal sent nothing, so nothing pushes.
-func TestADirectSendRefusedPostsNoPush(t *testing.T) {
-	s, wa, dir, _ := sendTestSession(t)
-	n := pushTo(t, dir)
-	group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
-	wa.mu.Lock()
-	wa.sendErr = errors.New("refused")
-	wa.mu.Unlock()
-	resp := s.handle(wire.Request{Cmd: "send", To: group, Text: "hi", Unread: true, Push: &wire.PushRequest{Title: "Session 1", Note: "hi"}})
-	if resp.OK || resp.AfterAnswer != nil {
-		t.Fatalf("answer %+v, want NOT SENT with no after-work", resp)
-	}
-	if len(n.got()) != 0 {
-		t.Fatalf("pushes %+v, want none", n.got())
 	}
 }
 

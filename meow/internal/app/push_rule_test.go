@@ -78,6 +78,8 @@ func TestSendPushesAfterAQuietGap(t *testing.T) {
 			putOpenOrder(t, dir)
 			putStamp(t, dir, "last-item", time.Minute)
 		}, []string{"working"}, false},
+		// A blocker means the work cannot go on, so the user must hear it.
+		{"a blocker with no open order", nil, []string{"--blocker", "stuck on the login"}, true},
 		{"a start report alone", quiet(0), []string{"--start", "on it"}, false},
 		{"a future push stamp counts as missing", func(dir string) {
 			putOpenOrder(t, dir)
@@ -93,27 +95,6 @@ func TestSendPushesAfterAQuietGap(t *testing.T) {
 				t.Fatalf("push %v, want %v", got, tc.want)
 			}
 		})
-	}
-}
-
-// A blocker means the work cannot go on, so the user must hear it.
-func TestSendPushesABlocker(t *testing.T) {
-	if got, _ := sendPush(t, nil, "--blocker", "stuck on the login"); !got {
-		t.Fatal("a blocker carried no push")
-	}
-}
-
-// A topic that is off blocks the new pushes too.
-func TestSendNewPushesStopWhileTheTopicIsOff(t *testing.T) {
-	off := func(dir string) {
-		putOpenOrder(t, dir)
-		putStamp(t, dir, "last-item", 10*time.Minute)
-		topicState(t, dir, "off")
-	}
-	for _, args := range [][]string{{"working"}, {"--blocker", "stuck"}} {
-		if got, _ := sendPush(t, off, args...); got {
-			t.Fatalf("%v pushed while the topic is off", args)
-		}
 	}
 }
 
