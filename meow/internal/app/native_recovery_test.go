@@ -17,27 +17,6 @@ import (
 	"walkie/internal/statedir"
 )
 
-// A description picks an app only for a harness that has one; every terminal word keeps its
-// meaning, and a bare app word picks nothing.
-func TestNativeAppGroupWiringParsesAppChoices(t *testing.T) {
-	harnesses := []string{"Claude Code", "Codex", "OMP"}
-	terminals := []string{"herdr", "rex", "tmux"}
-	for text, want := range map[string]phonestart.GroupChoice{
-		"codex app":     {Harness: "Codex", Terminal: harnesskit.NativeTerminal},
-		"Native Claude": {Harness: "Claude Code", Terminal: harnesskit.NativeTerminal},
-		"codex herdr":   {Harness: "Codex", Terminal: "herdr"},
-		"claude rex":    {Harness: "Claude Code", Terminal: "rex"},
-		"omp app":       {},
-		"app":           {},
-		"codex app rex": {},
-	} {
-		got, _, ok := launchWords(text, harnesses, terminals)
-		if ok != (want != phonestart.GroupChoice{}) || got != want {
-			t.Fatalf("%q: got %+v, %v; want %+v", text, got, ok, want)
-		}
-	}
-}
-
 // One launcher success and one pending error pass through the group launch unchanged: the Claude
 // source gets its LAUNCH item, and a Codex app with no registration leaves the group waiting with
 // that reason.

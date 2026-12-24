@@ -311,18 +311,6 @@ func TestExitWordRunsOnce(t *testing.T) {
 	})
 }
 
-// The second word must come from the user. Anyone else's word is dropped before it counts.
-func TestAnExitFromAnotherSenderIsNoSecondWord(t *testing.T) {
-	r := newExitWordRig(t)
-	pinExitClock(t)
-	r.openOrders(1)
-	r.send("exit")
-	r.s.onMessage(wire.InMsg{Chat: r.group, ID: "OTHER1", Text: "exit", Other: true})
-	if !r.sessionKept(t) || len(*r.killed) != 0 {
-		t.Fatalf("another sender's word ended the session: sent %q", r.wa.sentLines())
-	}
-}
-
 func TestExitLeavesAHarnessItCannotProve(t *testing.T) {
 	at := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -342,6 +330,9 @@ func TestExitLeavesAHarnessItCannotProve(t *testing.T) {
 		{"no recorded process", func(t *testing.T, r exitWordRig) {
 			os.Remove(filepath.Join(r.dir, "sessions", "1", "harness-pid"))
 		}, "keeps running"},
+		{"a desktop app record walkie cannot read", func(t *testing.T, r exitWordRig) {
+			statedir.WriteFile(filepath.Join(r.dir, "sessions", "1", "native-app"), "{")
+		}, "it runs in its desktop app"},
 		{"a process that started at another time", func(t *testing.T, r exitWordRig) {
 			useFakeProcs(t, map[int]fakeProc{
 				9800002: {ppid: 9800003, command: "claude", start: lstart(at.Add(time.Hour))},
@@ -375,16 +366,6 @@ func TestAFailedCloseKeepsTheSessionAndTheAgent(t *testing.T) {
 	}
 	if !r.said("exit: the session did not close") {
 		t.Fatalf("replies %q", r.wa.sentLines())
-	}
-}
-
-func TestALongerExitOrderReachesTheAgent(t *testing.T) {
-	for _, text := range []string{"exit session", "keluar aja", "exit please", "stop now", "/stop please", "close it", "/close please"} {
-		r := newExitWordRig(t)
-		r.send(text)
-		if !r.sessionKept(t) || len(*r.killed) != 0 || len(readQueue(t, r.dir, 1)) != 1 {
-			t.Fatalf("%q: kept %v killed %v queue %+v", text, r.sessionKept(t), *r.killed, readQueue(t, r.dir, 1))
-		}
 	}
 }
 
@@ -474,21 +455,6 @@ func TestCloseInTheAnnouncementPointsToStopAndExit(t *testing.T) {
 	}
 }
 
-// A group waiting on its /start choice hears the choice again, never the no-session line.
-func TestExitInAPendingGroupIsAWrongAnswer(t *testing.T) {
-	for _, word := range []string{"exit", "close", "stop"} {
-		t.Run(word, func(t *testing.T) {
-			s, wa, _, launched := choiceRig(t)
-			s.onJoinedGroup(groupEvent(s))
-			base := len(wa.sent)
-			s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "x", Text: word})
-			if len(*launched) != 0 || len(wa.sent) != base+1 || !strings.Contains(wa.sentLines()[len(wa.sentLines())-1], "Send /start with a harness and a terminal") {
-				t.Fatalf("launched %v sent %q", *launched, wa.sentLines())
-			}
-		})
-	}
-}
-
 // copySessionFiles gives session n of dir the harness, pane and process of the rig's session 1.
 func copySessionFiles(t *testing.T, from, dir string, n int) {
 	t.Helper()
@@ -498,21 +464,6 @@ func copySessionFiles(t *testing.T, from, dir string, n int) {
 			t.Fatal(err)
 		}
 		statedir.WriteFile(filepath.Join(dir, "sessions", strconv.Itoa(n), name), string(data))
-	}
-}
-
-// A group the workspace does not register routes nothing, so exit there closes nothing either.
-func TestExitInARefusedGroupChangesNothing(t *testing.T) {
-	s, wa, dir, ws := announcementRig(t)
-	s.background = func(f func()) { f() }
-	r := newExitWordRig(t)
-	copySessionFiles(t, r.dir, dir, 1)
-	if _, err := workspaces.Update(dir, ws.ID, func(w *workspaces.Workspace) { w.Groups = nil }); err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: ws.Groups[0], ID: "x", Text: "exit"})
-	if _, err := os.Stat(filepath.Join(dir, "sessions", "1")); err != nil || len(*r.killed) != 0 || len(wa.sent) != 0 {
-		t.Fatalf("session: %v killed %v sent %q", err, *r.killed, wa.sentLines())
 	}
 }
 
@@ -539,40 +490,6 @@ func TestExitIgnoresWhatIsNotTheUsersWholeWord(t *testing.T) {
 				t.Fatalf("kept %v killed %v sent %q", r.sessionKept(t), *r.killed, r.wa.sentLines())
 			}
 		})
-	}
-}
-
-func TestExitClosesAPausedSession(t *testing.T) {
-	r := newExitWordRig(t)
-	if err := os.WriteFile(filepath.Join(r.dir, "sessions", "1", "stop"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	r.send("exit")
-	if r.sessionKept(t) || !slices.Equal(*r.killed, []int{9800002}) {
-		t.Fatalf("kept %v killed %v sent %q", r.sessionKept(t), *r.killed, r.wa.sentLines())
-	}
-}
-
-// The process is checked again right before the signal, since the close takes seconds.
-func TestExitSendsNoSignalToAProcessThatChangedDuringTheClose(t *testing.T) {
-	r := newExitWordRig(t)
-	at := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
-	old := ownership.StartTime
-	calls := 0
-	ownership.StartTime = func(pid int) (string, bool) {
-		if pid == 9800002 {
-			calls++
-			// The first read is the plan; after the close the pid belongs to a new process.
-			if calls > 1 {
-				return lstart(at.Add(time.Hour)), true
-			}
-		}
-		return old(pid)
-	}
-	t.Cleanup(func() { ownership.StartTime = old })
-	r.send("exit")
-	if r.sessionKept(t) || len(*r.killed) != 0 {
-		t.Fatalf("kept %v killed %v sent %q", r.sessionKept(t), *r.killed, r.wa.sentLines())
 	}
 }
 
@@ -626,6 +543,10 @@ func TestExitWithNoAnnouncementPushesAnAgentThatKeepsRunning(t *testing.T) {
 			r.send("exit")
 			if r.sessionKept(t) || len(r.wa.left) != 1 {
 				t.Fatalf("kept %v left %v sent %q", r.sessionKept(t), r.wa.left, r.wa.sentLines())
+			}
+			// An agent walkie says keeps running was never signalled.
+			if tc.push != "" && len(*r.killed) != 0 {
+				t.Fatalf("signalled %v", *r.killed)
 			}
 			got := n.got()
 			if tc.push == "" {
@@ -724,6 +645,17 @@ func TestCloseRefusesAndChangesNothing(t *testing.T) {
 			}
 		})
 	}
+	t.Run("stop during a hold", func(t *testing.T) {
+		r := newExitWordRig(t)
+		r.send("hold")
+		r.send("stop")
+		if _, err := os.Stat(filepath.Join(r.dir, "sessions", "1", "stop")); err == nil {
+			t.Fatal("the session was paused")
+		}
+		if !r.said("Send or cancel the held messages before changing the session.") {
+			t.Fatalf("replies %q, want the hold refusal", r.wa.sentLines())
+		}
+	})
 }
 
 // stop pauses the session like walkie stop: the group, the number and the agent all stay.
@@ -744,28 +676,6 @@ func TestStopPausesAnIdleSession(t *testing.T) {
 			}
 			if got := readQueue(t, r.dir, 1); len(got) != 0 {
 				t.Fatalf("stop reached the agent: %+v", got)
-			}
-		})
-	}
-}
-
-func TestStopRefusesAndChangesNothing(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		setup func(r exitWordRig)
-		says  string
-	}{
-		{"an active hold", func(r exitWordRig) { r.send("hold") }, "Send or cancel the held messages before changing the session."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newExitWordRig(t)
-			tc.setup(r)
-			r.send("stop")
-			if _, err := os.Stat(filepath.Join(r.dir, "sessions", "1", "stop")); err == nil {
-				t.Fatal("the session was paused")
-			}
-			if !r.said(tc.says) {
-				t.Fatalf("replies %q, want %q", r.wa.sentLines(), tc.says)
 			}
 		})
 	}

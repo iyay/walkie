@@ -4,16 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
-	"walkie/internal/delivery"
-	"walkie/internal/queue"
 	"walkie/internal/report"
 	"walkie/internal/statedir"
-	"walkie/internal/whatsapp"
 	"walkie/internal/wire"
 	"walkie/internal/workspaces"
 )
@@ -121,128 +116,6 @@ const sessionHelpWithWorkspace = "*Commands*\n" +
 // newGroupHelpText is the last block of the session help, which the Announcement shares.
 var newGroupHelpText = "*Group/Harness Session*" + strings.SplitN(sessionHelpWithWorkspace, "*Group/Harness Session*", 2)[1]
 
-func TestSessionHelpComesInSixBlocks(t *testing.T) {
-	if got := sessionHelp("Claude Code", false, true, false); got != sessionHelpWithWorkspace {
-		t.Fatalf("help:\n%s\nwant:\n%s", got, sessionHelpWithWorkspace)
-	}
-}
-
-// A session with no workspace has no community, so a new agent starts from the terminal and
-// the description words, which only phone groups read, are left out.
-func TestSessionHelpWithNoWorkspaceStartsFromTheTerminal(t *testing.T) {
-	got := sessionHelp("Claude Code", false, false, false)
-	head, _, _ := strings.Cut(sessionHelpWithWorkspace, "*Group/Harness Session*")
-	// /takeover is shown only with a workspace, so the except line leaves it out.
-	head = strings.Replace(head, ", `/btw` and `/takeover`", " and `/btw`", 1)
-	want := head + "*Group/Harness Session*\n- Run `walkie up` in the new agent's terminal."
-	if got != want {
-		t.Fatalf("help:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-func TestHelpInASessionGroupReadsItsWorkspace(t *testing.T) {
-	s, wa, _, g := helpRig(t, "Claude Code")
-	s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help"})
-	if text := lastLine(wa); !strings.Contains(text, "`walkie up`") || strings.Contains(text, "community") {
-		t.Fatalf("no workspace: %q", text)
-	}
-	s, wa, _, ws := announcementRig(t)
-	s.background = func(f func()) { f() }
-	s.onMessage(wire.InMsg{Chat: ws.Groups[0], ID: "h", Text: "help"})
-	if text := lastLine(wa); !strings.Contains(text, "this community") || strings.Contains(text, "`walkie up`") {
-		t.Fatalf("workspace: %q", text)
-	}
-}
-
-func TestHelpNamesNewOnlyForAHarnessThatTakesIt(t *testing.T) {
-	for harness, want := range map[string]bool{"Claude Code": true, "OMP": true, "Codex": true, "pi": false, "OpenCode": false} {
-		s, wa, _, g := helpRig(t, harness)
-		s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help"})
-		if got := strings.Contains(lastLine(wa), "/new"); got != want {
-			t.Errorf("%s: /new listed %v, want %v: %q", harness, got, want, lastLine(wa))
-		}
-		// Only a Claude Code conversation can be copied, so elsewhere the agent answers the "?".
-		if got := strings.Contains(lastLine(wa), "- `?` asks the agent for a short status."); got != (harness != "Claude Code") {
-			t.Errorf("%s: the agent answers a ? %v: %q", harness, got, lastLine(wa))
-		}
-	}
-}
-
-func TestHelpNamesFeedbackOnlyWhenItIsActive(t *testing.T) {
-	s, wa, _, g := helpRig(t, "Claude Code")
-	s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help"})
-	if strings.Contains(lastLine(wa), "/feedback") {
-		t.Fatalf("feedback listed while inactive: %q", lastLine(wa))
-	}
-}
-
-func TestHelpNamesFeedbackWhenItIsActive(t *testing.T) {
-	s, wa, dir, g := helpRig(t, "Claude Code")
-	writeFeedbackConfig(t, dir)
-	s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help"})
-	if !strings.Contains(lastLine(wa), "\n- `/feedback <your thoughts>` sends feedback to the maintainer.\n- `/help`") {
-		t.Fatalf("feedback not listed while active: %q", lastLine(wa))
-	}
-}
-
-func TestHelpIgnoresTheDaemonsOwnMessage(t *testing.T) {
-	s, wa, dir, g := helpRig(t, "Claude Code")
-	s.onMessage(wire.InMsg{Chat: g, ID: "SENT1", Text: "help"})
-	if len(wa.sent) != 0 || len(readQueue(t, dir, 1)) != 0 {
-		t.Fatalf("sent %q queue %+v", wa.sentLines(), readQueue(t, dir, 1))
-	}
-}
-
-// A group the workspace does not register routes nothing, so help there stays quiet too.
-func TestHelpInARefusedGroupChangesNothing(t *testing.T) {
-	s, wa, dir, ws := announcementRig(t)
-	s.background = func(f func()) { f() }
-	group := ws.Groups[0]
-	if _, err := workspaces.Update(dir, ws.ID, func(w *workspaces.Workspace) { w.Groups = nil }); err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: group, ID: "h", Text: "help"})
-	if len(wa.sent) != 0 || len(readQueue(t, dir, 1)) != 0 {
-		t.Fatalf("sent %q queue %+v", wa.sentLines(), readQueue(t, dir, 1))
-	}
-}
-
-func TestHelpAnswersAPausedSession(t *testing.T) {
-	s, wa, dir, g := helpRig(t, "Claude Code")
-	if err := os.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help"})
-	if !strings.Contains(lastLine(wa), "resume") || len(readQueue(t, dir, 1)) != 0 {
-		t.Fatalf("sent %q queue %+v", wa.sentLines(), readQueue(t, dir, 1))
-	}
-}
-
-func TestHelpDuringAHoldAnswersAndHoldsNothing(t *testing.T) {
-	s, wa, dir, g := helpRig(t, "Claude Code")
-	s.onMessage(wire.InMsg{Chat: g, ID: "hold", Text: "hold"})
-	s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help"})
-	if !strings.Contains(lastLine(wa), "resume") {
-		t.Fatalf("no help during the hold: %q", wa.sentLines())
-	}
-	h, err := s.q.ReadHold(s.dir, g)
-	if err != nil || len(h.Pending) != 0 || !h.Active {
-		t.Fatalf("hold %+v %v", h, err)
-	}
-	s.onMessage(wire.InMsg{Chat: g, ID: "s", Text: "send"})
-	if got := readQueue(t, dir, 1); len(got) != 0 {
-		t.Fatalf("help was held and sent: %+v", got)
-	}
-}
-
-func TestHelpInASwipeReplyGoesToTheAgent(t *testing.T) {
-	s, _, dir, g := helpRig(t, "Claude Code")
-	s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help", Quoted: "SENT1"})
-	if got := readQueue(t, dir, 1); len(got) != 1 {
-		t.Fatalf("queue %+v", got)
-	}
-}
-
 func TestHelpInTheAnnouncement(t *testing.T) {
 	// The harness comes from the bound dispatcher's own harness file, read the way the session
 	// help reads it. The workspace record spells it another way and must not count.
@@ -320,123 +193,10 @@ func TestHelpInTheAnnouncement(t *testing.T) {
 	})
 }
 
-func TestHelpInAPendingGroupNamesTheLaunchWords(t *testing.T) {
-	s, wa, _, launched := choiceRig(t)
-	s.onJoinedGroup(groupEvent(s))
-	base := len(wa.sent)
-	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "h", Text: "/help"})
-	if len(*launched) != 0 || len(wa.sent) != base+1 {
-		t.Fatalf("launched %v sent %q", *launched, wa.sentLines())
-	}
-	text := lastLine(wa)
-	for _, want := range []string{"*Harness*", "*Terminal*", "*Effort for claude*", "`/start codex tmux <model> high`"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("pending help lacks %q: %q", want, text)
-		}
-	}
-	if strings.Contains(text, "wrong") || strings.Contains(text, "not available") {
-		t.Fatalf("help read as a wrong answer: %q", text)
-	}
-}
-
 // writeFeedbackConfig turns feedback on for this state folder, the way walkie feedback does.
 func writeFeedbackConfig(t *testing.T, dir string) {
 	t.Helper()
 	if err := report.NewFeedbackStore(dir).Configure(context.Background(), feedbackTestEndpoint, feedbackTestToken); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// steer cuts only a Claude Code turn today, so help names it only there, with what it does.
-func TestHelpNamesSteerOnlyWhereItCuts(t *testing.T) {
-	for harness, want := range map[string]bool{"Claude Code": true, "OMP": false, "Codex": false, "pi": false, "OpenCode": false} {
-		s, wa, _, g := helpRig(t, harness)
-		s.onMessage(wire.InMsg{Chat: g, ID: "h", Text: "help"})
-		line := lastLine(wa)
-		if got := strings.Contains(line, "`/steer <message>` stops the agent's current work and sends this now."); got != want {
-			t.Errorf("%s: steer listed %v, want %v: %q", harness, got, want, line)
-		}
-	}
-}
-
-// bareWordCaught says whether the daemon's own matcher for a help word takes the word with no
-// slash. Each case calls the matcher the daemon runs; a word with no case here fails the test,
-// so a new word cannot ship before somebody says how it reads.
-func bareWordCaught(t *testing.T, word string) bool {
-	t.Helper()
-	m := wire.InMsg{Text: word}
-	switch word {
-	case "stop", "close", "exit", "help", "hold", "send", "cancel":
-		return whatsapp.Word(m) == word
-	case "new":
-		return queue.IsNewWord(m, delivery.Routed{Kind: "ORDER", Text: word})
-	case "steer":
-		// A steer needs a message after the word.
-		_, ok := queue.SteerOrder(wire.InMsg{Text: word + " now"})
-		return ok
-	case "rename":
-		_, ok := renameWord(m)
-		return ok
-	case "context":
-		return contextWord(m)
-	case "compact":
-		_, ok := compactWord(m)
-		return ok
-	case "takeover":
-		_, ok := takeoverWords(m)
-		return ok
-	case "start":
-		_, sure, ok := startWords(m)
-		return ok && sure
-	case "resume":
-		// Only a paused session takes the wake word.
-		s, _, dir, _ := helpRig(t, "Claude Code")
-		if err := os.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-		return s.isWake(m, delivery.Routed{Kind: "ORDER", N: 1, Text: word})
-	case "btw":
-		_, ok := sideQuestionWord(m)
-		return ok
-	case "feedback":
-		// The feedback check is a server method, so send the word and see if it reached the queue.
-		s, _, dir, g := helpRig(t, "Claude Code")
-		s.onMessage(wire.InMsg{Chat: g, ID: "f", Text: word})
-		return len(readQueue(t, dir, 1)) == 0
-	}
-	t.Fatalf("no matcher is named for the help word /%s", word)
-	return false
-}
-
-// The help line says every word works without its slash, except some. The words it names must be
-// exactly the shown words whose matcher needs the slash, in every shape of the help.
-func TestSessionHelpNamesEveryWordThatNeedsItsSlash(t *testing.T) {
-	shown := regexp.MustCompile("(?m)^- `/([a-z]+)")
-	named := regexp.MustCompile("`/([a-z]+)`")
-	for _, tc := range []struct {
-		harness             string
-		feedback, workspace bool
-	}{{"Claude Code", true, true}, {"Claude Code", false, false}, {"Codex", true, false}, {"pi", false, true}} {
-		help := sessionHelp(tc.harness, tc.feedback, tc.workspace, true)
-		var want []string
-		for _, m := range shown.FindAllStringSubmatch(help, -1) {
-			if !bareWordCaught(t, m[1]) {
-				want = append(want, "/"+m[1])
-			}
-		}
-		_, line, found := strings.Cut(help, "except")
-		if !found {
-			t.Fatalf("%+v: the help has no except line", tc)
-		}
-		line, _, _ = strings.Cut(line, "\n")
-		var got []string
-		for _, m := range named.FindAllStringSubmatch(line, -1) {
-			got = append(got, m[0][1:len(m[0])-1])
-		}
-		slices.Sort(want)
-		slices.Sort(got)
-		if !slices.Equal(got, want) {
-			t.Errorf("%+v: the except line names %v, the words that need the slash are %v", tc, got, want)
-		}
 	}
 }

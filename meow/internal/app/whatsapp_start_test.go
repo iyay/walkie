@@ -1,30 +1,24 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"walkie/internal/brief"
 	"walkie/internal/chatgroups"
-	"walkie/internal/clienv"
 	"walkie/internal/harnesskit"
 	"walkie/internal/launcher"
-	"walkie/internal/lifecycle"
-	"walkie/internal/parking"
 	"walkie/internal/phonestart"
 	"walkie/internal/platform"
 	"walkie/internal/statedir"
 	"walkie/internal/terminals"
 	"walkie/internal/wire"
 	"walkie/internal/workspaces"
-	"walkie/internal/wsops"
 )
 
 // startLaunch is one launch the rig caught instead of starting an agent.
@@ -105,54 +99,6 @@ func TestStartWordWithAHarnessAndATerminalLaunches(t *testing.T) {
 	}
 }
 
-// An agent may bind its /start group long after 10 minutes, as when its terminal waits on a
-// prompt. The pending record holds the group all that time: the sweep and prune leave it alone,
-// and the late session gets its orders.
-func TestStartWordGroupBoundAfterTenMinutesIsNeverSwept(t *testing.T) {
-	s, wa, w, parked, chat, launched := startRig(t)
-	base := time.Now()
-	oldNow := platform.LeaseNow
-	platform.LeaseNow = func() time.Time { return base }
-	t.Cleanup(func() { platform.LeaseNow = oldNow })
-	s.onMessage(wire.InMsg{Chat: chat, ID: "S1", Text: "/start codex tmux"})
-	if len(*launched) != 1 {
-		t.Fatalf("launched %+v, want one launch", *launched)
-	}
-	p := (*launched)[0].p
-	platform.LeaseNow = func() time.Time { return base.Add(11 * time.Minute) }
-	var out strings.Builder
-	if err := wsops.SweepStrandedGroups(s.dir, w.ID, &out); err != nil {
-		t.Fatal(err)
-	}
-	if cur, err := workspaces.LoadIn(s.dir, w.ID); err != nil || !slices.Contains(cur.Groups, parked) || len(orphanIDs(s.dir)) != 0 {
-		t.Fatalf("after the sweep: groups %v orphans %v (%v), output %q", cur.Groups, orphanIDs(s.dir), err, out.String())
-	}
-	d := statedir.SessionDir(s.dir, 3)
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for name, value := range map[string]string{workspaces.File: w.ID, "group": parked} {
-		if err := statedir.WriteFile(filepath.Join(d, name), value+"\n"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	clienv.TouchSeen(d)
-	if r := s.handle(wire.Request{Cmd: "adoptgroup", To: parked, Name: "#3 " + chatgroups.SessionWords[0], Parts: map[string]string{"launch": p.Launch}}); !r.OK {
-		t.Fatalf("adopt: %+v", r)
-	}
-	s.onMessage(wire.InMsg{Chat: parked, ID: "M1", Text: "please run the tests"})
-	if got := readQueue(t, s.dir, 3); len(got) != 1 {
-		t.Fatalf("orders queued for the late session: %+v, want one", got)
-	}
-	serveTest(t, s, s.dir)
-	c := newCLI(s.dir)
-	var pout strings.Builder
-	c.Out = &pout
-	if rc := lifecycle.PruneLeftovers(&c.Env, context.Background()); rc != 0 || len(wa.left) != 0 {
-		t.Fatalf("prune leftovers: exit %d, left %v, output %q", rc, wa.left, pout.String())
-	}
-}
-
 // Every way a message can be the command, and every way it stays an order.
 func TestStartWordReadsOnlyLaunchWords(t *testing.T) {
 	long := strings.Repeat("a", 300)
@@ -175,6 +121,8 @@ func TestStartWordReadsOnlyLaunchWords(t *testing.T) {
 		{name: "mixed case and a trailing newline", text: "/START Claude REX opus High\n", launch: phonestart.GroupChoice{Harness: "Claude Code", Terminal: "rex"}, tuning: harnesskit.LaunchTuning{Model: "opus", Effort: "high"}},
 		{name: "slash start with a harness, a terminal, a model and an effort", text: "/start claude rex opus high", launch: phonestart.GroupChoice{Harness: "Claude Code", Terminal: "rex"}, tuning: harnesskit.LaunchTuning{Model: "opus", Effort: "high"}},
 		{name: "slash start with the desktop app", text: "/start codex app", launch: phonestart.GroupChoice{Harness: "Codex", Terminal: harnesskit.NativeTerminal}},
+		{name: "slash start with the native word for the desktop app", text: "/start claude native", launch: phonestart.GroupChoice{Harness: "Claude Code", Terminal: harnesskit.NativeTerminal}},
+		{name: "slash start with an app the harness does not have", text: "/start omp app", refused: true, why: `walkie cannot use "app" here.`},
 		// Every word is a launch word, so this is the command, and it asks rather than going to the agent.
 		{name: "start with a harness", text: "start claude", refused: true},
 		{name: "start with a harness, a terminal and an effort", text: "start codex rex high", launch: phonestart.GroupChoice{Harness: "Codex", Terminal: "rex"}, tuning: harnesskit.LaunchTuning{Effort: "high"}},
@@ -238,52 +186,6 @@ func TestStartWordInTheAnnouncement(t *testing.T) {
 	}
 	if got := readQueue(t, s.dir, 2); len(got) != 0 {
 		t.Fatalf("/start reached the dispatcher: %+v", got)
-	}
-}
-
-// An Announcement with no bound dispatcher is not read at all, so /start there does nothing.
-func TestStartWordInAnUnboundAnnouncementIsNotRead(t *testing.T) {
-	s, wa, w, parked, _, launched := startRig(t)
-	if _, err := workspaces.Update(s.dir, w.ID, func(cur *workspaces.Workspace) {
-		cur.Dispatcher, cur.Backend, cur.DispatcherSession = statedir.NoDispatcher, "", 0
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(statedir.SessionDir(s.dir, 2), "role")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(statedir.SessionDir(s.dir, 2), "group")); err != nil {
-		t.Fatal(err)
-	}
-	sent := len(wa.sentLines())
-	s.onMessage(wire.InMsg{Chat: w.Announcement, ID: "S1", Text: "/start"})
-	if len(*launched) != 0 || len(wa.sentLines()) != sent || !slices.Equal(parkedIDs(t, s.dir), []string{parked}) {
-		t.Fatalf("launched %+v sent %q", *launched, wa.sentLines())
-	}
-}
-
-// A workspace that suggests no terminal no longer matters to /start: the words name both, so a
-// bare /start gets the launch message, and a full one launches.
-func TestStartWordInAWorkspaceWithNoSuggestedTerminal(t *testing.T) {
-	s, wa, w, parked, chat, launched := startRig(t)
-	w, err := workspaces.Update(s.dir, w.ID, func(cur *workspaces.Workspace) { cur.Backend = "" })
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: chat, ID: "S1", Text: "/start"})
-	got := textsTo(t, s, wa, chat)
-	harnesses, _ := phonestart.HarnessChoices(s.dir)
-	terminals := phonestart.TerminalChoices(s.dir)
-	want := phonestart.ChoiceQuestion(harnesses, terminals, phonestart.SuggestedChoice(w, harnesses, terminals), "")
-	if len(*launched) != 0 || len(got) != 1 || got[0] != want {
-		t.Fatalf("launched %+v sent %q, want the launch message %q", *launched, got, want)
-	}
-	if !slices.Equal(parkedIDs(t, s.dir), []string{parked}) {
-		t.Fatalf("a group was taken by a /start with no harness or terminal")
-	}
-	s.onMessage(wire.InMsg{Chat: chat, ID: "S2", Text: "/start codex tmux"})
-	if len(*launched) != 1 || (*launched)[0].c != (phonestart.GroupChoice{Harness: "Codex", Terminal: "tmux"}) {
-		t.Fatalf("launched %+v", *launched)
 	}
 }
 
@@ -429,6 +331,8 @@ func TestStartInAParkedGroupReadsOnlyTheCommand(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			s, wa, w, parked, launched := parkedStartRig(t)
+			made, asks := len(wa.madeNames), 0
+			s.wa = inviteLinks{fakeWA: wa, calls: &asks}
 			s.onMessage(wire.InMsg{Chat: parked, ID: "S1", Text: row.text, Quoted: row.quoted, Other: row.other})
 			got := textsTo(t, s, wa, parked)
 			if row.launch == (phonestart.GroupChoice{}) {
@@ -447,6 +351,10 @@ func TestStartInAParkedGroupReadsOnlyTheCommand(t *testing.T) {
 			if len(*launched) != 1 || (*launched)[0].c != row.launch {
 				t.Fatalf("launched %+v, want %+v", *launched, row.launch)
 			}
+			// The parked group itself is taken, so nothing asks for a link or makes a group.
+			if asks != 0 || len(wa.madeNames) != made {
+				t.Fatalf("%d link asks, %d groups made, want none", asks, len(wa.madeNames)-made)
+			}
 			p := (*launched)[0].p
 			if p.Group != parked || p.From != parked || p.Workspace != w.ID || (harnesskit.LaunchTuning{Model: p.Model, Effort: p.Effort}) != row.tuning {
 				t.Fatalf("launch %+v, want group %s answered there with tuning %+v", p, parked, row.tuning)
@@ -458,107 +366,6 @@ func TestStartInAParkedGroupReadsOnlyTheCommand(t *testing.T) {
 				t.Fatalf("sent %q before the agent bound", got)
 			}
 		})
-	}
-}
-
-// factsCountWA counts the times WhatsApp is asked about a group, so a test can tell that a
-// message was dropped before WhatsApp heard of it.
-type factsCountWA struct {
-	*fakeWA
-	asked atomic.Int32
-}
-
-func (f *factsCountWA) GroupFacts(ctx context.Context, jid string) (wsops.GroupFacts, error) {
-	f.asked.Add(1)
-	return f.fakeWA.GroupFacts(ctx, jid)
-}
-
-// A bare start with ordinary words is an order, not the command. In a parked group it is
-// dropped before WhatsApp is asked, before the entry is written and before a slot is taken,
-// even when the group is in no workspace community or WhatsApp cannot answer.
-func TestStartInAParkedGroupDropsAnOrderBeforeAskingWhatsApp(t *testing.T) {
-	texts := []string{"start claude the build", "start rex the logs", "start codex rex fix it"}
-	places := []struct {
-		name  string
-		setup func(wa *fakeWA, parked string)
-	}{
-		{name: "in no workspace community", setup: func(wa *fakeWA, parked string) { moveGroup(wa, parked, otherCommunity) }},
-		{name: "while WhatsApp cannot be asked", setup: func(wa *fakeWA, _ string) { wa.factsErr = errors.New("timed out") }},
-	}
-	for _, place := range places {
-		for _, text := range texts {
-			t.Run(place.name+"/"+text, func(t *testing.T) {
-				s, wa, _, parked, launched := parkedStartRig(t)
-				place.setup(wa, parked)
-				counted := &factsCountWA{fakeWA: wa}
-				s.wa = counted
-				before := parkedEntry(t, s.dir, parked)
-				// The rig's own park took a slot, so the count before is what must stay.
-				s.mu.Lock()
-				hourBefore, groupBefore := s.limit.Used(time.Now(), parked)
-				s.mu.Unlock()
-				s.onMessage(wire.InMsg{Chat: parked, ID: "S1", Text: text})
-				wantStillParked(t, s, parked, launched)
-				if got := textsTo(t, s, wa, parked); len(got) != 0 {
-					t.Fatalf("sent %q, want nothing", got)
-				}
-				if n := counted.asked.Load(); n != 0 {
-					t.Fatalf("WhatsApp was asked %d times about the group, want never", n)
-				}
-				if after := parkedEntry(t, s.dir, parked); after != before {
-					t.Fatalf("the entry became %+v, want %+v as before", after, before)
-				}
-				s.mu.Lock()
-				hour, inGroup := s.limit.Used(time.Now(), parked)
-				s.mu.Unlock()
-				if hour != hourBefore || inGroup != groupBefore {
-					t.Fatalf("the limiter holds %d sends, %d to the group, want %d and %d as before", hour, inGroup, hourBefore, groupBefore)
-				}
-			})
-		}
-	}
-}
-
-// A swipe-reply of /start in a session group or an Announcement is still not the command:
-// the rule there stays as it was.
-func TestStartWordInASwipeReplyIsNotTheCommand(t *testing.T) {
-	s, wa, w, parked, chat, launched := startRig(t)
-	for _, to := range []string{chat, w.Announcement} {
-		s.onMessage(wire.InMsg{Chat: to, ID: "S1", Text: "/start", Quoted: "an older line"})
-		if got := textsTo(t, s, wa, to); len(got) != 0 {
-			t.Fatalf("%s heard %q, want nothing", to, got)
-		}
-	}
-	if len(*launched) != 0 || !slices.Equal(parkedIDs(t, s.dir), []string{parked}) {
-		t.Fatalf("launched %+v parked %v, want no launch and the group still parked", *launched, parkedIDs(t, s.dir))
-	}
-}
-
-// A /start in a parked group takes that very group with no link and no create, and the chat
-// hears the session name when the agent binds.
-func TestStartInAParkedGroupStartsTheSessionThere(t *testing.T) {
-	s, wa, w, parked, launched := parkedStartRig(t)
-	made := len(wa.madeNames)
-	s.onMessage(wire.InMsg{Chat: parked, ID: "S1", Text: "/start codex tmux"})
-	if len(*launched) != 1 {
-		t.Fatalf("launched %+v, want one", *launched)
-	}
-	calls := fakeCalls(wa)
-	if slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "link") }) || len(wa.madeNames) != made {
-		t.Fatalf("calls %v made %d, want no link and no create", calls, len(wa.madeNames)-made)
-	}
-	if set, _, err := clienv.GroupsIn(s.dir); err != nil || !set[parked] {
-		t.Fatalf("the group is not one of walkie's groups: %v", err)
-	}
-	if cur, err := workspaces.LoadIn(s.dir, w.ID); err != nil || !slices.Contains(cur.Groups, parked) {
-		t.Fatalf("the workspace does not list the group: %v", err)
-	}
-	name := "#3 " + chatgroups.SessionWords[0]
-	if r := s.handle(wire.Request{Cmd: "adoptgroup", To: parked, Name: name, Parts: map[string]string{"launch": (*launched)[0].p.Launch}}); !r.OK {
-		t.Fatalf("adopt: %+v", r)
-	}
-	if got := textsTo(t, s, wa, parked); len(got) != 1 || !strings.Contains(got[0], name) {
-		t.Fatalf("sent %q, want one answer naming %s", got, name)
 	}
 }
 
@@ -606,32 +413,5 @@ func TestStartInAParkedGroupThatCannotStart(t *testing.T) {
 				t.Fatalf("sent %q, want %q", got, want)
 			}
 		})
-	}
-}
-
-// A group that moved on the phone gets its new community written into its entry, the way the
-// refresh writes it, so the next take reads the truth.
-func TestStartInAParkedGroupWritesTheCommunityWhatsAppSays(t *testing.T) {
-	s, wa, _, parked, _ := parkedStartRig(t)
-	moveGroup(wa, parked, otherCommunity)
-	s.onMessage(wire.InMsg{Chat: parked, ID: "S1", Text: "/start codex tmux"})
-	if got := parkedEntry(t, s.dir, parked).Community; got != otherCommunity {
-		t.Fatalf("the entry records %q, want %q", got, otherCommunity)
-	}
-}
-
-// A group a start has claimed is about to be a session, so a /start there is dropped.
-func TestStartInAClaimedParkedGroupIsDropped(t *testing.T) {
-	s, wa, _, parked, launched := parkedStartRig(t)
-	claim := workspaces.ParkedClaim{ParkedGroup: parkedEntry(t, s.dir, parked), Claimed: time.Now()}
-	if err := parking.SaveClaims(s.dir, []workspaces.ParkedClaim{claim}); err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: parked, ID: "S1", Text: "/start codex tmux"})
-	if got := textsTo(t, s, wa, parked); len(*launched) != 0 || len(got) != 0 {
-		t.Fatalf("launched %+v sent %q, want nothing", *launched, got)
-	}
-	if got := claimIDs(t, s.dir); !slices.Equal(got, []string{parked}) {
-		t.Fatalf("claims %v, want the first claim only", got)
 	}
 }

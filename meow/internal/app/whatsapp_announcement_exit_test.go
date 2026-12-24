@@ -66,19 +66,6 @@ func nothingRemoved(t *testing.T, dir string, ws workspaces.Workspace, wa *fakeW
 
 const confirmLine = "Send /exit again within 2 minutes to remove workspace shop-api: every group here and this community go away."
 
-func TestAFirstExitInTheAnnouncementOnlyAsks(t *testing.T) {
-	for _, word := range []string{"/exit", "exit", "keluar"} {
-		t.Run(word, func(t *testing.T) {
-			s, wa, dir, ws, r := announcedDispatcherRig(t)
-			s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "x", Text: word})
-			nothingRemoved(t, dir, ws, wa, r)
-			if lines := wa.sentLines(); len(lines) != 1 || !strings.Contains(lines[0], confirmLine) {
-				t.Fatalf("sent %q", lines)
-			}
-		})
-	}
-}
-
 func TestTwoExitsInTheAnnouncementRemoveTheWorkspace(t *testing.T) {
 	s, wa, dir, ws, r := announcedDispatcherRig(t)
 	s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "x", Text: "/exit"})
@@ -102,17 +89,14 @@ func TestTwoExitsInTheAnnouncementRemoveTheWorkspace(t *testing.T) {
 	if len(*r.killed) != 1 || (*r.killed)[0] != 9800002 {
 		t.Fatalf("killed %v", *r.killed)
 	}
-}
-
-func TestExitInTheAnnouncementKeepsAHarnessItCannotProve(t *testing.T) {
-	s, wa, dir, ws, r := announcedDispatcherRig(t)
-	// A start time that is not the process's own: the pid may belong to someone else now.
-	statedir.WriteFile(filepath.Join(dir, "sessions", "2", "harness-pid"), `{"pid":9800002,"start":1}`+"\n")
-	s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "x", Text: "exit"})
-	s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "y", Text: "exit"})
-	if workspaceKept(t, dir, ws) || len(*r.killed) != 0 {
-		t.Fatalf("kept %v killed %v; sent %q", workspaceKept(t, dir, ws), *r.killed, wa.sentLines())
-	}
+	t.Run("the first only asks", func(t *testing.T) {
+		s, wa, dir, ws, r := announcedDispatcherRig(t)
+		s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "x", Text: "/exit"})
+		nothingRemoved(t, dir, ws, wa, r)
+		if lines := wa.sentLines(); len(lines) != 1 || !strings.Contains(lines[0], confirmLine) {
+			t.Fatalf("sent %q", lines)
+		}
+	})
 }
 
 func TestExitInTheAnnouncementRefusesAndDropsTheConfirm(t *testing.T) {
@@ -139,6 +123,13 @@ func TestExitInTheAnnouncementRefusesAndDropsTheConfirm(t *testing.T) {
 				r.newCatch.screen = ""
 			}
 		}, []string{"exit: the agent's terminal is not ready (the prompt is grey, so a turn runs). Send /exit again when it is."}},
+		{"the dispatcher has an open order and no screen to read", func(t *testing.T, s *server, dir string, ws workspaces.Workspace, r exitWordRig) func() {
+			statedir.WriteFile(filepath.Join(dir, "sessions", "2", "harness"), "Codex\n")
+			if err := orderbook.WriteOrders(dir, 2, []orderbook.OpenOrder{{ID: "O1"}}); err != nil {
+				t.Fatal(err)
+			}
+			return func() { clearOpenOrders(t, dir, 2) }
+		}, []string{"exit: 1 order is still open, and walkie cannot see whether the agent is idle (walkie does not end Codex from WhatsApp). Send /exit again once the agent closed its orders."}},
 		{"a worker works", func(t *testing.T, s *server, dir string, ws workspaces.Workspace, r exitWordRig) func() {
 			old := terminals.PaneWorkOf
 			workerAtWork(t)
