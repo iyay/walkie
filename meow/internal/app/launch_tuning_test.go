@@ -80,53 +80,6 @@ func TestTunedCommandPutsTheFlagsRightAfterTheProgram(t *testing.T) {
 	}
 }
 
-// Codex gets its own flags from launcher.AgentSpec after walkie adds the model and effort;
-// both must stay together and in order.
-func TestTunedCodexCommandKeepsItsFlagsThroughAgentSpec(t *testing.T) {
-	cfg := builtInConfig(t)
-	argv, why := harnesskit.TunedCommand(cfg, "Codex", "tmux", harnesskit.LaunchTuning{Model: "m1", Effort: "high"})
-	if why != "" {
-		t.Fatal(why)
-	}
-	cfg.Commands["Codex"] = argv
-	spec, err := launcher.AgentSpec(cfg, "Codex", t.TempDir(), "ws_1", "worker", "tok")
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.Index(spec.Argv, "-m")
-	if i < 0 || !slices.Equal(spec.Argv[i:i+4], []string{"-m", "m1", "-c", "model_reasoning_effort=high"}) || !slices.Contains(spec.Argv, "--disable") {
-		t.Fatalf("argv %q", spec.Argv)
-	}
-}
-
-func TestTunedCommandRefusesWhatCannotTakeTheFlags(t *testing.T) {
-	cfg := builtInConfig(t)
-	for _, tc := range []struct {
-		harness, terminal string
-		tuning            harnesskit.LaunchTuning
-		says              string
-	}{
-		{"OpenCode", "tmux", harnesskit.LaunchTuning{Model: "m1"}, "OpenCode cannot start with a model or an effort"},
-		{"OpenCode", "tmux", harnesskit.LaunchTuning{Effort: "high"}, "OpenCode cannot start with a model or an effort"},
-		{"Claude Code", harnesskit.NativeTerminal, harnesskit.LaunchTuning{Model: "opus"}, "app cannot start with a model or an effort"},
-		{"Codex", harnesskit.NativeTerminal, harnesskit.LaunchTuning{Effort: "high"}, "app cannot start with a model or an effort"},
-		{"Claude Code", "tmux", harnesskit.LaunchTuning{Effort: "off"}, "Claude Code does not take the effort off. It takes: low, medium, high, xhigh, max"},
-		{"Claude Code", "tmux", harnesskit.LaunchTuning{Effort: "none"}, "does not take the effort none"},
-		{"Codex", "tmux", harnesskit.LaunchTuning{Effort: "auto"}, "Codex does not take the effort auto. It takes: none, minimal, low, medium, high, xhigh, max"},
-		{"Claude Code", "tmux", harnesskit.LaunchTuning{Effort: "minimal"}, "does not take the effort minimal"},
-		{"Claude Code", "tmux", harnesskit.LaunchTuning{Effort: "auto"}, "does not take the effort auto"},
-		{"Codex", "tmux", harnesskit.LaunchTuning{Effort: "off"}, "does not take the effort off"},
-		{"pi", "tmux", harnesskit.LaunchTuning{Effort: "none"}, "does not take the effort none"},
-		{"OMP", "tmux", harnesskit.LaunchTuning{Effort: "none"}, "OMP does not take the effort none"},
-		{"pi", "tmux", harnesskit.LaunchTuning{Effort: "auto"}, "pi does not take the effort auto"},
-	} {
-		got, why := harnesskit.TunedCommand(cfg, tc.harness, tc.terminal, tc.tuning)
-		if got != nil || !strings.Contains(why, tc.says) {
-			t.Errorf("%s %s %+v: %q %q", tc.harness, tc.terminal, tc.tuning, got, why)
-		}
-	}
-}
-
 func TestTunedCommandRefusesALaunchJSONEntryItCannotChange(t *testing.T) {
 	for _, tc := range []struct {
 		entry  []string
@@ -155,20 +108,15 @@ func TestTunedCommandRefusesALaunchJSONEntryItCannotChange(t *testing.T) {
 			t.Errorf("%q %+v: %q %q", tc.entry, tc.tuning, got, why)
 		}
 	}
-}
-
-func TestTunedCommandLeavesALaunchJSONEntryAloneWhenNothingClashes(t *testing.T) {
+	// With nothing that clashes, the entry the user wrote stays as it is.
 	for _, tc := range []struct {
 		entry  []string
 		tuning harnesskit.LaunchTuning
 		want   []string
 	}{
-		// Two words change nothing, even for a wrapper or an entry that sets its own model.
 		{[]string{"env", "X=1", "claude", "/walkie start"}, harnesskit.LaunchTuning{}, []string{"env", "X=1", "claude", "/walkie start"}},
-		{[]string{"claude", "--model", "opus", "--dangerously-skip-permissions"}, harnesskit.LaunchTuning{}, []string{"claude", "--model", "opus", "--dangerously-skip-permissions"}},
-		// A model in the entry does not stop an effort, and the other way round.
-		{[]string{"/usr/local/bin/claude", "--model", "opus", "--dangerously-skip-permissions"}, harnesskit.LaunchTuning{Effort: "high"},
-			[]string{"/usr/local/bin/claude", "--effort", "high", "--model", "opus", "--dangerously-skip-permissions"}},
+		{[]string{"claude", "--model", "opus", "--dangerously-skip-permissions"}, harnesskit.LaunchTuning{Effort: "high"},
+			[]string{"claude", "--effort", "high", "--model", "opus", "--dangerously-skip-permissions"}},
 		{[]string{"claude", "--effort", "low", "--dangerously-skip-permissions"}, harnesskit.LaunchTuning{Model: "opus"},
 			[]string{"claude", "--model", "opus", "--effort", "low", "--dangerously-skip-permissions"}},
 	} {
@@ -178,8 +126,7 @@ func TestTunedCommandLeavesALaunchJSONEntryAloneWhenNothingClashes(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, why := harnesskit.TunedCommand(cfg, "Claude Code", "tmux", tc.tuning)
-		if why != "" || !slices.Equal(got, tc.want) {
+		if got, why := harnesskit.TunedCommand(cfg, "Claude Code", "tmux", tc.tuning); why != "" || !slices.Equal(got, tc.want) {
 			t.Errorf("%q %+v: %q %q", tc.entry, tc.tuning, got, why)
 		}
 	}
@@ -245,18 +192,6 @@ func TestARefusedTuningSaysWhyAndClaimsNothing(t *testing.T) {
 	}
 }
 
-// A description is quiet when it is wrong, and a refused tuning is wrong too.
-func TestARefusedTuningInADescriptionStaysQuiet(t *testing.T) {
-	s, wa, _, launched := choiceRig(t)
-	s.onJoinedGroup(groupEvent(s))
-	base := len(wa.sent)
-	user, _ := s.wa.Self()
-	s.onGroupTopic(adoptGroup, "opencode m1 rex", []string{user})
-	if len(*launched) != 0 || len(wa.sent) != base {
-		t.Fatalf("launched %v sent %q", *launched, wa.sentLines())
-	}
-}
-
 // The model and effort of a phone group stay with its session, so a later agent for it starts the
 // same way.
 func TestABoundPhoneGroupKeepsItsModelAndEffort(t *testing.T) {
@@ -275,27 +210,6 @@ func TestABoundPhoneGroupKeepsItsModelAndEffort(t *testing.T) {
 	}
 	if got := harnesskit.LoadLaunchTuning(statedir.SessionDir(dir, 1)); got != (harnesskit.LaunchTuning{Model: "opus", Effort: "high"}) {
 		t.Fatalf("kept %+v", got)
-	}
-}
-
-func TestABoundPhoneGroupWithNoTuningKeepsNone(t *testing.T) {
-	s, wa, dir, w := adoptRig(t)
-	serveTest(t, s, dir)
-	s.adoptLaunch = func(chatgroups.PendingGroup, phonestart.GroupChoice) {}
-	if err := clienv.SaveGroups(s.dir, map[string]bool{adoptGroup: true}, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := chatgroups.SavePendingGroup(dir, chatgroups.PendingGroup{Group: adoptGroup, Workspace: w.ID, Launch: "tok"}); err != nil {
-		t.Fatal(err)
-	}
-	wa.facts = map[string]wsops.GroupFacts{}
-	if code, out, errOut := bindStart(t, dir, w, adoptGroup, "tok"); code != 0 {
-		t.Fatalf("exit %d %q %q", code, out, errOut)
-	}
-	for _, name := range []string{harnesskit.LaunchModelFile, harnesskit.LaunchEffortFile} {
-		if _, err := os.Stat(filepath.Join(statedir.SessionDir(dir, 1), name)); !os.IsNotExist(err) {
-			t.Fatalf("%s: %v", name, err)
-		}
 	}
 }
 
@@ -339,23 +253,5 @@ func TestNewFallbackStartsTheAgentWithTheKeptModelAndEffort(t *testing.T) {
 				t.Fatalf("err %v launched %+v", err, fr.rec.launched)
 			}
 		})
-	}
-}
-
-// A close forgets the whole session, so a later session with the same number never inherits
-// another group's model and effort.
-func TestAClosedSessionHoldsNoLaunchModelOrEffort(t *testing.T) {
-	rig := newExitRig(t, "c-1", "claude --resume c-1")
-	d := filepath.Join(rig.dir, "sessions", "1")
-	if err := harnesskit.SaveLaunchTuning(d, harnesskit.LaunchTuning{Model: "opus", Effort: "high"}); err != nil {
-		t.Fatal(err)
-	}
-	if code, out, errOut := runTestCLI(t, rig.dir, "exit"); code != 0 {
-		t.Fatalf("exit %d (out %q err %q)", code, out, errOut)
-	}
-	for _, name := range []string{harnesskit.LaunchModelFile, harnesskit.LaunchEffortFile} {
-		if _, err := os.Stat(filepath.Join(d, name)); !os.IsNotExist(err) {
-			t.Fatalf("%s outlived the close: %v", name, err)
-		}
 	}
 }

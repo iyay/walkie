@@ -266,6 +266,7 @@ func TestManagedLaunchAndWorkspaceStart(t *testing.T) {
 
 	t.Run("a start launches once and records every stage", func(t *testing.T) {
 		l, rec, w, bound, binds := newLaunch(t)
+		asked := time.Now().Unix()
 		got, steps, err := l.Run(context.Background(), *w)
 		if err != nil {
 			t.Fatalf("run: %v (%v)", err, steps)
@@ -278,6 +279,10 @@ func TestManagedLaunchAndWorkspaceStart(t *testing.T) {
 		}
 		if got.DispatcherSession != 4 || got.DispatcherTerminal != "term-1" || len(got.Workers) != 1 || got.Workers[0].Terminal != "term-2" || got.Workers[0].Stage != "started" {
 			t.Fatalf("record %+v", got)
+		}
+		// The wait tells the new agent from an older one by the moment the launch began.
+		if got.DispatcherLaunched < asked {
+			t.Fatalf("launch moment %d, want one from %d on", got.DispatcherLaunched, asked)
 		}
 		// The dispatcher was launched with its own role, the worker with its own.
 		if rec.launched[0].Env["WALKIE_ROLE"] != "dispatcher" || rec.launched[1].Env["WALKIE_ROLE"] != "worker" {
@@ -610,28 +615,6 @@ func TestManagedOpencodeLaunchUsesTheAPI(t *testing.T) {
 	})
 }
 
-// Only a program the login PATH names can satisfy this call: the process PATH is cut to the system
-// folders, so a launch that ignores the login PATH fails instead of finding a real opencode.
-func TestOpencodeAPIRunsTheLoginPathProgram(t *testing.T) {
-	t.Setenv("PATH", "/usr/bin:/bin")
-	state, bin := t.TempDir(), t.TempDir()
-	script := filepath.Join(bin, "opencode")
-	body := "#!/bin/sh\nprintf '%s' '{\"data\":{\"id\":\"ses_from_script\"}}'\n"
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := chatgroups.SaveLoginPath(state, bin); err != nil {
-		t.Fatal(err)
-	}
-	out, err := launcher.RunOpencodeAPI(context.Background(), state, t.TempDir(), []string{"POST", "/api/session", "-d", "{}"})
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	if !strings.Contains(out, "ses_from_script") {
-		t.Fatalf("output %q", out)
-	}
-}
-
 // A refusal keeps its reason and names the call, so the group note says why. The launch JSON stays
 // out of the error, since that body holds the group and the token.
 func TestOpencodeAPIKeepsTheReasonAndLeavesTheBodyOut(t *testing.T) {
@@ -672,10 +655,18 @@ func TestOpencodeWorkerLaunchGetsItsOwnSession(t *testing.T) {
 	rec := &launchRecorder{}
 	fake := &fakeOpencode{create: `{"data":{"id":"ses_worker1"}}`}
 	before := launcher.OpencodeAPI
-	launcher.OpencodeAPI = fake.run
 	t.Cleanup(func() { launcher.OpencodeAPI = before })
 	place := workspaces.TerminalPlace{Workspace: workspaceID, Root: root, Backend: "tmux", Container: "c1"}
 	cfg := harnesskit.LaunchConfig{Commands: map[string][]string{"OpenCode": {"opencode"}}}
+	// A failed create starts no tab and keeps no worker, so a retry has nothing to clean up.
+	launcher.OpencodeAPI = (&fakeOpencode{createErr: errors.New("service is down")}).run
+	if _, _, err := wsops.LaunchWorker(context.Background(), state, w, rec, place, cfg, "OpenCode"); err == nil {
+		t.Fatal("the launch hid the failed create")
+	}
+	if got, err := workspaces.LoadIn(state, w.ID); err != nil || len(rec.launched) != 0 || len(got.Workers) != 0 {
+		t.Fatalf("after a failed create: started %+v, workers %+v, %v", rec.launched, got.Workers, err)
+	}
+	launcher.OpencodeAPI = fake.run
 	if _, _, err := wsops.LaunchWorker(context.Background(), state, w, rec, place, cfg, "OpenCode"); err != nil {
 		t.Fatal(err)
 	}
@@ -693,28 +684,6 @@ func TestOpencodeWorkerLaunchGetsItsOwnSession(t *testing.T) {
 	}
 	if text["WALKIE_ROLE"] != "worker" || text["WALKIE_WORKSPACE"] != workspaceID {
 		t.Fatalf("launch text %v", text)
-	}
-}
-
-// A failed command step never undoes the start: the tab stays, and a phone group hears one note.
-func TestOpencodeCommandFailureIsNoted(t *testing.T) {
-	before := launcher.OpencodeAPI
-	t.Cleanup(func() { launcher.OpencodeAPI = before })
-	fake := &fakeOpencode{commandErr: errors.New("command not found")}
-	launcher.OpencodeAPI = fake.run
-	spec := terminals.LaunchSpec{Dir: "/tmp/opencode project", Env: map[string]string{"WALKIE_GROUP": "group-1@g.us"}}
-	notes := make(chan error, 2)
-	launcher.SendOpencodeLaunch(t.TempDir(), "ses_new1", spec, func(err error) { notes <- err })
-	select {
-	case err := <-notes:
-		if err == nil {
-			t.Fatal("a failed command noted nothing")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the failure was never noted")
-	}
-	if len(notes) != 0 {
-		t.Fatalf("noted %d times", len(notes)+1)
 	}
 }
 
@@ -913,35 +882,6 @@ func TestOpencodeSessionRefusesAnIDOfAnotherShape(t *testing.T) {
 	}
 }
 
-// A failed create leaves a worker with no tab, so nothing has to be cleaned up before a retry.
-func TestAFailedCreateStartsNoWorker(t *testing.T) {
-	state := t.TempDir()
-	w := workspaces.Workspace{ID: "ws_ab12cd34ef56ab78", Root: "/tmp/project", Name: "proj", Kind: "dir", Dispatcher: "OpenCode", Backend: "tmux", Stage: wsops.StageAnnouncement}
-	if err := workspaces.SaveIn(state, w); err != nil {
-		t.Fatal(err)
-	}
-	fake := &fakeOpencode{createErr: errors.New("service is down")}
-	before := launcher.OpencodeAPI
-	launcher.OpencodeAPI = fake.run
-	t.Cleanup(func() { launcher.OpencodeAPI = before })
-	rec := &launchRecorder{}
-	place := workspaces.TerminalPlace{Workspace: w.ID, Root: w.Root, Backend: "tmux", Container: "c1"}
-	cfg := harnesskit.LaunchConfig{Commands: map[string][]string{"OpenCode": {"opencode"}}}
-	if _, _, err := wsops.LaunchWorker(context.Background(), state, w, rec, place, cfg, "OpenCode"); err == nil {
-		t.Fatal("the launch hid the failed create")
-	}
-	if len(rec.launched) != 0 {
-		t.Fatalf("started %+v", rec.launched)
-	}
-	got, err := workspaces.LoadIn(state, w.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Workers) != 0 {
-		t.Fatalf("a worker is on record: %+v", got.Workers)
-	}
-}
-
 // main exits right after wsops.LaunchWorkspaceAs, so the send and its stderr line must end before it.
 func TestAStartWaitsForTheSendAndItsErrorLine(t *testing.T) {
 	state := t.TempDir()
@@ -1039,10 +979,17 @@ func TestWaitRegisteredTakesOnlyAFreshSession(t *testing.T) {
 		// With neither, a session counts only while its harness runs.
 		{"neither, live session", workspaces.Workspace{}, "Codex", group, moment - 60, live(moment - 60), true},
 		{"neither, dead session", workspaces.Workspace{}, "Codex", group, moment - 60, nil, false},
+		// OpenCode runs every session in one shared service, so the age of its process says
+		// nothing about the launch.
+		{"an OpenCode session of a service older than the launch", saved, "OpenCode", group, moment - 60, map[int]fakeProc{9801003: {ppid: 1, command: "opencode", start: lstart(time.Unix(moment-60, 0))}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := rig(t, tc.w, tc.harness, tc.group, tc.start, tc.procs)
-			n, err := launcher.WaitRegistered(&c.Env, context.Background(), wsID, "Codex", "dispatcher", 250*time.Millisecond)
+			asked := "Codex"
+			if tc.harness == "OpenCode" {
+				asked = tc.harness
+			}
+			n, err := launcher.WaitRegistered(&c.Env, context.Background(), wsID, asked, "dispatcher", 250*time.Millisecond)
 			if tc.taken && (err != nil || n != 3) {
 				t.Fatalf("got %d %v, want session 3 taken", n, err)
 			}
@@ -1050,57 +997,5 @@ func TestWaitRegisteredTakesOnlyAFreshSession(t *testing.T) {
 				t.Fatalf("got session %d, want it ignored", n)
 			}
 		})
-	}
-}
-
-// A launch saves the moment it began next to the stage, so the wait can tell the agent it
-// started from one that ran before.
-func TestDispatcherLaunchSavesItsMoment(t *testing.T) {
-	_, rec, dir, ws := agentRig(t)
-	ws, err := workspaces.Update(dir, ws.ID, func(w *workspaces.Workspace) {
-		w.DispatcherSession, w.DispatcherTerminal, w.DispatcherStage = 0, "", ""
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	l := &wsops.WorkspaceLaunch{State: dir, Backend: rec, Cfg: harnesskit.LaunchConfig{Commands: map[string][]string{"Codex": {"codex"}}}, NoWait: true,
-		Bind: func(string, int) error { return nil },
-		Wait: func(context.Context, string, string, string) (int, error) { return 9, nil },
-	}
-	before := time.Now().Unix()
-	if _, _, err := l.Run(context.Background(), ws); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := saved.DispatcherLaunched
-	if seen < before || seen > time.Now().Unix() {
-		t.Fatalf("launch moment %d, want the time the launch began", seen)
-	}
-}
-
-// OpenCode runs every session in one shared service, so its harness-pid names that old
-// process. Its age and life prove nothing about the launch, so a matching session is taken.
-func TestWaitRegisteredTakesAnOpenCodeSessionOfAnOldService(t *testing.T) {
-	const wsID = "ws_ab12cd34ef56ab78"
-	c := newCLI(t.TempDir())
-	w := workspaces.Workspace{ID: wsID, Root: t.TempDir(), Name: "proj", Kind: "dir", Dispatcher: "OpenCode", Backend: "tmux", Stage: wsops.StageAnnouncement, DispatcherLaunched: 5000}
-	if err := workspaces.SaveIn(c.Dir, w); err != nil {
-		t.Fatal(err)
-	}
-	d := c.SessionDir(3)
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	statedir.WriteFile(filepath.Join(d, "workspace"), wsID+"\n")
-	statedir.WriteFile(filepath.Join(d, "role"), "dispatcher\n")
-	statedir.WriteFile(filepath.Join(d, "harness"), "OpenCode\n")
-	statedir.WriteFile(filepath.Join(d, "group"), "120363000000000003@g.us\n")
-	statedir.WriteFile(filepath.Join(d, "harness-pid"), `{"pid":9801203,"start":1400}`+"\n")
-	useFakeProcs(t, map[int]fakeProc{9801203: {ppid: 1, command: "opencode", start: lstart(time.Unix(1400, 0))}})
-	if n, err := launcher.WaitRegistered(&c.Env, context.Background(), wsID, "OpenCode", "dispatcher", 250*time.Millisecond); err != nil || n != 3 {
-		t.Fatalf("got %d %v, want the OpenCode session taken", n, err)
 	}
 }

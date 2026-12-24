@@ -72,6 +72,9 @@ func TestWorkspaceAgentDelegation(t *testing.T) {
 		if len(saved.Workers) != 1 || saved.Workers[0].Terminal != r.ID || saved.Workers[0].Stage != "started" {
 			t.Fatalf("workers %+v", saved.Workers)
 		}
+		if r := s.handle(wire.Request{Cmd: "workspaceagent", Parts: map[string]string{"session": "1", "harness": "Nope"}}); r.OK || len(rec.launched) != 1 {
+			t.Fatalf("an unknown harness was launched: %+v", r)
+		}
 	})
 
 	t.Run("a workspace being removed starts no worker", func(t *testing.T) {
@@ -332,29 +335,6 @@ func TestWorkerUncertainSaveErrorReturned(t *testing.T) {
 	saved, _ := workspaces.LoadIn(dir, ws.ID)
 	if len(saved.Workers) != 1 || saved.Workers[0].Stage != "uncertain" {
 		t.Fatalf("the guard is not on record: %+v", saved.Workers)
-	}
-}
-
-// A running worker never blocks another: each start launches one more worker, with its own
-// record, in the harness asked for or the dispatcher's.
-func TestSecondWorkerLaunches(t *testing.T) {
-	s, rec, dir, ws := agentRig(t)
-	first := s.handle(wire.Request{Cmd: "workspaceagent", Parts: map[string]string{"session": "1"}})
-	second := s.handle(wire.Request{Cmd: "workspaceagent", Parts: map[string]string{"session": "1", "harness": "Codex"}})
-	if !first.OK || !second.OK || first.ID == second.ID || len(rec.launched) != 2 {
-		t.Fatalf("first %+v second %+v launches %d", first, second, len(rec.launched))
-	}
-	for _, spec := range rec.launched {
-		if spec.Env["WALKIE_HARNESS"] != "Codex" || spec.Env["WALKIE_LAUNCH"] == "" {
-			t.Fatalf("worker spec %+v", spec.Env)
-		}
-	}
-	saved, _ := workspaces.LoadIn(dir, ws.ID)
-	if len(saved.Workers) != 2 || saved.Workers[0].Terminal == saved.Workers[1].Terminal {
-		t.Fatalf("workers %+v", saved.Workers)
-	}
-	if r := s.handle(wire.Request{Cmd: "workspaceagent", Parts: map[string]string{"session": "1", "harness": "Nope"}}); r.OK || len(rec.launched) != 2 {
-		t.Fatalf("an unknown harness was launched: %+v", r)
 	}
 }
 

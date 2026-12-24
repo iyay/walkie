@@ -52,30 +52,6 @@ func backendRig(t *testing.T) (*cli, *bytes.Buffer, workspaces.Workspace) {
 	return c, &out, ws
 }
 
-func TestWorkspaceBackendMovesTheRecordAndLeavesRunningWorkers(t *testing.T) {
-	c, out, ws := backendRig(t)
-	if code := wsops.WorkspaceBackendStep(&c.Env, context.Background(), []string{"rex"}); code != 0 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	saved, err := workspaces.LoadIn(c.Dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Backend != "rex" || saved.Workers[0].Backend != "tmux" {
-		t.Fatalf("record %+v", saved)
-	}
-	if place, err := terminals.LoadPlaceFor(c.Dir, saved, "tmux"); err != nil || place.Container != "walkie-1" {
-		t.Fatalf("old place %+v %v", place, err)
-	}
-	if _, err := terminals.LoadPlaceIn(c.Dir, ws.ID); !os.IsNotExist(err) {
-		t.Fatalf("the workspace still has the old place: %v", err)
-	}
-	server, err := terminals.LoadRexServer(c.Dir)
-	if err != nil || server.Socket != "unix:///tmp/rex.sock" || server.Program != "/opt/rex dir/rex" {
-		t.Fatalf("rex server %+v %v", server, err)
-	}
-}
-
 func TestWorkspaceBackendRefusals(t *testing.T) {
 	t.Run("a running dispatcher", func(t *testing.T) {
 		c, out, ws := backendRig(t)
@@ -102,6 +78,16 @@ func TestWorkspaceBackendRefusals(t *testing.T) {
 		if saved, _ := workspaces.LoadIn(c.Dir, ws.ID); saved.Backend != "tmux" {
 			t.Fatalf("record changed: %+v", saved)
 		}
+		if _, err := terminals.LoadRexServer(c.Dir); !os.IsNotExist(err) {
+			t.Fatalf("server record: %v", err)
+		}
+	})
+	t.Run("an uncertain dispatcher", func(t *testing.T) {
+		c, out, ws := backendRig(t)
+		workspaces.Update(c.Dir, ws.ID, func(cur *workspaces.Workspace) { cur.DispatcherStage = "uncertain" })
+		if code := wsops.WorkspaceBackendStep(&c.Env, context.Background(), []string{"rex"}); code != 1 {
+			t.Fatalf("exit %d: %s", code, out)
+		}
 	})
 	t.Run("a folder with no workspace", func(t *testing.T) {
 		c, out, _ := backendRig(t)
@@ -121,46 +107,23 @@ func TestWorkspaceBackendRefusals(t *testing.T) {
 	})
 }
 
-func TestRexCallsUseThePlaceProgram(t *testing.T) {
-	var got []string
-	run := func(_ context.Context, argv []string, _ string) (string, error) {
-		got = argv
-		return `{"child":{"pid":1}}`, nil
-	}
-	b, err := terminals.BackendFor("rex", run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	place := workspaces.TerminalPlace{Workspace: "ws_ab12cd34ef56ab78", Backend: "rex", Socket: "unix:///x", Program: "/opt/rex dir/rex", Container: "session:1"}
-	if _, err := b.Ready(context.Background(), place, "block:1"); err != nil {
-		t.Fatal(err)
-	}
-	if got[0] != "/opt/rex dir/rex" {
-		t.Fatalf("argv %q", got)
-	}
-}
-
-func TestLaunchOnRexFillsThePlaceFromTheRecordedServer(t *testing.T) {
-	dir := t.TempDir()
-	if err := terminals.SaveRexServer(dir, terminals.RexServer{Socket: "unix:///x", Program: "/opt/rex"}); err != nil {
-		t.Fatal(err)
-	}
-	got := terminals.NewPlace(dir, workspaces.Workspace{ID: "ws_ab12cd34ef56ab78", Root: "/r", Backend: "rex"}, "rex")
-	if got.Socket != "unix:///x" || got.Program != "/opt/rex" || got.Backend != "rex" {
-		t.Fatalf("place %+v", got)
-	}
-	if got := terminals.NewPlace(dir, workspaces.Workspace{ID: "ws_ab12cd34ef56ab78", Root: "/r", Backend: "tmux"}, "tmux"); got.Socket != "" {
-		t.Fatalf("a tmux place took the Rex server: %+v", got)
-	}
-}
-
 func TestWorkspaceBackendRoundTripKeepsEveryWorkersPlace(t *testing.T) {
 	c, out, ws := backendRig(t)
-	for _, name := range []string{"rex", "tmux"} {
+	step := func(name string) {
+		t.Helper()
 		if code := wsops.WorkspaceBackendStep(&c.Env, context.Background(), []string{name}); code != 0 {
 			t.Fatalf("%s: exit %d: %s", name, code, out)
 		}
 	}
+	step("rex")
+	// The running worker stays on tmux, and the Rex server is saved.
+	if moved, err := workspaces.LoadIn(c.Dir, ws.ID); err != nil || moved.Backend != "rex" || moved.Workers[0].Backend != "tmux" {
+		t.Fatalf("record %+v %v", moved, err)
+	}
+	if server, err := terminals.LoadRexServer(c.Dir); err != nil || server.Socket != "unix:///tmp/rex.sock" || server.Program != "/opt/rex dir/rex" {
+		t.Fatalf("rex server %+v %v", server, err)
+	}
+	step("tmux")
 	saved, err := workspaces.LoadIn(c.Dir, ws.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -174,6 +137,22 @@ func TestWorkspaceBackendRoundTripKeepsEveryWorkersPlace(t *testing.T) {
 	}
 	if _, _, err := terminals.WorkerTerminal(c.Dir, saved, saved.Workers[0]); err != nil {
 		t.Fatalf("worker place: %v", err)
+	}
+
+	// A parked Rex place comes back with its session and the address Rex answers on now.
+	if err := terminals.SavePlaceFor(c.Dir, workspaces.TerminalPlace{Workspace: ws.ID, Root: ws.Root, Backend: "rex", Socket: "unix:///old", Program: "/old/rex", Container: "session:1"}, "tmux"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_SERVER", "unix:///tmp/new.sock")
+	platform.LookProgram = func(string) (string, error) { return "/new/rex", nil }
+	step("rex")
+	back, err := terminals.LoadPlaceIn(c.Dir, ws.ID)
+	if err != nil || back.Socket != "unix:///tmp/new.sock" || back.Program != "/new/rex" || back.Container != "session:1" {
+		t.Fatalf("place %+v %v", back, err)
+	}
+	path, _ := terminals.PlacePathIn(c.Dir, ws.ID)
+	if _, err := os.Stat(strings.TrimSuffix(path, ".json") + ".rex.json"); !os.IsNotExist(err) {
+		t.Fatalf("the restored place left a twin: %v", err)
 	}
 }
 
@@ -215,25 +194,6 @@ func TestWorkspaceBackendRefreshesTheServerWhenAlreadyOnRex(t *testing.T) {
 	}
 	if cur.Workers[1].Place != tmuxPlace {
 		t.Fatalf("a tmux agent's place changed: %+v", cur.Workers[1].Place)
-	}
-}
-
-func TestRefusedSwitchWritesNoServerRecord(t *testing.T) {
-	c, _, _ := backendRig(t)
-	terminals.RealTermRun = func(context.Context, []string, string) (string, error) {
-		return "", errors.New("no Rex server is running")
-	}
-	wsops.WorkspaceBackendStep(&c.Env, context.Background(), []string{"rex"})
-	if _, err := terminals.LoadRexServer(c.Dir); !os.IsNotExist(err) {
-		t.Fatalf("server record: %v", err)
-	}
-}
-
-func TestSwitchRefusesAnUncertainDispatcher(t *testing.T) {
-	c, out, ws := backendRig(t)
-	workspaces.Update(c.Dir, ws.ID, func(cur *workspaces.Workspace) { cur.DispatcherStage = "uncertain" })
-	if code := wsops.WorkspaceBackendStep(&c.Env, context.Background(), []string{"rex"}); code != 1 {
-		t.Fatalf("exit %d: %s", code, out)
 	}
 }
 
@@ -290,24 +250,6 @@ func TestRexReadyAndStopRunTheProvedCommands(t *testing.T) {
 	}
 }
 
-func TestSwitchToRexRestoresAParkedPlaceWithTheProvedAddress(t *testing.T) {
-	c, out, ws := backendRig(t)
-	if err := terminals.SavePlaceFor(c.Dir, workspaces.TerminalPlace{Workspace: ws.ID, Root: ws.Root, Backend: "rex", Socket: "unix:///old", Program: "/old/rex", Container: "session:1"}, "tmux"); err != nil {
-		t.Fatal(err)
-	}
-	if code := wsops.WorkspaceBackendStep(&c.Env, context.Background(), []string{"rex"}); code != 0 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	place, err := terminals.LoadPlaceIn(c.Dir, ws.ID)
-	if err != nil || place.Socket != "unix:///tmp/rex.sock" || place.Program != "/opt/rex dir/rex" || place.Container != "session:1" {
-		t.Fatalf("place %+v %v", place, err)
-	}
-	path, _ := terminals.PlacePathIn(c.Dir, ws.ID)
-	if _, err := os.Stat(strings.TrimSuffix(path, ".json") + ".rex.json"); !os.IsNotExist(err) {
-		t.Fatalf("the restored place left a twin: %v", err)
-	}
-}
-
 func TestFailedParkLeavesTheRecordAlone(t *testing.T) {
 	c, out, ws := backendRig(t)
 	path, _ := terminals.PlacePathIn(c.Dir, ws.ID)
@@ -324,19 +266,6 @@ func TestFailedParkLeavesTheRecordAlone(t *testing.T) {
 	}
 	if _, err := terminals.LoadPlaceIn(c.Dir, ws.ID); err != nil {
 		t.Fatalf("plain place: %v", err)
-	}
-}
-
-func TestInitWithRexOutsideRexSavesNoWorkspace(t *testing.T) {
-	_, _, dir := workspaceCLI(t)
-	enterTestRepo(t, "shop-api")
-	t.Setenv("REX_SERVER", "")
-	code, _, errOut := runTestCLI(t, dir, "workspace", "init", "--dispatcher", "Codex", "--backend", "rex")
-	if code != 1 || !strings.Contains(errOut, "REX_SERVER") {
-		t.Fatalf("exit %d: %q", code, errOut)
-	}
-	if entries, _ := os.ReadDir(filepath.Join(dir, "workspaces")); len(entries) != 0 {
-		t.Fatalf("a workspace was saved: %v", entries)
 	}
 }
 

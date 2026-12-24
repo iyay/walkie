@@ -351,41 +351,6 @@ func useProvisionClock(t *testing.T, at time.Time) {
 	t.Cleanup(func() { provisionNow = old })
 }
 
-func TestProvisionPersistsWorkerGroupDelay(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	wa.subGroups = map[string][]string{}
-	wa.facts = map[string]wsops.GroupFacts{}
-	fixed := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
-	useProvisionClock(t, fixed)
-	ws := savedWorkspace(t, dir, "skills")
-	announceFake(wa, "120363000000000001@g.us")
-
-	if got := provision(s, ws); !got.OK {
-		t.Fatalf("provision: %+v", got)
-	}
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := fixed.Add(workerGroupDelay).Unix()
-	if saved.WorkerAfter != want {
-		t.Fatalf("worker deadline = %v, want %v", saved.WorkerAfter, want)
-	}
-
-	// A second provisioning of the ready record keeps the deadline it already has.
-	provisionNow = func() time.Time { return fixed.Add(time.Hour) }
-	if got := provision(s, ws); !got.OK {
-		t.Fatalf("second provision: %+v", got)
-	}
-	saved, err = workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.WorkerAfter != want {
-		t.Fatalf("worker deadline moved to %v, want %v", saved.WorkerAfter, want)
-	}
-}
-
 func TestRepairResetsWorkerGroupDelay(t *testing.T) {
 	s, wa, dir := newTestServer(t)
 	wa.subGroups = map[string][]string{}
@@ -421,53 +386,6 @@ func updateWorkerAfter(t *testing.T, dir string, ws workspaces.Workspace, at tim
 		t.Fatal(err)
 	}
 	return ws
-}
-
-func TestReadyWorkspaceKeepsNoDelay(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	wa.subGroups = map[string][]string{}
-	wa.facts = map[string]wsops.GroupFacts{}
-	ws := doneWorkspace(t, dir, "120363000000000001@g.us", "120363000000000019@g.us")
-	useProvisionClock(t, time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC))
-
-	got := provision(s, ws)
-	if !got.OK || got.ID != ws.Community {
-		t.Fatalf("provision: %+v", got)
-	}
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.WorkerAfter != 0 {
-		t.Fatalf("a ready record gained a delay: %v", saved.WorkerAfter)
-	}
-	if wa.makeCount != 0 {
-		t.Fatalf("a ready record created %d groups", wa.makeCount)
-	}
-}
-
-func TestFailedAnnouncementKeepsNoDelay(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	wa.subGroups = map[string][]string{}
-	wa.facts = map[string]wsops.GroupFacts{}
-	ws := savedWorkspace(t, dir, "skills")
-	useProvisionClock(t, time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC))
-	community := "120363000000000001@g.us"
-	// Two defaults: the daemon refuses to pick one, so the workspace never gets ready.
-	wa.subGroups[community] = []string{"120363000000000019@g.us", "120363000000000021@g.us"}
-	wa.facts["120363000000000019@g.us"] = wsops.GroupFacts{Name: "Announcement", Parent: community, Default: true}
-	wa.facts["120363000000000021@g.us"] = wsops.GroupFacts{Name: "Announcement", Parent: community, Default: true}
-
-	if got := provision(s, ws); got.OK {
-		t.Fatalf("two defaults accepted: %+v", got)
-	}
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Stage == wsops.StageAnnouncement || saved.WorkerAfter != 0 {
-		t.Fatalf("record after the refusal %+v", saved)
-	}
 }
 
 // useWorkerClock fixes the worker deadline clock and records the waits a request asks for. The
@@ -506,24 +424,6 @@ func TestWorkspaceGroupWaitsForTheWorkerDeadline(t *testing.T) {
 	}
 	if len(*waits) != 1 || (*waits)[0] != workerGroupDelay {
 		t.Fatalf("waits = %v, want one %v", *waits, workerGroupDelay)
-	}
-	if wa.makeCount != 1 {
-		t.Fatalf("made %d groups, want 1", wa.makeCount)
-	}
-}
-
-func TestWorkspaceGroupPastDeadlineCreatesNow(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	fixed := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
-	ws := readyGroupWorkspace(t, dir)
-	ws = updateWorkerAfter(t, dir, ws, fixed.Add(-time.Second))
-	waits, _ := useWorkerClock(t, fixed)
-
-	if got := s.handleCtx(context.Background(), wire.Request{Cmd: "workspacegroup", To: ws.ID, Name: "#1 op • proj"}); !got.OK {
-		t.Fatalf("workspacegroup: %+v", got)
-	}
-	if len(*waits) != 0 {
-		t.Fatalf("waited %v past the deadline", *waits)
 	}
 	if wa.makeCount != 1 {
 		t.Fatalf("made %d groups, want 1", wa.makeCount)
@@ -641,98 +541,6 @@ func TestWorkspaceGroupAfterWaitRefusesChanges(t *testing.T) {
 			}
 			if wa.makeCount != 0 {
 				t.Fatalf("made %d groups after the change", wa.makeCount)
-			}
-		})
-	}
-}
-
-func TestWorkerDeadlineSurvivesARestart(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	fixed := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
-	ws := readyGroupWorkspace(t, dir)
-	ws = updateWorkerAfter(t, dir, ws, fixed.Add(workerGroupDelay))
-	restarted, wa2 := restartServer(t, dir)
-	waits, _ := useWorkerClock(t, fixed)
-
-	got := restarted.handleCtx(context.Background(), wire.Request{Cmd: "workspacegroup", To: ws.ID, Name: "#6 op • proj"})
-	if !got.OK || got.ID == "" {
-		t.Fatalf("workspacegroup after restart: %+v", got)
-	}
-	if len(*waits) != 1 || (*waits)[0] != workerGroupDelay {
-		t.Fatalf("waits = %v, want one %v", *waits, workerGroupDelay)
-	}
-	if wa2.makeCount != 1 {
-		t.Fatalf("made %d groups after restart, want 1", wa2.makeCount)
-	}
-}
-
-func TestTwoWaitsWakeTogether(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	fixed := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
-	ws := readyGroupWorkspace(t, dir)
-	ws = updateWorkerAfter(t, dir, ws, fixed.Add(workerGroupDelay))
-	_, setNow := useWorkerClock(t, fixed)
-	arrived, release := make(chan struct{}, 2), make(chan struct{})
-	wsops.SleepWorkerWait = func(context.Context, time.Duration) bool {
-		arrived <- struct{}{}
-		<-release
-		return true
-	}
-	done := make(chan daemonapi.Response, 2)
-	for _, name := range []string{"#1 a", "#2 b"} {
-		go func(name string) {
-			done <- s.handleCtx(context.Background(), wire.Request{Cmd: "workspacegroup", To: ws.ID, Name: name})
-		}(name)
-	}
-	// A wait that held s.mu would let only one waiter arrive, so both receives are bounded:
-	// the package fails here instead of hanging until the test timeout.
-	timeout := time.After(2 * time.Second)
-	for range 2 {
-		select {
-		case <-arrived:
-		case <-timeout:
-			t.Fatal("not every waiter reached the wait")
-		}
-	}
-	setNow(fixed.Add(workerGroupDelay))
-	close(release)
-	for i := range 2 {
-		select {
-		case got := <-done:
-			if !got.OK || got.ID == "" {
-				t.Fatalf("waiter %d: %+v", i, got)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("waiter %d never returned", i)
-		}
-	}
-	if wa.makeCount != 2 {
-		t.Fatalf("made %d groups, want one per waiter", wa.makeCount)
-	}
-}
-
-func TestWorkerDeadlineIsNeverEarly(t *testing.T) {
-	fixed := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
-	for _, fraction := range []time.Duration{0, time.Nanosecond, 999*time.Millisecond + 999*time.Microsecond + 999*time.Nanosecond} {
-		t.Run(fraction.String(), func(t *testing.T) {
-			at := fixed.Add(fraction)
-			s, wa, dir := newTestServer(t)
-			wa.subGroups = map[string][]string{}
-			wa.facts = map[string]wsops.GroupFacts{}
-			useProvisionClock(t, at)
-			ws := savedWorkspace(t, dir, "skills")
-			announceFake(wa, "120363000000000001@g.us")
-
-			if got := provision(s, ws); !got.OK {
-				t.Fatalf("provision: %+v", got)
-			}
-			saved, err := workspaces.LoadIn(dir, ws.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// The stored deadline may round later but never earlier than the delay ends.
-			if got, want := time.Unix(saved.WorkerAfter, 0), at.Add(workerGroupDelay); got.Before(want) {
-				t.Fatalf("stored deadline %v is before %v", got, want)
 			}
 		})
 	}

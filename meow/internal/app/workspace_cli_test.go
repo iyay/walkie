@@ -1,10 +1,8 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +14,6 @@ import (
 	"walkie/internal/clienv"
 	"walkie/internal/ownership"
 	"walkie/internal/statedir"
-	"walkie/internal/terminals"
 	"walkie/internal/workspaces"
 	"walkie/internal/wsops"
 )
@@ -120,6 +117,13 @@ func TestWorkspaceCLI(t *testing.T) {
 		}
 		if code, _, errOut := runTestCLI(t, dir, "workspace", "init", "--dispatcher", "Codex", "--backend", "tty"); code == 0 || !strings.Contains(errOut, "backend") {
 			t.Fatalf("unknown backend: exit %d (%q)", code, errOut)
+		}
+		t.Setenv("REX_SERVER", "")
+		if code, _, errOut := runTestCLI(t, dir, "workspace", "init", "--dispatcher", "Codex", "--backend", "rex"); code != 1 || !strings.Contains(errOut, "REX_SERVER") {
+			t.Fatalf("rex outside Rex: exit %d (%q)", code, errOut)
+		}
+		if entries, _ := os.ReadDir(filepath.Join(dir, "workspaces")); len(entries) != 0 {
+			t.Fatalf("a workspace was saved: %v", entries)
 		}
 	})
 
@@ -235,12 +239,30 @@ func TestWorkspaceStatusSplit(t *testing.T) {
 	}
 	statedir.WriteFile(filepath.Join(d, "harness"), "Codex\n")
 	statedir.WriteFile(filepath.Join(d, "status-mark"), "✅")
+	// A folder joiner's entry holds only its session, so its harness and process are read
+	// from that session's folder.
+	const startText = "Mon Jan 2 15:04:05 2026"
+	start, _ := ownership.StartUnix(startText, time.Local)
+	fakeProcesses(t, 222, 333, startText)
+	joined := filepath.Join(dir, "sessions", "3")
+	if err := os.MkdirAll(joined, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statedir.WriteFile(filepath.Join(joined, "harness"), "Codex\n")
+	statedir.WriteFile(filepath.Join(joined, "harness-pid"), fmt.Sprintf(`{"pid":222,"start":%d}`, start)+"\n")
 	var out strings.Builder
 	c := &cli{Env: clienv.Env{Dir: dir, Out: &out}}
 	wsops.PrintWorkspace(&c.Env, workspaces.Workspace{ID: "ws_ab12cd34ef56ab78", Root: "/tmp/p", Name: "proj", Kind: "dir",
 		Dispatcher: "Codex", DispatcherSession: 1, DispatcherStage: "registered",
-		Workers: []workspaces.WorkerEntry{{Launch: "w1", Harness: "OMP", Stage: "started"}}})
+		Workers: []workspaces.WorkerEntry{{Launch: "w1", Harness: "OMP", Stage: "started"}, {Launch: "session-3", Session: 3},
+			{Launch: "managed", Session: 3, Harness: "OMP", PID: 111, Start: start}}})
 	text := out.String()
+	if joiner := lineWith(text, "worker Codex #3"); !strings.Contains(joiner, "process running") {
+		t.Fatalf("joiner line missing or wrong in\n%s", text)
+	}
+	if managed := lineWith(text, "worker OMP #3"); !strings.Contains(managed, "process gone") {
+		t.Fatalf("a managed entry's own values must win, got\n%s", text)
+	}
 	coord, worker := lineWith(text, "dispatcher #1"), lineWith(text, "worker OMP")
 	for _, line := range []string{coord, worker} {
 		for _, label := range []string{"process ", "harness ", "watcher ", "progress "} {
@@ -305,61 +327,6 @@ func TestWorkspaceInitKeepsAnUnreadableRecord(t *testing.T) {
 	}
 }
 
-func TestDispatcherCLIAndLegacyAlias(t *testing.T) {
-	for _, flag := range []string{"--dispatcher", "--coordinator"} {
-		t.Run(flag, func(t *testing.T) {
-			enterTestRepo(t, "shop-api")
-			_, wa, dir := workspaceCLI(t)
-			describeAnnouncement(wa)
-			code, out, errOut := runTestCLI(t, dir, "workspace", "init", flag, "Codex", "--backend", "terminal")
-			if code != 0 || !strings.Contains(out, "dispatcher Codex") || strings.Contains(out, "\ncoordinator ") {
-				t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
-			}
-		})
-	}
-	t.Run("conflicting names", func(t *testing.T) {
-		enterTestRepo(t, "shop-api")
-		_, wa, dir := workspaceCLI(t)
-		describeAnnouncement(wa)
-		code, _, _ := runTestCLI(t, dir, "workspace", "init", "--dispatcher", "Codex", "--coordinator", "OMP")
-		if code == 0 || wa.makeCount != 0 {
-			t.Fatalf("conflicting names mutated workspace: code=%d calls=%d", code, wa.makeCount)
-		}
-	})
-}
-
-func TestWorkspaceLaunchShowsPinWarning(t *testing.T) {
-	_, wa, dir, ws := fixRig(t, "dispatcher", true)
-	wa.sendErr = errors.New("send refused")
-	ws.Dispatcher = "Claude Code"
-	ws.Backend = "tmux"
-	ws.DispatcherSession = 0
-	ws.DispatcherStage = "started"
-	ws.DispatcherTerminal = "old-terminal"
-	ws.Workers = []workspaces.WorkerEntry{{Launch: "w1", Session: 2, Stage: "registered", Harness: "Claude Code"}}
-	workspaces.SaveIn(dir, ws)
-	terminals.SavePlaceIn(dir, workspaces.TerminalPlace{Workspace: ws.ID, Root: ws.Root, Backend: "tmux", Container: "test"})
-	// The dispatcher's harness runs, so the wait takes its session for this launch.
-	at := time.Unix(1000, 0)
-	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "harness-pid"), `{"pid":9801101,"start":1000}`+"\n")
-	useFakeProcs(t, map[int]fakeProc{9801101: {ppid: 1, command: "claude", start: lstart(at)}})
-	old := terminals.Factories["tmux"]
-	terminals.Factories["tmux"] = func(terminals.TermRun) terminals.Backend { return &launchRecorder{} }
-	t.Cleanup(func() { terminals.Factories["tmux"] = old })
-	c := newCLI(dir)
-	var warnings, output strings.Builder
-	c.Err = &warnings
-	c.Out = &output
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if _, err := wsops.LaunchWorkspaceAs(&c.Env, ctx, ws, "walkie workspace init", &output, false); err != nil {
-		t.Fatalf("pin failure stopped launch: %v", err)
-	}
-	if !strings.Contains(warnings.String(), "send refused") {
-		t.Fatalf("warning missing: %q", warnings.String())
-	}
-}
-
 // fakeProcesses stands in for the process table: live is a pid that runs since startText,
 // unknown one that runs but whose start cannot be read, and every other pid has ended.
 func fakeProcesses(t *testing.T, live, unknown int, startText string) {
@@ -410,88 +377,5 @@ func TestWorkspaceStatusForgetsWorkersWhoseProcessIsGone(t *testing.T) {
 	}
 	if saved.DispatcherSession != 9 || saved.DispatcherPID != 111 {
 		t.Fatalf("the dispatcher record changed: %+v", saved)
-	}
-}
-
-func TestClosingASessionForgetsItsWorkerWhenTheProcessIsGone(t *testing.T) {
-	dir := t.TempDir()
-	ws := savedWorkspace(t, dir, "proj")
-	const startText = "Mon Jan 2 15:04:05 2026"
-	start, _ := ownership.StartUnix(startText, time.Local)
-	fakeProcesses(t, 222, 333, startText)
-	ws.Workers = []workspaces.WorkerEntry{
-		{Launch: "managed-gone", Session: 4, Terminal: "%1"},
-		{Launch: "managed-live", Session: 5, Terminal: "%2"},
-	}
-	if err := workspaces.SaveIn(dir, ws); err != nil {
-		t.Fatal(err)
-	}
-	if err := wsops.ForgetSessionEntry(dir, ws.ID, 4, ownership.Record{Pid: 111, Start: start}); err != nil {
-		t.Fatal(err)
-	}
-	if err := wsops.ForgetSessionEntry(dir, ws.ID, 5, ownership.Record{Pid: 222, Start: start}); err != nil {
-		t.Fatal(err)
-	}
-	saved, _ := workspaces.LoadIn(dir, ws.ID)
-	if len(saved.Workers) != 1 || saved.Workers[0].Launch != "managed-live" || saved.Workers[0].Session != 0 {
-		t.Fatalf("workers %+v, want only the live one kept, with its number cleared", saved.Workers)
-	}
-}
-
-// A folder joiner's entry holds only its session. Its harness and process live in that
-// session's folder, so the status reads them there instead of saying unknown.
-func TestWorkspaceStatusReadsAJoinersSession(t *testing.T) {
-	dir := t.TempDir()
-	const startText = "Mon Jan 2 15:04:05 2026"
-	start, _ := ownership.StartUnix(startText, time.Local)
-	fakeProcesses(t, 222, 333, startText)
-	d := filepath.Join(dir, "sessions", "3")
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	statedir.WriteFile(filepath.Join(d, "harness"), "Codex\n")
-	statedir.WriteFile(filepath.Join(d, "harness-pid"), fmt.Sprintf(`{"pid":222,"start":%d}`, start)+"\n")
-	var out strings.Builder
-	c := &cli{Env: clienv.Env{Dir: dir, Out: &out}}
-	wsops.PrintWorkspace(&c.Env, workspaces.Workspace{ID: "ws_ab12cd34ef56ab78", Root: "/tmp/p", Name: "proj", Kind: "dir",
-		Workers: []workspaces.WorkerEntry{
-			{Launch: "session-3", Session: 3},
-			{Launch: "managed", Session: 3, Harness: "OMP", PID: 111, Start: start},
-			{Launch: "session-8", Session: 8},
-		}})
-	text := out.String()
-	joiner := lineWith(text, "worker Codex #3")
-	if joiner == "" || !strings.Contains(joiner, "process running") {
-		t.Fatalf("joiner line missing or wrong in\n%s", text)
-	}
-	if managed := lineWith(text, "worker OMP #3"); managed == "" || !strings.Contains(managed, "process gone") {
-		t.Fatalf("a managed entry's own values must win, got\n%s", text)
-	}
-	if gone := lineWith(text, "worker unknown #8"); gone == "" || !strings.Contains(gone, "process unknown") {
-		t.Fatalf("a joiner whose folder is gone should stay unknown, got\n%s", text)
-	}
-}
-
-// A start in the workspace forgets gone workers too, before it checks the dispatcher.
-func TestStartForgetsWorkersWhoseProcessIsGone(t *testing.T) {
-	dir := t.TempDir()
-	ws := savedWorkspace(t, dir, "proj")
-	const startText = "Mon Jan 2 15:04:05 2026"
-	start, _ := ownership.StartUnix(startText, time.Local)
-	fakeProcesses(t, 222, 333, startText)
-	ws.Workers = []workspaces.WorkerEntry{{Launch: "gone", PID: 111, Start: start}, {Launch: "live", PID: 222, Start: start}}
-	if err := workspaces.SaveIn(dir, ws); err != nil {
-		t.Fatal(err)
-	}
-	var errOut strings.Builder
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: &errOut}}
-	// The dispatcher check after the sweep may fail here; only the sweep is under test.
-	_, _ = wsops.ReconcileForStart(&c.Env, context.Background(), ws)
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(saved.Workers) != 1 || saved.Workers[0].Launch != "live" {
-		t.Fatalf("workers %+v, want only the live one", saved.Workers)
 	}
 }

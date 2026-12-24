@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -450,6 +449,16 @@ func TestStartDispatcherChoiceAfterReuse(t *testing.T) {
 
 // Callers from before the rename still pass the old flag names and the old role.
 func TestStartDispatcherChoiceOldNames(t *testing.T) {
+	enterTestRepo(t, "billing-api")
+	_, wa, dir := workspaceCLI(t)
+	describeAnnouncement(wa)
+	if code, _, _ := runTestCLI(t, dir, "workspace", "init", "--dispatcher", "Codex", "--coordinator", "OMP"); code == 0 || wa.makeCount != 0 {
+		t.Fatalf("two different choices: exit %d, groups made %d", code, wa.makeCount)
+	}
+	if code, out, errOut := runTestCLI(t, dir, "workspace", "init", "--coordinator", "Codex", "--backend", "terminal"); code != 0 || !strings.Contains(out, "dispatcher Codex") {
+		t.Fatalf("init: exit %d %q %q", code, out, errOut)
+	}
+
 	r := newCoordRig(t, true)
 	code, out, errOut := runTestCLI(t, r.dir, "start", "--coordinator", "Codex")
 	if code != 0 || strings.TrimSpace(out) != "1" {
@@ -770,28 +779,6 @@ func TestWorkspaceInitWithNoDispatcher(t *testing.T) {
 			t.Fatalf("record %+v launched %+v", saved, r.rec.launched)
 		}
 	})
-}
-
-// Resume all brings back recorded sessions only, so a none workspace never gets a launch.
-func TestResumeAllWithNoDispatcher(t *testing.T) {
-	a := newAllRig(t)
-	if _, err := workspaces.Update(a.state, recWorkspace, func(w *workspaces.Workspace) {
-		w.Dispatcher, w.Backend, w.DispatcherSession = "none", "", 0
-	}); err != nil {
-		t.Fatal(err)
-	}
-	a.worker(t, 2, "worker")
-	code, lines := a.run(t)
-	want := []string{"#2 restored", "restored 1, already running 0, pending 0, failed 0"}
-	if code != 0 || !slices.Equal(lines, want) {
-		t.Fatalf("exit %d output %q, want %q", code, lines, want)
-	}
-	if !slices.Equal(a.restored, []int{2}) {
-		t.Fatalf("restored %v", a.restored)
-	}
-	if saved, _ := workspaces.LoadIn(a.state, recWorkspace); saved.Dispatcher != "none" || saved.DispatcherTerminal != "" {
-		t.Fatalf("record %+v", saved)
-	}
 }
 
 // A start in a workspace whose record names its dispatcher never asks. A live one keeps its

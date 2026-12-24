@@ -88,9 +88,16 @@ func stopRig(t *testing.T) (*server, *stopRecorder, string, workspaces.Workspace
 func TestManagedAgentStop(t *testing.T) {
 	t.Run("the recorded terminal is stopped once", func(t *testing.T) {
 		s, rec, dir, ws := stopRig(t)
+		if _, err := workspaces.Update(dir, ws.ID, func(w *workspaces.Workspace) { w.Workers[0].PID, w.Workers[0].Start = 22, 2 }); err != nil {
+			t.Fatal(err)
+		}
 		r := s.handle(wire.Request{Cmd: "agentstop", Parts: map[string]string{"session": "2"}})
 		if !r.OK || r.Status != "stopped" || len(rec.stopped) != 1 || rec.stopped[0] != "term-w" {
 			t.Fatalf("stop: %+v stopped %v", r, rec.stopped)
+		}
+		// The stop proves the process the worker's own launch recorded.
+		if rec.wants[0].Pid != 22 {
+			t.Fatalf("wants %+v, want the launch process", rec.wants)
 		}
 		saved, err := workspaces.LoadIn(dir, ws.ID)
 		if err != nil {
@@ -98,6 +105,14 @@ func TestManagedAgentStop(t *testing.T) {
 		}
 		if len(saved.Workers) != 0 || saved.DispatcherTerminal != "term-c" {
 			t.Fatalf("record %+v", saved)
+		}
+	})
+
+	t.Run("a dispatcher with no launch process is proved by the session's own", func(t *testing.T) {
+		s, rec, dir, _ := stopRig(t)
+		statedir.WriteFile(filepath.Join(dir, "sessions", "1", "harness-pid"), `{"pid":33,"start":3}`+"\n")
+		if r := s.handle(wire.Request{Cmd: "agentstop", Parts: map[string]string{"session": "1"}}); !r.OK || rec.wants[0].Pid != 33 {
+			t.Fatalf("dispatcher stop %+v wants %+v", r, rec.wants)
 		}
 	})
 
@@ -244,28 +259,6 @@ func TestManagedStopKeepsConcurrentWorkerRegistration(t *testing.T) {
 	saved, _ := workspaces.LoadIn(dir, ws.ID)
 	if saved.WorkerOf(7) < 0 || saved.DispatcherTerminal != "" {
 		t.Fatalf("record %+v", saved)
-	}
-}
-
-// A stop proves the worker's own launch, and when the launch recorded no pid it falls back to
-// the pid the session recorded at its own start.
-func TestStopPassesTheRightLaunchRecord(t *testing.T) {
-	s, rec, dir, ws := stopRig(t)
-	if _, err := workspaces.Update(dir, ws.ID, func(w *workspaces.Workspace) {
-		w.DispatcherPID, w.DispatcherStart = 11, 1
-		w.Workers[0].PID, w.Workers[0].Start = 22, 2
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if r := s.handle(wire.Request{Cmd: "agentstop", Parts: map[string]string{"session": "2"}}); !r.OK || rec.wants[0].Pid != 22 {
-		t.Fatalf("worker stop %+v wants %+v", r, rec.wants)
-	}
-	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "harness-pid"), `{"pid":33,"start":3}`+"\n")
-	if _, err := workspaces.Update(dir, ws.ID, func(w *workspaces.Workspace) { w.DispatcherPID, w.DispatcherStart = 0, 0 }); err != nil {
-		t.Fatal(err)
-	}
-	if r := s.handle(wire.Request{Cmd: "agentstop", Parts: map[string]string{"session": "1"}}); !r.OK || rec.wants[1].Pid != 33 {
-		t.Fatalf("dispatcher stop %+v wants %+v", r, rec.wants)
 	}
 }
 
@@ -430,46 +423,35 @@ func TestAgentStopLaunchIsTheWayOutForEveryNoTerminalWorker(t *testing.T) {
 }
 
 // After a restart the launch process is gone while the session's own process runs the pane, so
-// the stop proves that process instead of the stale record.
+// the stop proves that process instead of the stale record. A launch process that still runs is
+// the pane's process, so it stays the one to prove.
 func TestAgentStopUsesTheSessionsProcessAfterARestart(t *testing.T) {
-	s, rec, dir, ws := stopRig(t)
 	at := time.Unix(1000, 0)
-	if _, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.DispatcherPID = 9800501
-		cur.DispatcherStart = at.Unix()
-	}); err != nil {
-		t.Fatal(err)
-	}
-	useFakeProcs(t, map[int]fakeProc{9800502: {ppid: 1, command: "codex", start: lstart(at)}})
-	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "harness-pid"), `{"pid":9800502,"start":`+strconv.FormatInt(at.Unix(), 10)+`}`+"\n")
-	if r := s.handle(wire.Request{Cmd: "agentstop", Parts: map[string]string{"session": "1"}}); !r.OK {
-		t.Fatalf("stop: %+v", r)
-	}
-	if len(rec.wants) != 1 || rec.wants[0].Pid != 9800502 {
-		t.Fatalf("wants %+v, want the process the session recorded", rec.wants)
-	}
-}
-
-// A launch process that still runs is the pane's process, so it stays the one to prove.
-func TestAgentStopKeepsALiveLaunchProcess(t *testing.T) {
-	s, rec, dir, ws := stopRig(t)
-	at := time.Unix(1000, 0)
-	if _, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.DispatcherPID = 9800503
-		cur.DispatcherStart = at.Unix()
-	}); err != nil {
-		t.Fatal(err)
-	}
-	useFakeProcs(t, map[int]fakeProc{
-		9800503: {ppid: 1, command: "codex", start: lstart(at)},
-		9800504: {ppid: 1, command: "codex", start: lstart(at)},
-	})
-	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "harness-pid"), `{"pid":9800504,"start":`+strconv.FormatInt(at.Unix(), 10)+`}`+"\n")
-	if r := s.handle(wire.Request{Cmd: "agentstop", Parts: map[string]string{"session": "1"}}); !r.OK {
-		t.Fatalf("stop: %+v", r)
-	}
-	if len(rec.wants) != 1 || rec.wants[0].Pid != 9800503 {
-		t.Fatalf("wants %+v, want the live launch process", rec.wants)
+	codex := fakeProc{ppid: 1, command: "codex", start: lstart(at)}
+	for name, tc := range map[string]struct {
+		procs map[int]fakeProc
+		want  int
+	}{
+		"the launch process is gone":  {map[int]fakeProc{9800502: codex}, 9800502},
+		"the launch process runs yet": {map[int]fakeProc{9800501: codex, 9800502: codex}, 9800501},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, rec, dir, ws := stopRig(t)
+			if _, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
+				cur.DispatcherPID = 9800501
+				cur.DispatcherStart = at.Unix()
+			}); err != nil {
+				t.Fatal(err)
+			}
+			useFakeProcs(t, tc.procs)
+			statedir.WriteFile(filepath.Join(dir, "sessions", "1", "harness-pid"), `{"pid":9800502,"start":`+strconv.FormatInt(at.Unix(), 10)+`}`+"\n")
+			if r := s.handle(wire.Request{Cmd: "agentstop", Parts: map[string]string{"session": "1"}}); !r.OK {
+				t.Fatalf("stop: %+v", r)
+			}
+			if len(rec.wants) != 1 || rec.wants[0].Pid != tc.want {
+				t.Fatalf("wants %+v, want process %d", rec.wants, tc.want)
+			}
+		})
 	}
 }
 
