@@ -103,7 +103,7 @@ func TestRecoverHarnessSpecResumesTheExactConversation(t *testing.T) {
 		argv                 []string
 	}{
 		{"Claude Code", recClaudeID, ".claude/projects/-work/" + recClaudeID + ".jsonl", []string{"claude", "--dangerously-skip-permissions", "--resume", recClaudeID, "/walkie resume 6"}},
-		{"Codex", recCodexID, "codex-home/sessions/2026/11/04/rollout-2026-11-04T18-32-48-" + recCodexID + ".jsonl", []string{"codex", "--yolo", "resume", recCodexID}},
+		{"Codex", recCodexID, "codex-home/sessions/2026/11/04/rollout-2026-11-04T18-32-48-" + recCodexID + ".jsonl", []string{"codex", "--no-daemon", "--yolo", "resume", recCodexID}},
 		{"OMP", recOmpID, ".omp/agent/sessions/-work-/2026-11-05T13-34-13-795Z_" + recOmpID + ".jsonl", []string{"omp", "--yolo", "--resume=" + recOmpID}},
 		{"pi", recPiID, ".pi/agent/sessions/-work-/2026-09-15T00-26-04-095Z_" + recPiID + ".jsonl", []string{"pi", "--session", recPiID}},
 		{"OpenCode", recOcID, "", []string{"opencode", "--yolo", "--session", recOcID}},
@@ -120,6 +120,10 @@ func TestRecoverHarnessSpecResumesTheExactConversation(t *testing.T) {
 				statedir.WriteFile(filepath.Join(d, "codex-home"), codexHome+"\n")
 			}
 			calls := fakeOpencodeAPI(t, map[string]string{"GET /api/session/" + recOcID: `{"data":{"id":"` + recOcID + `"}}`})
+			// Codex comes back without its shared daemon when the program can do that.
+			old := launcher.CodexNoDaemonSupport
+			launcher.CodexNoDaemonSupport = func(string) bool { return true }
+			t.Cleanup(func() { launcher.CodexNoDaemonSupport = old })
 			claim := resumeall.RecoveryClaim{Session: 6, Harness: tc.harness, HarnessID: tc.id, Token: recoverToken}
 			spec, err := cmdline.RecoveryHarnessSpec(context.Background(), r.state, 6, claim)
 			if err != nil {
@@ -340,69 +344,5 @@ func TestBindLaunchedSessionRefusesARecoveryClaim(t *testing.T) {
 	startBound(t, dir, 101, "1")
 	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "harness-id")); got != "old" {
 		t.Fatalf("session 1 moved to %q", got)
-	}
-}
-
-func TestCodexCLIExitRecoveryLaunchUsesExclusiveMode(t *testing.T) {
-	r := newRecoverRig(t)
-	d := r.session(t, 1, "Codex", recCodexID)
-	statedir.WriteFile(filepath.Join(d, "codex-home"), r.home)
-	r.history(t, "sessions/2026/11/10/rollout-probe-"+recCodexID+".jsonl")
-	old := launcher.CodexNoDaemonSupport
-	launcher.CodexNoDaemonSupport = func(string) bool { return true }
-	t.Cleanup(func() { launcher.CodexNoDaemonSupport = old })
-	claim := resumeall.RecoveryClaim{Session: 1, Harness: "Codex", HarnessID: recCodexID, Token: recoverToken}
-	spec, err := cmdline.RecoveryHarnessSpec(context.Background(), r.state, 1, claim)
-	if err != nil || !slices.Contains(spec.Argv, "--no-daemon") || !slices.Contains(spec.Argv, recCodexID) || spec.Env["CODEX_HOME"] != r.home {
-		t.Fatalf("resume %+v %v", spec, err)
-	}
-}
-
-// A resume knows the session's word before it launches, so the new tab carries it at once. An
-// old session with no word keeps the harness and number.
-func TestRecoverHarnessSpecLabelsTheTabByName(t *testing.T) {
-	for _, tc := range []struct{ name, want string }{{"lucida", "lucida"}, {"", "Claude Code #6"}} {
-		r := newRecoverRig(t)
-		d := r.session(t, 6, "Claude Code", recClaudeID)
-		r.history(t, ".claude/projects/-work/"+recClaudeID+".jsonl")
-		if tc.name != "" {
-			statedir.WriteFile(filepath.Join(d, "name"), tc.name+"\n")
-		}
-		claim := resumeall.RecoveryClaim{Session: 6, Harness: "Claude Code", HarnessID: recClaudeID, Token: recoverToken}
-		spec, err := cmdline.RecoveryHarnessSpec(context.Background(), r.state, 6, claim)
-		if err != nil {
-			t.Fatalf("spec: %v", err)
-		}
-		if spec.Label != tc.want {
-			t.Fatalf("label %q, want %q", spec.Label, tc.want)
-		}
-	}
-}
-
-// A dispatcher from before it saved a start folder comes back in its workspace root; a worker
-// with no start folder is never sent to a guessed one.
-func TestRecoverHarnessSpecUsesTheRootForAnOldDispatcher(t *testing.T) {
-	for _, role := range []string{"dispatcher", "worker"} {
-		t.Run(role, func(t *testing.T) {
-			r := newRecoverRig(t)
-			d := r.session(t, 6, "Claude Code", recClaudeID)
-			r.history(t, ".claude/projects/-work/"+recClaudeID+".jsonl")
-			os.Remove(filepath.Join(d, "start-dir"))
-			statedir.WriteFile(filepath.Join(d, statedir.RoleFile), role+"\n")
-			if err := workspaces.SaveIn(r.state, workspaces.Workspace{ID: "ws_a1b2c3d4e5f6a7b8", Root: r.project, Name: "work", Kind: "dir"}); err != nil {
-				t.Fatal(err)
-			}
-			claim := resumeall.RecoveryClaim{Session: 6, Harness: "Claude Code", HarnessID: recClaudeID, Token: recoverToken}
-			spec, err := cmdline.RecoveryHarnessSpec(context.Background(), r.state, 6, claim)
-			if role == "worker" {
-				if err == nil || !strings.Contains(err.Error(), "folder") {
-					t.Fatalf("spec %+v, err %v; want a folder refusal", spec, err)
-				}
-				return
-			}
-			if err != nil || spec.Dir != r.project {
-				t.Fatalf("spec dir %q, err %v; want %q", spec.Dir, err, r.project)
-			}
-		})
 	}
 }

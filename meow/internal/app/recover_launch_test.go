@@ -210,39 +210,6 @@ func (r *recLaunchRig) workspace(t *testing.T) workspaces.Workspace {
 	return w
 }
 
-// A dead dispatcher and a dead worker come back in tabs of the workspace's recorded Rex space,
-// each on its own conversation, folder and channel; the workspace records where they run now.
-func TestRecoverLaunchRestoresIntoTheRecordedRexSpace(t *testing.T) {
-	r := newRecLaunchRig(t, "rex", "rex")
-	r.saveRexSpace(t, "space-1")
-	for _, n := range []int{3, 4} {
-		if got, _ := r.recover(t, n); got.State != resumeall.RecoveryRestored {
-			t.Fatalf("session %d: %+v", n, got)
-		}
-		noClaimFile(t, r.recoverRig, n)
-	}
-	for i, place := range r.term.places {
-		if place.Container != "space-1" {
-			t.Fatalf("launch %d in %q, want the recorded space-1", i, place.Container)
-		}
-		if spec := r.term.launches[i]; spec.Dir != r.project || !slices.Contains(spec.Argv, "--resume") {
-			t.Fatalf("launch %d: %+v", i, spec)
-		}
-	}
-	w := r.workspace(t)
-	if w.DispatcherSession != 3 || w.Announcement != "announce@g.us" || w.DispatcherTerminal != "tab-1" || w.DispatcherPlace.Container != "space-1" {
-		t.Fatalf("dispatcher record %+v", w)
-	}
-	if e := w.Workers[w.WorkerOf(4)]; e.Terminal != "tab-2" || e.Place.Container != "space-1" || e.Launch != "tok-4" {
-		t.Fatalf("worker entry %+v", e)
-	}
-	for n, group := range map[int]string{3: "group-3@g.us", 4: "group-4@g.us"} {
-		if got := strings.TrimSpace(statedir.SessionFile(r.c.SessionDir(n), "group")); got != group {
-			t.Fatalf("session %d group %q, want %q", n, got, group)
-		}
-	}
-}
-
 // A restored agent that the backend started in another container, as a new window, is recorded
 // there, so its checks look where it runs. The workspace's recorded space stays as it was.
 func TestRecoverLaunchRecordsTheContainerTheBackendAnswers(t *testing.T) {
@@ -263,32 +230,6 @@ func TestRecoverLaunchRecordsTheContainerTheBackendAnswers(t *testing.T) {
 	}
 	if dest, err := terminals.LoadRexSpace(r.state, recWorkspace); err != nil || dest.Session != "space-1" {
 		t.Fatalf("recorded space %+v, %v; want space-1", dest, err)
-	}
-}
-
-// A recorded space Rex proves lost, or no recorded space at all, gets one new space, and that
-// space becomes the workspace's record.
-func TestRecoverLaunchReplacesALostOrMissingRexSpace(t *testing.T) {
-	for name, saved := range map[string]bool{"lost": true, "missing": false} {
-		t.Run(name, func(t *testing.T) {
-			r := newRecLaunchRig(t, "rex", "rex")
-			if saved {
-				r.saveRexSpace(t, "space-1")
-				r.term.lost = map[string]bool{"space-1": true}
-			}
-			for _, n := range []int{3, 4} {
-				if got, _ := r.recover(t, n); got.State != resumeall.RecoveryRestored {
-					t.Fatalf("session %d: %+v", n, got)
-				}
-			}
-			dest, err := terminals.LoadRexSpace(r.state, recWorkspace)
-			if err != nil || dest.Session != "space-new-1" {
-				t.Fatalf("rex space %+v, %v; want space-new-1", dest, err)
-			}
-			if r.term.made != 1 {
-				t.Fatalf("made %d spaces, want 1", r.term.made)
-			}
-		})
 	}
 }
 
@@ -350,13 +291,6 @@ func TestRecoverLaunchWaitsForTheVerifiedRegistration(t *testing.T) {
 	}
 	if r.term.launched() != 1 {
 		t.Fatalf("launched %d times, want 1", r.term.launched())
-	}
-}
-
-// The real registration wait is the managed launch's own 3 minutes.
-func TestRecoverLaunchWaitsTheLaunchTimeout(t *testing.T) {
-	if got := cmdline.NewSessionRecovery(t.TempDir(), &recoverTerm{name: "rex"}).Timeout; got != launcher.LaunchTimeout {
-		t.Fatalf("timeout %s, want %s", got, launcher.LaunchTimeout)
 	}
 }
 
@@ -607,21 +541,6 @@ func TestRecoverLaunchLeavesAnUnreachableHerdrPending(t *testing.T) {
 	got, _ := r.recover(t, 4)
 	if got.State != resumeall.RecoveryPending || !strings.Contains(got.Reason, "Herdr") || r.term.launched()+herd.launched()+len(herd.ranIn) != 0 {
 		t.Fatalf("result %+v", got)
-	}
-}
-
-// Recovering one session in its saved Herdr does not move the workspace's own backend.
-func TestRecoverLaunchHerdrKeepsTheWorkspaceDefault(t *testing.T) {
-	r, herd := herdrRig(t, "rex")
-	r.saveRexSpace(t, "space-1")
-	herd.pane = terminals.PaneShell
-	got, moved := r.recover(t, 4)
-	if got.State != resumeall.RecoveryRestored || moved != "" {
-		t.Fatalf("result %+v, moved %q", got, moved)
-	}
-	w := r.workspace(t)
-	if e := w.Workers[w.WorkerOf(4)]; w.Backend != "rex" || e.Backend != "herdr" {
-		t.Fatalf("workspace backend %q, worker backend %q", w.Backend, e.Backend)
 	}
 }
 

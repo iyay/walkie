@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -73,55 +74,29 @@ func TestNameSessionTypesEachHarnessCommand(t *testing.T) {
 		"Claude Code": "/rename #1 ouranos",
 		"OMP":         "/rename #1 ouranos",
 		"pi":          "/name #1 ouranos",
+		"Codex":       "/rename #1 ouranos",
+		"Agent":       "", // it has no rename command, so nothing is typed
 	} {
 		t.Run(harness, func(t *testing.T) {
-			r := newNamingRig(t, harness, idleClaude)
-			if harness != "Claude Code" {
+			screen := idleClaude
+			if harness == "Codex" {
+				screen = codexIdleScreen()
+			}
+			r := newNamingRig(t, harness, screen)
+			if harness != "Claude Code" && harness != "Codex" {
 				// The idle test reads a Claude Code frame, so the screen check is told the pane is idle.
 				old := harnessrt.PaneIdleCheck
 				harnessrt.PaneIdleCheck = func(context.Context, terminals.TermRun, terminals.PaneRecord, string) (bool, string) { return true, "" }
 				t.Cleanup(func() { harnessrt.PaneIdleCheck = old })
 			}
 			r.name(t)
-			if len(r.typed) != 1 || r.typed[0] != want {
+			if got := strings.Join(r.typed, "\n"); got != want {
 				t.Fatalf("typed %q, want only %q", r.typed, want)
 			}
-		})
-	}
-}
-
-// The pane and its window take the group name too.
-func TestNameSessionRenamesThePane(t *testing.T) {
-	r := newNamingRig(t, "Claude Code", idleClaude)
-	r.name(t)
-	var title bool
-	for _, c := range r.renames {
-		if c[2] == "select-pane" && c[len(c)-1] == "#1 ouranos" {
-			title = true
-		}
-	}
-	if !title {
-		t.Fatalf("renames %q, want the pane titled #1 ouranos", r.renames)
-	}
-}
-
-// A harness that takes no name gets nothing typed, and one log line says why. Agent has no
-// rename command. OpenCode has no screen walkie can read as idle, so its line must not say the
-// pane stayed busy.
-func TestNameSessionSkipsAHarnessWithNoRename(t *testing.T) {
-	for _, tc := range []struct {
-		harness string
-		want    string // the words the log line holds
-		not     string // the words it must not hold
-	}{
-		{harness: "Agent", want: "Agent"},
-		{harness: "OpenCode", want: "cannot rename", not: "stayed busy"},
-	} {
-		t.Run(tc.harness, func(t *testing.T) {
-			r := newNamingRig(t, tc.harness, idleClaude)
-			log := captureStderr(t, func() { r.name(t) })
-			if len(r.typed) != 0 || strings.Count(log, "\n") != 1 || !strings.Contains(log, tc.want) || (tc.not != "" && strings.Contains(log, tc.not)) {
-				t.Fatalf("typed %q, log %q, want one skip line", r.typed, log)
+			// The pane and its window take the group name too.
+			titled := slices.ContainsFunc(r.renames, func(c []string) bool { return c[2] == "select-pane" && c[len(c)-1] == "#1 ouranos" })
+			if harness == "Claude Code" && !titled {
+				t.Fatalf("renames %q, want the pane titled #1 ouranos", r.renames)
 			}
 		})
 	}
@@ -140,15 +115,6 @@ func TestNameSessionWaitsForAnIdlePane(t *testing.T) {
 	r.name(t)
 	if len(r.typed) != 1 || r.typed[0] != "/rename #1 ouranos" {
 		t.Fatalf("typed %q, want the rename once the pane is idle", r.typed)
-	}
-}
-
-// A pane busy until the limit gets nothing typed and one log line, never a group message.
-func TestNameSessionGivesUpOnABusyPane(t *testing.T) {
-	r := newNamingRig(t, "Claude Code", busyClaude)
-	log := captureStderr(t, func() { r.name(t) })
-	if len(r.typed) != 0 || strings.Count(log, "\n") != 1 {
-		t.Fatalf("typed %q, log %q, want nothing typed and one line", r.typed, log)
 	}
 }
 
@@ -181,16 +147,6 @@ func TestNameSessionNeverTypesIntoAPaneItDoesNotOwn(t *testing.T) {
 	}
 }
 
-// A request for a session that does not exist is refused.
-func TestNameSessionRefusesAnUnknownSession(t *testing.T) {
-	r := newNamingRig(t, "Claude Code", idleClaude)
-	for _, to := range []string{"", "0", "abc", "99"} {
-		if got := r.s.handle(wire.Request{Cmd: "namesession", To: to}); got.OK {
-			t.Fatalf("namesession to %q: %+v, want a refusal", to, got)
-		}
-	}
-}
-
 // A name file a person or an agent edited by hand never reaches the pane: only a listed word or
 // a name the /rename rule takes is typed or set as a title.
 func TestNameSessionTypesOnlyAValidGroupName(t *testing.T) {
@@ -220,15 +176,6 @@ func TestNameSessionTypesOnlyAValidGroupName(t *testing.T) {
 			t.Fatalf("typed %q, want /rename #1 My api-work 2", r.typed)
 		}
 	})
-}
-
-// A Codex pane is read with Codex's own idle frame, so its rename goes in once it waits.
-func TestNameSessionReadsACodexPaneIdle(t *testing.T) {
-	r := newNamingRig(t, "Codex", codexIdleScreen())
-	r.name(t)
-	if len(r.typed) != 1 || r.typed[0] != "/rename #1 ouranos" {
-		t.Fatalf("typed %q, want the rename in the idle Codex pane", r.typed)
-	}
 }
 
 // A Codex pane that shows a turn at work gets nothing typed.

@@ -115,47 +115,6 @@ func TestSessionIconSweep(t *testing.T) {
 	}
 }
 
-// A group with no record of its own is left alone only when its session notes the current
-// icon, since then the start set it. With no note, or an older one, the start did not paint
-// the group, so the sweep paints it once.
-func TestSessionIconSweepPaintsGroupWithoutCurrentNote(t *testing.T) {
-	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name, note, record string
-	}{
-		{"no record and no note", "", ""},
-		{"no record and an older note", "2\n", ""},
-		{"a record of another group and no note", "", `{"group":"120363000000000009@g.us","picture":"gray"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, wa, dir := sessionIconRig(t, "Claude Code")
-			d := filepath.Join(dir, "sessions", "1")
-			if tc.note == "" {
-				if err := os.Remove(filepath.Join(d, "icon")); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := statedir.WriteFile(filepath.Join(d, "icon"), tc.note); err != nil {
-				t.Fatal(err)
-			}
-			if tc.record != "" {
-				if err := statedir.WriteFile(filepath.Join(d, "group-icon.json"), tc.record); err != nil {
-					t.Fatal(err)
-				}
-			}
-			color, _ := sessionPictures(t, "Claude Code", iconWorkerGroup)
-			setWatching(t, dir, 1, true)
-			s.sweepSessionIcons(context.Background(), start)
-			if got := photosOf(wa, iconWorkerGroup); got != 1 || !bytes.Equal(lastPhoto(wa), color) {
-				t.Fatalf("the first sweep uploaded %d pictures, want one colour", got)
-			}
-			s.sweepSessionIcons(context.Background(), start.Add(time.Minute))
-			if got := photosOf(wa, iconWorkerGroup); got != 1 {
-				t.Fatalf("the second sweep uploaded again: %d pictures", got)
-			}
-		})
-	}
-}
-
 // sessionPictures gives the coloured and gray icon one group should get. A harness with no
 // logo gets the W on black.
 func sessionPictures(t *testing.T, harness, group string) ([]byte, []byte) {

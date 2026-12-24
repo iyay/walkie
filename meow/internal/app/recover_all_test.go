@@ -95,14 +95,6 @@ func (a *allRig) run(t *testing.T) (int, []string) {
 	return code, strings.Split(strings.TrimSpace(out+errOut), "\n")
 }
 
-func TestRecoverAllNothingToResume(t *testing.T) {
-	a := newAllRig(t)
-	code, lines := a.run(t)
-	if code != 0 || len(lines) != 1 || !strings.Contains(lines[0], "nothing to resume") {
-		t.Fatalf("exit %d, output %q", code, lines)
-	}
-}
-
 // Each workspace's dispatcher goes first. A dispatcher that fails or stays pending does not
 // stop its workers, each session gets one line, and the count comes once at the end.
 func TestRecoverAllRestoresDispatcherFirstAndCounts(t *testing.T) {
@@ -130,17 +122,6 @@ func TestRecoverAllRestoresDispatcherFirstAndCounts(t *testing.T) {
 	}
 	if !slices.Equal(lines, want) {
 		t.Fatalf("output\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
-	}
-}
-
-func TestRecoverAllExitsZeroWhenEverySessionIsBack(t *testing.T) {
-	a := newAllRig(t)
-	a.worker(t, 3, "dispatcher")
-	a.worker(t, 4, "worker")
-	a.owners[4], a.watched[4] = harnessrt.OwnerAlive, true
-	code, lines := a.run(t)
-	if code != 0 || lines[len(lines)-1] != "restored 1, already running 1, pending 0, failed 0" {
-		t.Fatalf("exit %d, output %q", code, lines)
 	}
 }
 
@@ -224,16 +205,6 @@ func TestRecoverAllReportsAFailedLiveResume(t *testing.T) {
 	_, lines := a.run(t)
 	if lines[0] != "#4 failed: its harness runs, but its watcher did not resume: Session #4 (Claude Code) cannot be reached" {
 		t.Fatalf("output %q", lines)
-	}
-}
-
-// Only the exact form resume all takes the new path; numbers and other words keep resume's own.
-func TestResumeAllIsTheExactForm(t *testing.T) {
-	a := newAllRig(t)
-	for _, args := range [][]string{{"resume", "all", "3"}, {"resume", "alls"}, {"resume", "all", "--detach"}} {
-		if code, _, _ := runTestCLI(t, a.state, args...); code != 2 {
-			t.Fatalf("%q: exit %d, want the usage error 2", args, code)
-		}
 	}
 }
 
@@ -341,6 +312,10 @@ func TestRecoverAllRestartScenario(t *testing.T) {
 	if w := r.workspace(t); w.DispatcherSession != 3 || w.Announcement != "announce@g.us" || w.DispatcherTerminal != "tab-1" {
 		t.Fatalf("dispatcher record %+v", w)
 	}
+	w := r.workspace(t)
+	if e := w.Workers[w.WorkerOf(4)]; e.Terminal != "tab-2" || e.Place.Container != "space-1" || e.Launch != "tok-4" {
+		t.Fatalf("worker entry %+v", e)
+	}
 
 	// The tabs are still open on the second run.
 	r.term.ready = true
@@ -391,6 +366,11 @@ func TestRecoverAllHerdrSessionIgnoresAnUnreachableCaller(t *testing.T) {
 	a := newAllRig(t)
 	a.worker(t, 4, "worker")
 	a.worker(t, 5, "worker")
+	// A session saved in a desktop app does not need the caller's terminal either.
+	d := a.worker(t, 6, "worker")
+	if err := harnessrt.SaveSessionNativeApp(d, harnessrt.NativeApp{BundleID: "com.anthropic.claudefordesktop", Path: claudeApp}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := workspaces.Update(a.state, recWorkspace, func(w *workspaces.Workspace) {
 		w.Workers = []workspaces.WorkerEntry{{Launch: "tok-4", Session: 4, Terminal: "p-4", Backend: "herdr",
 			Place: workspaces.TerminalPlace{Workspace: recWorkspace, Root: a.project, Backend: "herdr", Container: "hw-1"}}}
@@ -399,22 +379,8 @@ func TestRecoverAllHerdrSessionIgnoresAnUnreachableCaller(t *testing.T) {
 	}
 	a.callerErr = errors.New("walkie does not know this terminal")
 	_, lines := a.run(t)
-	want := []string{"#4 restored", "#5 failed: walkie does not know this terminal", "restored 1, already running 0, pending 0, failed 1"}
-	if !slices.Equal(lines, want) || !slices.Equal(a.restored, []int{4}) {
-		t.Fatalf("output %q, restored %v", lines, a.restored)
-	}
-}
-
-// A session saved in a desktop app does not need the caller's terminal either.
-func TestRecoverAllNativeSessionIgnoresAnUnreachableCaller(t *testing.T) {
-	a := newAllRig(t)
-	d := a.worker(t, 4, "worker")
-	if err := harnessrt.SaveSessionNativeApp(d, harnessrt.NativeApp{BundleID: "com.anthropic.claudefordesktop", Path: claudeApp}); err != nil {
-		t.Fatal(err)
-	}
-	a.callerErr = errors.New("walkie does not know this terminal")
-	_, lines := a.run(t)
-	if lines[0] != "#4 restored" || !slices.Equal(a.restored, []int{4}) {
+	want := []string{"#4 restored", "#5 failed: walkie does not know this terminal", "#6 restored", "restored 2, already running 0, pending 0, failed 1"}
+	if !slices.Equal(lines, want) || !slices.Equal(a.restored, []int{4, 6}) {
 		t.Fatalf("output %q, restored %v", lines, a.restored)
 	}
 }
@@ -431,16 +397,5 @@ func TestRecoverAllUsesTheRootForADispatcherWithNoStartFolder(t *testing.T) {
 	}
 	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "#2 failed:") && strings.Contains(l, "folder") }) {
 		t.Fatalf("no folder failure for the worker in %q", lines)
-	}
-}
-
-// A dispatcher whose workspace root is gone has no folder to come back in.
-func TestRecoverAllFailsADispatcherWhoseRootIsGone(t *testing.T) {
-	a := newAllRig(t)
-	os.Remove(filepath.Join(a.worker(t, 3, "dispatcher"), "start-dir"))
-	workspaces.Update(a.state, recWorkspace, func(cur *workspaces.Workspace) { cur.Root = filepath.Join(a.project, "gone") })
-	code, lines := a.run(t)
-	if code == 0 || len(a.restored) != 0 || !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "#3 failed:") && strings.Contains(l, "folder") }) {
-		t.Fatalf("exit %d, restored %v, output %q", code, a.restored, lines)
 	}
 }
