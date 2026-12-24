@@ -64,4 +64,10 @@ func TestPauseNoticeComesBackAfterAResumeAndANewPause(t *testing.T) {
 	if got := sentTo(wa, g, pauseNoticeText); got != 0 {
 		t.Fatalf("sent %q, want no pause notice for the resume word", wa.sent)
 	}
+	// Only an order gets the notice. A status question is queued and gets none.
+	s, wa, dir, g = pauseRig(t, "stop")
+	s.onMessage(wire.InMsg{Chat: g, ID: "X1", Text: "?"})
+	if q := readQueue(t, dir, 1); len(q) != 1 || q[0].Kind != "STATUS" || sentTo(wa, g, pauseNoticeText) != 0 {
+		t.Fatalf("queue %+v, sent %q, want a queued question and no pause notice", q, wa.sent)
+	}
 }
