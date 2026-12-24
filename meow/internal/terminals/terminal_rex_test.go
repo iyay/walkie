@@ -218,30 +218,30 @@ func TestRexRenameNamesTheWindowWhenNoOtherSessionSharesIt(t *testing.T) {
 		blocks     string
 		others     []PaneRecord
 		wantWindow bool
-		// lsFails is true when Rex cannot list the windows' blocks.
-		lsFails bool
+		// failing is the Rex call that errors, so the window is unknown.
+		failing string
 	}{
-		{"a lone block", "block:7\n", nil, true, false},
-		{"next to a plain shell", "block:7\nblock:9\n", []PaneRecord{other}, true, false},
-		{"next to another session's block", "block:7\nblock:8\n", []PaneRecord{other}, false, false},
-		{"the blocks cannot be listed", "", nil, false, true},
+		{"a lone block", "block:7\n", nil, true, ""},
+		{"next to a plain shell", "block:7\nblock:9\n", []PaneRecord{other}, true, ""},
+		{"next to another session's block", "block:7\nblock:8\n", []PaneRecord{other}, false, ""},
+		{"the blocks cannot be listed", "", nil, false, "ls"},
+		{"the window cannot be read", "", nil, false, "inspect"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			run := &cannedRun{answer: func(argv []string) (string, error) {
 				switch {
+				case c.failing != "" && slices.Contains(argv, c.failing):
+					return "", errors.New("exit status 1")
 				case slices.Contains(argv, "inspect"):
 					return `{"block":{"block_id":"block:7","window_id":"` + window + `"}}`, nil
 				case slices.Contains(argv, "ls"):
-					if c.lsFails {
-						return "", errors.New("exit status 1")
-					}
 					return c.blocks, nil
 				}
 				return "", nil
 			}}
 			// The error comes back, so the caller logs it.
-			if err := RenameTab(context.Background(), run.run, own, "#4 ouranos", c.others); (err != nil) != c.lsFails {
+			if err := RenameTab(context.Background(), run.run, own, "#4 ouranos", c.others); (err != nil) != (c.failing != "") {
 				t.Fatalf("rename: %v", err)
 			}
 			if !slices.ContainsFunc(run.calls, func(a []string) bool {
