@@ -139,8 +139,9 @@ func TestLidHoldLeavesSleepDisabledSetByTheUser(t *testing.T) {
 	if got := ReadLidReason(f.dir); got != "not held: SleepDisabled set outside walkie" {
 		t.Fatalf("reason %q", got)
 	}
-	// Ending the want later still runs nothing, since walkie never set it.
+	// Ending the want later, or stopping the daemon, still runs nothing, since walkie never set it.
 	f.holder.Reconcile(f.dir, false)
+	f.holder.Stop(f.dir)
 	if len(f.pmsetCalls) != 0 {
 		t.Fatalf("pmset calls %v, want none", f.pmsetCalls)
 	}

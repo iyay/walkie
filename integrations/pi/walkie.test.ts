@@ -22,6 +22,7 @@ exit 0
 
 let dir: string
 let oldPath: string | undefined
+let oldRecover: string | undefined
 
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "walkie-pi-test-"))
@@ -31,23 +32,28 @@ beforeEach(() => {
 	oldPath = process.env.PATH
 	process.env.PATH = `${join(dir, "bin")}:/usr/bin:/bin`
 	process.env.WALKIE_FAKE_DIR = dir
+	// A recovery sets this in the agent that runs the tests, and the plugin would act on it.
+	oldRecover = process.env.WALKIE_RECOVER
+	delete process.env.WALKIE_RECOVER
 })
 
 afterEach(async () => {
 	await Bun.sleep(20)
 	process.env.PATH = oldPath
 	delete process.env.WALKIE_FAKE_DIR
+	if (oldRecover === undefined) delete process.env.WALKIE_RECOVER
+	else process.env.WALKIE_RECOVER = oldRecover
 	rmSync(dir, { recursive: true, force: true })
 })
 
 function calls(): string[] {
 	const file = join(dir, "calls.log")
-	return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : []
+	return existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1) : []
 }
 
 function events(): any[] {
 	const file = join(dir, "events.log")
-	return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []
+	return existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).map((l) => JSON.parse(l)) : []
 }
 
 async function until(cond: () => boolean, ms = 4000) {

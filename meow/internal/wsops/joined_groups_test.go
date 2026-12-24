@@ -2,6 +2,7 @@ package wsops
 
 import (
 	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -61,6 +62,11 @@ func TestAfterConnectDropsGoneGroupsOnlyWhenWhatsAppCanList(t *testing.T) {
 	if ids := parkedIDs(t, dir); len(ids) != 1 || ids[0] != "p2@g.us" {
 		t.Fatalf("parked after a connect: %v", ids)
 	}
+	// The list was copied before the gone group left it.
+	copies, _ := filepath.Glob(filepath.Join(dir, "backup-*-gone", parking.ParkedGroupsFile))
+	if len(copies) != 1 {
+		t.Fatalf("copies of the parked list: %v", copies)
+	}
 	for _, wa := range []whatsapp.Service{dirWA{joinedErr: errors.New("offline")}, bareWA{}} {
 		dir = parkedState(t)
 		AfterConnect(wa, dir)
@@ -75,4 +81,8 @@ func TestAfterConnectDropsGoneGroupsOnlyWhenWhatsAppCanList(t *testing.T) {
 	if ids := parkedIDs(t, dir); len(ids) != 1 {
 		t.Fatalf("parked after a waiting repair pass: %v", ids)
 	}
+
+	// A drop of gone groups waits for the one that runs, such as one a delete event began.
+	dir = parkedState(t)
+	waitsForLock(t, &dropGoneMu, func() { AfterConnect(dirWA{joined: map[string]string{"p2@g.us": "free"}}, dir) })
 }

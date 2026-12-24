@@ -185,6 +185,7 @@ func releaseWith(t *testing.T, home, version string) (hook, plugin string) {
 	plugin = "plugin " + version + "\n"
 	for rel, body := range map[string]string{
 		"integrations/claude/walkie-ask-guard.sh":        hook,
+		"integrations/codex/walkie-ask-guard.sh":         hook,
 		"integrations/claude/walkie-watch-guard.sh":      "#!/bin/sh\n# watch guard " + version + "\n",
 		"integrations/claude/walkie-resume-hint.sh":      "#!/bin/sh\n# resume hint " + version + "\n",
 		"integrations/claude/walkie-channel-hint.sh":     "#!/bin/sh\n# channel hint " + version + "\n",

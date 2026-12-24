@@ -137,4 +137,9 @@ func TestGroupCreateCooldownGrowsWithRepeats(t *testing.T) {
 	if until := rateLimitOnce(t, g); until.Sub(*g.clock) != 30*time.Minute {
 		t.Fatalf("a 429 seven days after the last blocks %v, want 30m", until.Sub(*g.clock))
 	}
+	// Just inside the seven days, the run still goes on.
+	g.advance(7*24*time.Hour - time.Minute)
+	if until := rateLimitOnce(t, g); until.Sub(*g.clock) != 2*time.Hour {
+		t.Fatalf("a 429 just under seven days after the last blocks %v, want 2h", until.Sub(*g.clock))
+	}
 }

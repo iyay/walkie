@@ -26,6 +26,21 @@ func silentWaiter(t *testing.T) (*QueueWaiter, net.Conn) {
 	return w, server
 }
 
+// within runs call and fails the test when it is still running after 5 seconds.
+func within(t *testing.T, stuck string, call func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		call()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal(stuck)
+	}
+}
+
 func TestWaitItemsEndsOnKeepaliveGap(t *testing.T) {
 	old := WatchSilenceAfter
 	WatchSilenceAfter = 80 * time.Millisecond
@@ -33,21 +48,15 @@ func TestWaitItemsEndsOnKeepaliveGap(t *testing.T) {
 	w, _ := silentWaiter(t)
 	c := &clienv.Env{Dir: t.TempDir()}
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := WaitItems(c, context.Background(), w, 1, false)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrNoAnswer) {
-			t.Fatalf("WaitItems error = %v, want watching.ErrNoAnswer", err)
-		}
-		if !IsWalkieSideFailure(err) {
-			t.Fatalf("WaitItems error %v would not be retried", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("WaitItems still blocked on a silent daemon")
+	var err error
+	within(t, "WaitItems still blocked on a silent daemon", func() {
+		_, err = WaitItems(c, context.Background(), w, 1, false)
+	})
+	if !errors.Is(err, ErrNoAnswer) {
+		t.Fatalf("WaitItems error = %v, want watching.ErrNoAnswer", err)
+	}
+	if !IsWalkieSideFailure(err) {
+		t.Fatalf("WaitItems error %v would not be retried", err)
 	}
 
 	t.Run("an ack on a silent daemon ends", func(t *testing.T) {
@@ -56,15 +65,10 @@ func TestWaitItemsEndsOnKeepaliveGap(t *testing.T) {
 		t.Cleanup(func() { WatchAckWait = old })
 		w, _ := silentWaiter(t)
 
-		done := make(chan error, 1)
-		go func() { done <- w.Ack() }()
-		select {
-		case err := <-done:
-			if !errors.Is(err, ErrNoAnswer) {
-				t.Fatalf("ack error = %v, want watching.ErrNoAnswer", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("ack still blocked on a silent daemon")
+		var err error
+		within(t, "ack still blocked on a silent daemon", func() { err = w.Ack() })
+		if !errors.Is(err, ErrNoAnswer) {
+			t.Fatalf("ack error = %v, want watching.ErrNoAnswer", err)
 		}
 	})
 
@@ -83,23 +87,16 @@ func TestWaitItemsEndsOnKeepaliveGap(t *testing.T) {
 			}
 			enc.Encode(daemonapi.Response{OK: true, Items: []delivery.Routed{{ID: "m1"}}})
 		}()
-		done := make(chan error, 1)
 		var got []delivery.Routed
-		go func() {
-			var err error
+		var err error
+		within(t, "WaitItems never returned", func() {
 			got, err = WaitItems(c, context.Background(), w, 1, false)
-			done <- err
-		}()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("WaitItems error = %v, want the item", err)
-			}
-			if len(got) != 1 || got[0].ID != "m1" {
-				t.Fatalf("items = %+v, want m1", got)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("WaitItems never returned")
+		})
+		if err != nil {
+			t.Fatalf("WaitItems error = %v, want the item", err)
+		}
+		if len(got) != 1 || got[0].ID != "m1" {
+			t.Fatalf("items = %+v, want m1", got)
 		}
 	})
 }

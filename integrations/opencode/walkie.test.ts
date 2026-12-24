@@ -404,7 +404,7 @@ describe("session reuse", () => {
 
 function stdinLines(): string[] {
 	const file = join(dir, "stdin.log")
-	return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : []
+	return existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1) : []
 }
 
 async function waitFor(done: () => boolean) {
@@ -415,9 +415,9 @@ async function waitFor(done: () => boolean) {
 	}
 }
 
-const failedEvent = (type: string, message = "boom", sessionID: string | null = "ses_abc") => ({
+const failedEvent = (type: string, message = "boom") => ({
 	type: "session.execution.failed",
-	data: { sessionID: sessionID ?? undefined, error: { type, message } },
+	data: { sessionID: "ses_abc", error: { type, message } },
 })
 
 // settle pushes a last good turn for another session and waits for its call. Every event pushed
@@ -430,7 +430,7 @@ async function settle(events: { push: (event: unknown) => void }) {
 
 describe("turn reports", () => {
 	test("a failed turn runs harness-event failed with the id, kind and text on stdin", async () => {
-		const { events } = await setup()
+		const { events, cleanup } = await setup()
 		events.push(failedEvent("provider.rate-limit", "slow down"))
 		await waitFor(() => stdinLines().length === 1)
 		expect(calls()).toEqual(["harness-event --harness OpenCode failed"])
@@ -452,6 +452,9 @@ describe("turn reports", () => {
 		const sent = JSON.parse(stdinLines()[1])
 		expect(sent.text).toHaveLength(4096)
 		expect(sent.kind).toBe("rate_limit")
+		// Cleanup ends the live stream.
+		if (typeof cleanup === "function") cleanup()
+		expect(events.seen.options?.signal?.aborted).toBe(true)
 	})
 
 	test("maps each error type to its kind", async () => {
@@ -555,7 +558,8 @@ const quietEvent = { type: "session.execution.interrupted", data: {} }
 
 describe("event stream drops", () => {
 	test("the wait stops growing at 60 s", async () => {
-		const events = scriptedEvents([...Array.from({ length: 8 }, () => ({})), { events: [quietEvent] }])
+		// One drop is a stream that ends with an error, which must be subscribed again too.
+		const events = scriptedEvents([{}, { throws: true }, ...Array.from({ length: 6 }, () => ({})), { events: [quietEvent] }])
 		const sleeper = fakeSleep()
 		const { cleanup } = await setup({ events, sleep: sleeper.sleep })
 		await letGo(sleeper, 9)
@@ -609,6 +613,8 @@ describe("dispatcher choice", () => {
 		const asked = await tool.execute({ harness: "Codex" }, { sessionID: "ses_abc" })
 		expect(asked.content).toContain("DISPATCHER REPLACE NEEDS CONFIRMATION")
 		expect(asked.content).toContain("replace")
+		// The words above are walkie's own, so this one holds the question the plugin adds.
+		expect(asked.content).toContain("Nothing is changed yet")
 		// Keeping the live dispatcher is a plain start with its own harness, which walkie accepts.
 		rmSync(join(dir, "start.replace"))
 		const kept = await tool.execute({ harness: "OMP" }, { sessionID: "ses_abc" })
@@ -690,11 +696,9 @@ function pushShellCall(
 	events: { push: (event: unknown) => void },
 	id: string,
 	command: unknown,
-	sessionID = "ses_abc",
-	messageID = "msg_1",
 ) {
-	events.push(startedEvent(id, "shell", sessionID, messageID))
-	events.push(toolEvent("session.tool.called", id, { command }, sessionID, messageID))
+	events.push(startedEvent(id, "shell"))
+	events.push(toolEvent("session.tool.called", id, { command }))
 }
 
 // A shell ask that names the tool call it came from, with no metadata of its own.
@@ -729,11 +733,10 @@ function pushShell(
 	events: { push: (event: unknown) => void },
 	command: string,
 	extra: Record<string, unknown> = {},
-	sessionID = "ses_abc",
 ) {
 	const callID = `call_${String(extra.id ?? "per_one")}`
-	events.push(startedEvent(callID, "shell", sessionID))
-	events.push(shellEvent(command, { source: { type: "tool", messageID: "msg_1", id: callID }, ...extra }, sessionID))
+	events.push(startedEvent(callID, "shell"))
+	events.push(shellEvent(command, { source: { type: "tool", messageID: "msg_1", id: callID }, ...extra }))
 }
 
 function guardLines(): Array<Record<string, unknown>> {

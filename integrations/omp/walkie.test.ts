@@ -401,11 +401,17 @@ describe("tool approval notice", () => {
 	test("a watched session tells WhatsApp a tool waits, with the tool on the next line", async () => {
 		writeFileSync(join(dir, "target"), "7\n")
 		const t = setup()
+		// Before the session is watched there is no number to send to.
+		await t.fire("tool_approval_requested", approval)
+		await Bun.sleep(50)
+		expect(sends()).toEqual([])
 		await t.fire("session_start")
 		await until(() => existsSync(join(dir, "pid")))
 		await t.fire("tool_approval_requested", approval)
 		await until(() => sends().length === 1)
 		// The fake logs its arguments on one line per call, so the text's own lines follow it.
+		// The tool line comes last, so wait for it before the log is read.
+		await until(() => readFileSync(join(dir, "calls.log"), "utf8").includes("\n- Tool: bash\n"))
 		const log = readFileSync(join(dir, "calls.log"), "utf8")
 		expect(log).toContain("send 7 --keep-thinking --ask A tool waits for your permission in the terminal.\n\n- Tool: bash\n")
 	})
@@ -426,7 +432,7 @@ describe("harness events", () => {
 	const eventCalls = () => calls().filter((c) => c.startsWith("harness-event "))
 	const events = () => {
 		const file = join(dir, "events.log")
-		return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []
+		return existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).map((l) => JSON.parse(l)) : []
 	}
 
 	test("a retry run that ends in failure sends failed with the final error", async () => {
