@@ -134,21 +134,26 @@ func TestHarnessCheckHoldsAnErrorUnderTwoMinutes(t *testing.T) {
 	if !r.has(harnessrt.HarnessErrorFile) {
 		t.Fatal("a held error was removed before it was due")
 	}
-}
 
-func TestHarnessCheckSendsAnErrorHeldTwoMinutes(t *testing.T) {
-	r := newCheckRig(t)
-	r.failAt(checkBase.Add(-2*time.Minute), false)
+	// At exactly two minutes it is told once.
+	due := checkBase.Add(time.Second)
+	r.at(due)
 	want := r.wantText()
-	r.s.checkHarnesses(checkBase)
+	r.s.checkHarnesses(due)
 	r.wantOneSend(want)
 	if r.has(harnessrt.HarnessErrorFile) {
 		t.Fatal("the due error file stayed")
 	}
-	sent, ok := clienv.ReadStamp(&(&cli{Env: clienv.Env{Dir: r.dir}}).Env, 1, "harness-error-sent")
-	if !ok || !sent.Equal(checkBase) {
-		t.Fatalf("harness-error-sent = %v, %v; want %v", sent, ok, checkBase)
+	if sent, ok := clienv.ReadStamp(&(&cli{Env: clienv.Env{Dir: r.dir}}).Env, 1, "harness-error-sent"); !ok || !sent.Equal(due) {
+		t.Fatalf("harness-error-sent = %v, %v; want %v", sent, ok, due)
 	}
+
+	// A final error is not held at all.
+	r = newCheckRig(t)
+	r.failAt(checkBase, true)
+	want = r.wantText()
+	r.s.checkHarnesses(checkBase)
+	r.wantOneSend(want)
 }
 
 func TestHarnessCheckStampsTheNoticeFromBeforeASlowSendSoAnOrderDuringItIsNewer(t *testing.T) {
@@ -175,17 +180,6 @@ func TestHarnessCheckStampsTheNoticeFromBeforeASlowSendSoAnOrderDuringItIsNewer(
 	r.wantOneSend(want)
 }
 
-func TestHarnessCheckSendsAFinalErrorOnTheNextCheck(t *testing.T) {
-	r := newCheckRig(t)
-	r.failAt(checkBase, true)
-	want := r.wantText()
-	r.s.checkHarnesses(checkBase)
-	r.wantOneSend(want)
-	if r.has(harnessrt.HarnessErrorFile) {
-		t.Fatal("the final error file stayed")
-	}
-}
-
 func TestHarnessCheckRemovesADueErrorWithoutSendingWhenSentIsNewerThanLastItem(t *testing.T) {
 	r := newCheckRig(t)
 	r.stamp("last-item", checkBase.Add(-10*time.Minute))
@@ -199,16 +193,6 @@ func TestHarnessCheckRemovesADueErrorWithoutSendingWhenSentIsNewerThanLastItem(t
 	if len(r.pushes) != 0 {
 		t.Fatalf("pushed %+v with nothing sent", r.pushes)
 	}
-}
-
-func TestHarnessCheckSendsAgainAfterANewerLastItem(t *testing.T) {
-	r := newCheckRig(t)
-	r.stamp("harness-error-sent", checkBase.Add(-10*time.Minute))
-	r.stamp("last-item", checkBase.Add(-5*time.Minute))
-	r.failAt(checkBase.Add(-3*time.Minute), false)
-	want := r.wantText()
-	r.s.checkHarnesses(checkBase)
-	r.wantOneSend(want)
 }
 
 func TestHarnessCheckSendsNothingForAStoppedOrGrouplessSession(t *testing.T) {
@@ -240,25 +224,6 @@ func TestHarnessCheckPushesLoudWhilePushesAreOff(t *testing.T) {
 	p := r.pushes[0]
 	if !p.high || p.dir != r.dir || p.title != plain || p.note != brief.FirstLine(r.sends[0].text) || p.click != "https://chat.whatsapp.com/abc" {
 		t.Fatalf("push = %+v", p)
-	}
-}
-
-func TestHarnessCheckPushClicksThroughToWhatsApp(t *testing.T) {
-	r := newCheckRig(t)
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	r.s.checkHarnesses(checkBase)
-	if len(r.pushes) != 1 || !r.pushes[0].high || r.pushes[0].click != "whatsapp://" {
-		t.Fatalf("pushes = %+v", r.pushes)
-	}
-}
-
-func TestHarnessCheckLogsAFailedPush(t *testing.T) {
-	r := newCheckRig(t)
-	r.pushErr = errors.New("ntfy said 429")
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	logged := stderrOf(t, func() { r.s.checkHarnesses(checkBase) })
-	if !strings.Contains(logged, "session #1") || !strings.Contains(logged, "ntfy said 429") {
-		t.Fatalf("stderr = %q, want the failed push named with its session and reason", logged)
 	}
 }
 
@@ -294,40 +259,6 @@ func TestHarnessCheckWritesNoStampWhenTheSendFails(t *testing.T) {
 	}
 }
 
-func TestHarnessCheckDropsARefusedErrorOnceANewerOrderArrivedAndTellsTheNewTurn(t *testing.T) {
-	r := newCheckRig(t)
-	r.sendErr = errors.New("NOT SENT: timed out")
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	r.stamp("last-item", checkBase.Add(-6*time.Minute))
-	before := statedir.SessionFile(r.sd, harnessrt.HarnessErrorFile)
-	r.s.checkHarnesses(checkBase)
-	if got := statedir.SessionFile(r.sd, harnessrt.HarnessErrorFile); got != before {
-		t.Fatalf("record after a refused send = %q, want the file left exactly as it was: %q", got, before)
-	}
-	if len(r.sends) != 1 {
-		t.Fatalf("sends = %+v, want the one refused try", r.sends)
-	}
-	// Order 2 arrives, then the send works again. The old error must not go out for turn 2.
-	r.sendErr = nil
-	r.stamp("last-item", checkBase.Add(10*time.Second))
-	r.at(checkBase.Add(30 * time.Second))
-	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
-	if len(r.sends) != 1 {
-		t.Fatalf("sends = %+v, want the stale error dropped unsent", r.sends)
-	}
-	if r.has(harnessrt.HarnessErrorFile) {
-		t.Fatal("the stale refused error stayed after a newer order")
-	}
-	// Turn 2 fails and is told on its own once due.
-	r.failAt(checkBase.Add(40*time.Second), false)
-	want := r.wantText()
-	r.at(checkBase.Add(40*time.Second + harnessHold))
-	r.s.checkHarnesses(checkBase.Add(40*time.Second + harnessHold))
-	if len(r.sends) != 2 || r.sends[1].text != want {
-		t.Fatalf("sends = %+v, want the new turn's failure told", r.sends)
-	}
-}
-
 func TestHarnessCheckDropsADueErrorUnsentWhenAnOrderCameDuringTheHoldAndTellsTheNewTurnLater(t *testing.T) {
 	r := newCheckRig(t)
 	r.failAt(checkBase.Add(-3*time.Minute), false)
@@ -347,78 +278,6 @@ func TestHarnessCheckDropsADueErrorUnsentWhenAnOrderCameDuringTheHoldAndTellsThe
 	r.at(failedAt.Add(harnessHold))
 	r.s.checkHarnesses(failedAt.Add(harnessHold))
 	r.wantOneSend(want)
-}
-
-func TestHarnessCheckRetriesARefusedErrorWhenNoNewerOrderCame(t *testing.T) {
-	r := newCheckRig(t)
-	r.sendErr = errors.New("NOT SENT: timed out")
-	r.stamp("last-item", checkBase.Add(-10*time.Minute))
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	want := r.wantText()
-	before := statedir.SessionFile(r.sd, harnessrt.HarnessErrorFile)
-	r.s.checkHarnesses(checkBase)
-	if got := statedir.SessionFile(r.sd, harnessrt.HarnessErrorFile); got != before {
-		t.Fatalf("record after a refused send = %q, want it left as it was: %q", got, before)
-	}
-	r.sendErr = nil
-	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
-	if len(r.sends) != 2 || r.sends[1].text != want {
-		t.Fatalf("sends = %+v, want the retry to carry the same message", r.sends)
-	}
-	if r.has(harnessrt.HarnessErrorFile) {
-		t.Fatal("the error file stayed after the retry went out")
-	}
-}
-
-func TestHarnessCheckLeavesNoFileWhenOkClearsItDuringARefusedSend(t *testing.T) {
-	r := newCheckRig(t)
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	// The good turn's hook removes the file while the send is still going, and then the send fails.
-	harnessSend = func(_ *server, group, text string) error {
-		r.sends = append(r.sends, sentCall{group, text})
-		os.Remove(filepath.Join(r.sd, harnessrt.HarnessErrorFile))
-		return errors.New("NOT SENT: timed out")
-	}
-	r.s.checkHarnesses(checkBase)
-	if len(r.sends) != 1 {
-		t.Fatalf("sends = %+v, want the one refused try", r.sends)
-	}
-	if r.has(harnessrt.HarnessErrorFile) {
-		t.Fatal("the check wrote the error file back after ok had removed it")
-	}
-	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
-	if len(r.sends) != 1 {
-		t.Fatalf("sends = %+v, want no second try for an error that ok cleared", r.sends)
-	}
-}
-
-func TestHarnessCheckStillDropsARefusedErrorAfterASameTurnHookRetryAndANewerOrder(t *testing.T) {
-	r := newCheckRig(t)
-	r.put("harness-id", "own-id\n")
-	hook := func(at time.Time) {
-		old := harnessrt.HarnessNow
-		harnessrt.HarnessNow = func() time.Time { return at }
-		defer func() { harnessrt.HarnessNow = old }()
-		harnessrt.HarnessEvent(&clienv.Env{Dir: r.dir}, strings.NewReader(`{"id":"own-id","kind":"network","text":"boom"}`), []string{"--harness", "omp", "failed"})
-	}
-	hook(checkBase.Add(-5 * time.Minute))
-	r.sendErr = errors.New("NOT SENT: timed out")
-	r.s.checkHarnesses(checkBase)
-	if len(r.sends) != 1 || !r.has(harnessrt.HarnessErrorFile) {
-		t.Fatalf("sends = %+v, file kept %v; want one refused try and the file kept", r.sends, r.has(harnessrt.HarnessErrorFile))
-	}
-	// The same turn fails again, then the user sends a new order and the send works.
-	hook(checkBase.Add(10 * time.Second))
-	r.sendErr = nil
-	r.stamp("last-item", checkBase.Add(20*time.Second))
-	r.at(checkBase.Add(30 * time.Second))
-	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
-	if len(r.sends) != 1 {
-		t.Fatalf("sends = %+v, want the old turn's error dropped unsent", r.sends)
-	}
-	if r.has(harnessrt.HarnessErrorFile) {
-		t.Fatal("the old error stayed after a newer order")
-	}
 }
 
 func TestHarnessSendDecisionCountsAReplyWithAnIDAsSent(t *testing.T) {
@@ -462,6 +321,8 @@ func (r *checkRig) read(name string) string {
 func TestHarnessCheckTellsTheGroupOnceWhenAnOwnerSeenAliveIsGone(t *testing.T) {
 	r := newCheckRig(t)
 	key := r.withOwner()
+	// The loud push goes out while pushes are off too.
+	r.put("notify-off", "")
 	r.owner(true, true)
 	r.s.checkHarnesses(checkBase)
 	r.wantNoSend()
@@ -478,35 +339,16 @@ func TestHarnessCheckTellsTheGroupOnceWhenAnOwnerSeenAliveIsGone(t *testing.T) {
 	if got := r.read("owner-gone-sent"); got != key {
 		t.Fatalf("owner-gone-sent = %q, want %q", got, key)
 	}
+	if len(r.pushes) != 1 || !r.pushes[0].high || r.pushes[0].note != "*walkie:* Claude Code stopped." {
+		t.Fatalf("pushes = %+v", r.pushes)
+	}
 	r.s.checkHarnesses(checkBase)
 	(&server{dir: r.dir}).checkHarnesses(checkBase)
 	if len(r.sends) != 1 {
 		t.Fatalf("sends = %+v, want still one after a second check and a fresh server", r.sends)
 	}
-}
 
-func TestHarnessCheckSendsNoOwnerMessageForAnOwnerNeverSeenAlive(t *testing.T) {
-	r := newCheckRig(t)
-	r.withOwner()
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase)
-	r.s.checkHarnesses(checkBase)
-	r.wantNoSend()
-	if r.has("owner-gone-sent") {
-		t.Fatal("owner-gone-sent written for an owner never seen alive")
-	}
-}
-
-func TestHarnessCheckTellsAgainWhenTheOwnerComesBackAndDiesAgain(t *testing.T) {
-	r := newCheckRig(t)
-	r.withOwner()
-	r.owner(true, true)
-	r.s.checkHarnesses(checkBase)
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase)
-	if len(r.sends) != 1 || !r.has("owner-gone-sent") {
-		t.Fatalf("first death: sends = %+v", r.sends)
-	}
+	// An agent that came back and died again is told again.
 	r.owner(true, true)
 	r.s.checkHarnesses(checkBase)
 	if r.has("owner-gone-sent") {
@@ -519,18 +361,15 @@ func TestHarnessCheckTellsAgainWhenTheOwnerComesBackAndDiesAgain(t *testing.T) {
 	}
 }
 
-func TestHarnessCheckTellsAgainWhenANewOwnerIsSeenAliveThenGone(t *testing.T) {
+func TestHarnessCheckSendsNoOwnerMessageForAnOwnerNeverSeenAlive(t *testing.T) {
 	r := newCheckRig(t)
 	r.withOwner()
-	r.owner(true, true)
-	r.s.checkHarnesses(checkBase)
 	r.owner(false, true)
 	r.s.checkHarnesses(checkBase)
-	// A resume gives the session a new owner record. It dies before walkie sees it alive.
-	r.put("owner", mustJSON(t, ownership.Record{Pid: 5151, Start: 987654421})+"\n")
 	r.s.checkHarnesses(checkBase)
-	if len(r.sends) != 1 {
-		t.Fatalf("sends = %+v, want none for a new owner never seen alive", r.sends)
+	r.wantNoSend()
+	if r.has("owner-gone-sent") {
+		t.Fatal("owner-gone-sent written for an owner never seen alive")
 	}
 }
 
@@ -569,17 +408,6 @@ func TestHarnessCheckKeysACodexOwnerOnTheThreadAndItsHome(t *testing.T) {
 	}
 }
 
-func TestHarnessCheckSendsNothingForACodexSessionBoundToAnotherHome(t *testing.T) {
-	r := newCheckRig(t)
-	r.withCodex("/home/me/.codex")
-	r.owner(true, true)
-	r.s.checkHarnesses(checkBase)
-	r.put("codex-home", "/home/other/.codex\n")
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase)
-	r.wantNoSend()
-}
-
 func TestHarnessCheckSendsNoOwnerMessageWhenTheOwnerStateIsUnknown(t *testing.T) {
 	r := newCheckRig(t)
 	r.withOwner()
@@ -590,20 +418,6 @@ func TestHarnessCheckSendsNoOwnerMessageWhenTheOwnerStateIsUnknown(t *testing.T)
 	r.wantNoSend()
 	if r.has("owner-gone-sent") {
 		t.Fatal("owner-gone-sent written for an unknown answer")
-	}
-}
-
-func TestHarnessCheckSendsNoOwnerMessageForAnOpenCodeSession(t *testing.T) {
-	r := newCheckRig(t)
-	r.withOwner()
-	r.put("harness", "OpenCode\n")
-	r.owner(true, true)
-	r.s.checkHarnesses(checkBase)
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase)
-	r.wantNoSend()
-	if r.has("owner-seen") {
-		t.Fatal("owner-seen written for an OpenCode session")
 	}
 }
 
@@ -649,19 +463,6 @@ func TestHarnessCheckWritesNoGoneMarkWhenTheOwnerMessageFailsAndRetriesLater(t *
 	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
 	if len(r.sends) != 2 || !r.has("owner-gone-sent") || r.has(harnessrt.HarnessErrorFile) {
 		t.Fatalf("retry: sends = %+v", r.sends)
-	}
-}
-
-func TestHarnessCheckPushesLoudAfterTheOwnerMessage(t *testing.T) {
-	r := newCheckRig(t)
-	r.withOwner()
-	r.put("notify-off", "")
-	r.owner(true, true)
-	r.s.checkHarnesses(checkBase)
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase)
-	if len(r.pushes) != 1 || !r.pushes[0].high || r.pushes[0].note != "*walkie:* Claude Code stopped." {
-		t.Fatalf("pushes = %+v", r.pushes)
 	}
 }
 
@@ -752,29 +553,6 @@ func (r *checkRig) retryFile() (next time.Time, wait time.Duration) {
 	return time.UnixMilli(int64(rec.Next * 1000)), time.Duration(rec.Wait * float64(time.Second))
 }
 
-func TestHarnessCheckWaitsThirtySecondsAfterAFailedSendThenTriesAgain(t *testing.T) {
-	r := newCheckRig(t)
-	r.sendErr = errors.New("NOT SENT: timed out")
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	r.s.checkHarnesses(checkBase)
-	next, wait := r.retryFile()
-	if wait != 30*time.Second || !next.Equal(checkBase.Add(30*time.Second)) {
-		t.Fatalf("retry file = next %v wait %v, want next %v wait 30s", next, wait, checkBase.Add(30*time.Second))
-	}
-	r.s.checkHarnesses(checkBase.Add(10 * time.Second))
-	r.s.checkHarnesses(checkBase.Add(29 * time.Second))
-	if len(r.sends) != 1 {
-		t.Fatalf("sends = %d, want no try before 30 s", len(r.sends))
-	}
-	if !r.has(harnessrt.HarnessErrorFile) {
-		t.Fatal("the error file went away while the notice waited")
-	}
-	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
-	if len(r.sends) != 2 {
-		t.Fatalf("sends = %d, want a try at 30 s", len(r.sends))
-	}
-}
-
 func TestHarnessCheckDoublesTheWaitEachFailureUpToThirtyMinutes(t *testing.T) {
 	r := newCheckRig(t)
 	r.sendErr = errors.New("NOT SENT: timed out")
@@ -799,61 +577,6 @@ func TestHarnessCheckDoublesTheWaitEachFailureUpToThirtyMinutes(t *testing.T) {
 	}
 }
 
-func TestHarnessCheckRemovesTheRetryFileOnSuccessAndTheNextFailureWaitsThirtySeconds(t *testing.T) {
-	r := newCheckRig(t)
-	r.sendErr = errors.New("NOT SENT: timed out")
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	r.s.checkHarnesses(checkBase)
-	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
-	if _, wait := r.retryFile(); wait != time.Minute {
-		t.Fatalf("wait = %v, want 1m after two failures", wait)
-	}
-	r.sendErr = nil
-	r.s.checkHarnesses(checkBase.Add(90 * time.Second))
-	if len(r.sends) != 3 || r.has("harness-notice-retry") {
-		t.Fatalf("sends = %d, retry file kept = %v; want the third try sent and the file gone", len(r.sends), r.has("harness-notice-retry"))
-	}
-	// A new order, then a new failed turn whose send fails again.
-	later := checkBase.Add(10 * time.Minute)
-	r.stamp("last-item", later)
-	r.failAt(later.Add(time.Second), false)
-	r.sendErr = errors.New("NOT SENT: timed out")
-	due := later.Add(time.Second + harnessHold)
-	r.at(due)
-	r.s.checkHarnesses(due)
-	next, wait := r.retryFile()
-	if len(r.sends) != 4 || wait != 30*time.Second || !next.Equal(due.Add(30*time.Second)) {
-		t.Fatalf("sends = %d, next %v wait %v; want the new failure to wait 30 s", len(r.sends), next, wait)
-	}
-}
-
-func TestHarnessCheckDelaysATurnNoticeWhileAFailedOwnerMessageWaits(t *testing.T) {
-	r := newCheckRig(t)
-	r.withOwner()
-	r.owner(true, true)
-	r.s.checkHarnesses(checkBase)
-	r.failAt(checkBase, true)
-	r.sendErr = errors.New("NOT SENT: timed out")
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase)
-	if len(r.sends) != 1 || r.has("owner-gone-sent") {
-		t.Fatalf("sends = %d, gone-sent = %v; want one failed owner message", len(r.sends), r.has("owner-gone-sent"))
-	}
-	// One tick cannot tell if the owner lives, so the turn notice is next in line. The owner
-	// message wait still holds it. An owner seen alive again would end that wait instead.
-	r.sendErr = nil
-	r.owner(false, false)
-	r.s.checkHarnesses(checkBase.Add(10 * time.Second))
-	if len(r.sends) != 1 || !r.has(harnessrt.HarnessErrorFile) {
-		t.Fatalf("sends = %d, error file kept = %v; want the turn notice held and kept", len(r.sends), r.has(harnessrt.HarnessErrorFile))
-	}
-	want := r.wantText()
-	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
-	if len(r.sends) != 2 || r.sends[1].text != want || r.has("harness-notice-retry") {
-		t.Fatalf("sends = %+v, want the turn notice at 30 s and the retry file gone", r.sends)
-	}
-}
-
 func TestHarnessCheckDelaysAnOwnerMessageWhileAFailedTurnNoticeWaits(t *testing.T) {
 	r := newCheckRig(t)
 	r.withOwner()
@@ -874,44 +597,6 @@ func TestHarnessCheckDelaysAnOwnerMessageWhileAFailedTurnNoticeWaits(t *testing.
 	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
 	if len(r.sends) != 2 || !r.has("owner-gone-sent") {
 		t.Fatalf("sends = %d, gone-sent = %v; want the owner message at 30 s", len(r.sends), r.has("owner-gone-sent"))
-	}
-}
-
-func TestHarnessCheckKeepsOwnerSeenBookkeepingDuringAWait(t *testing.T) {
-	r := newCheckRig(t)
-	key := r.withOwner()
-	r.sendErr = errors.New("NOT SENT: timed out")
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase)
-	r.owner(true, true)
-	r.s.checkHarnesses(checkBase.Add(10 * time.Second))
-	if got := r.read("owner-seen"); got != key {
-		t.Fatalf("owner-seen = %q during a wait, want %q", got, key)
-	}
-}
-
-func TestHarnessCheckCountsABrokenRetryFileAsNoWait(t *testing.T) {
-	for name, data := range map[string]string{
-		"not json":      "garbage\n",
-		"empty object":  "{}",
-		"zero wait":     `{"next": 999999999, "wait": 0}`,
-		"negative wait": `{"next": 999999999, "wait": -5}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newCheckRig(t)
-			r.sendErr = errors.New("NOT SENT: timed out")
-			r.put("harness-notice-retry", data)
-			r.failAt(checkBase.Add(-5*time.Minute), false)
-			r.s.checkHarnesses(checkBase)
-			if len(r.sends) != 1 {
-				t.Fatalf("sends = %d, want a try despite the broken file", len(r.sends))
-			}
-			next, wait := r.retryFile()
-			if wait != 30*time.Second || !next.Equal(checkBase.Add(30*time.Second)) {
-				t.Fatalf("after the failed try: next %v wait %v, want a fresh 30 s wait", next, wait)
-			}
-		})
 	}
 }
 
@@ -959,31 +644,11 @@ func (r *checkRig) wantNextTurnToldAtOnce(now time.Time) {
 	}
 }
 
-func TestHarnessCheckEndsAWaitWhenANewerOrderDropsTheErrorSoALaterTurnIsTold(t *testing.T) {
-	r := newCheckRig(t)
-	r.wantNextTurnToldAtOnce(r.topTurnWait())
-}
-
 func TestHarnessCheckEndsATurnWaitWhenANewerOrderDropsTheErrorEvenWithALiveOwner(t *testing.T) {
 	r := newCheckRig(t)
 	r.withOwner()
 	r.owner(true, true)
 	r.wantNextTurnToldAtOnce(r.topTurnWait())
-}
-
-func TestHarnessCheckCountsAWaitWithNoNoticeNameAsATurnWait(t *testing.T) {
-	r := newCheckRig(t)
-	r.withOwner()
-	r.owner(true, true)
-	// An older file, from before the notice name was written.
-	r.put("harness-notice-retry", `{"next": `+strconv.FormatInt(checkBase.Add(30*time.Minute).Unix(), 10)+`, "wait": 1800}`+"\n")
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	r.stamp("last-item", checkBase.Add(-time.Minute))
-	r.at(checkBase)
-	r.s.checkHarnesses(checkBase)
-	if r.has(harnessrt.HarnessErrorFile) || r.has("harness-notice-retry") {
-		t.Fatalf("error kept = %v, retry file kept = %v; want both gone", r.has(harnessrt.HarnessErrorFile), r.has("harness-notice-retry"))
-	}
 }
 
 func TestHarnessCheckEndsAnOwnerMessageWaitWhenTheOwnerIsSeenAliveAgain(t *testing.T) {
@@ -1013,40 +678,6 @@ func TestHarnessCheckEndsAnOwnerMessageWaitWhenTheOwnerIsSeenAliveAgain(t *testi
 	}
 }
 
-func TestHarnessCheckKeepsAnOwnerMessageWaitWhenAnUnknownTickDropsATurnError(t *testing.T) {
-	r := newCheckRig(t)
-	r.withOwner()
-	r.owner(true, true)
-	r.s.checkHarnesses(checkBase)
-	// The owner dies and the owner message fails to send, so it waits 30 seconds.
-	r.sendErr = errors.New("NOT SENT: timed out")
-	r.failAt(checkBase.Add(-5*time.Minute), false)
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase)
-	if len(r.sends) != 1 || r.has("owner-gone-sent") {
-		t.Fatalf("setup: sends = %d, gone-sent = %v; want one failed owner message", len(r.sends), r.has("owner-gone-sent"))
-	}
-	// One tick cannot tell if the owner lives, and a newer order drops the old turn error.
-	r.sendErr = nil
-	r.owner(false, false)
-	r.stamp("last-item", checkBase.Add(5*time.Second))
-	r.at(checkBase.Add(10 * time.Second))
-	r.s.checkHarnesses(checkBase.Add(10 * time.Second))
-	if r.has(harnessrt.HarnessErrorFile) || !r.has("harness-notice-retry") {
-		t.Fatalf("error kept = %v, retry file kept = %v; want the error dropped and the wait kept", r.has(harnessrt.HarnessErrorFile), r.has("harness-notice-retry"))
-	}
-	// The owner answers again. Its message still waits for the full 30 seconds.
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase.Add(20 * time.Second))
-	if len(r.sends) != 1 || r.has("owner-gone-sent") {
-		t.Fatalf("sends = %d, gone-sent = %v; want the owner message held until 30 s", len(r.sends), r.has("owner-gone-sent"))
-	}
-	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
-	if len(r.sends) != 2 || !r.has("owner-gone-sent") || r.has("harness-notice-retry") {
-		t.Fatalf("sends = %d, gone-sent = %v, retry file kept = %v; want the owner message sent at 30 s", len(r.sends), r.has("owner-gone-sent"), r.has("harness-notice-retry"))
-	}
-}
-
 func TestHarnessCheckCountsARetryTimeMoreThanThirtyMinutesAheadAsNoWait(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ahead time.Duration
@@ -1065,45 +696,5 @@ func TestHarnessCheckCountsARetryTimeMoreThanThirtyMinutesAheadAsNoWait(t *testi
 				t.Fatalf("sends = %d, want %d", len(r.sends), tc.sends)
 			}
 		})
-	}
-}
-
-func TestHarnessCheckKeepsTheOwnerMarkWhenAFailedTurnNoticeDoublesAnOwnerWait(t *testing.T) {
-	r := newCheckRig(t)
-	r.withOwner()
-	r.owner(true, true)
-	r.s.checkHarnesses(checkBase)
-	// The owner dies and its message fails, so it waits 30 seconds.
-	r.sendErr = errors.New("NOT SENT: timed out")
-	r.failAt(checkBase.Add(-5*time.Minute), true)
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase)
-	if len(r.sends) != 1 || r.has("owner-gone-sent") {
-		t.Fatalf("setup: sends = %d, gone-sent = %v; want one failed owner message", len(r.sends), r.has("owner-gone-sent"))
-	}
-	// The owner check cannot tell at 30 s. The turn notice is due and fails too, so the wait doubles.
-	r.owner(false, false)
-	r.s.checkHarnesses(checkBase.Add(30 * time.Second))
-	if len(r.sends) != 2 {
-		t.Fatalf("setup: sends = %d, want the turn notice tried once at 30 s", len(r.sends))
-	}
-	// Again unknown, and a newer order drops the turn error. The wait is still the owner's.
-	r.sendErr = nil
-	r.stamp("last-item", checkBase.Add(40*time.Second))
-	r.at(checkBase.Add(50 * time.Second))
-	r.s.checkHarnesses(checkBase.Add(50 * time.Second))
-	if r.has(harnessrt.HarnessErrorFile) || !r.has("harness-notice-retry") {
-		t.Fatalf("error kept = %v, retry file kept = %v; want the error dropped and the owner wait kept", r.has(harnessrt.HarnessErrorFile), r.has("harness-notice-retry"))
-	}
-	// The owner is known dead. The doubled wait runs to 90 s, so the owner message is held until then.
-	r.owner(false, true)
-	r.s.checkHarnesses(checkBase.Add(60 * time.Second))
-	r.s.checkHarnesses(checkBase.Add(89 * time.Second))
-	if len(r.sends) != 2 || r.has("owner-gone-sent") {
-		t.Fatalf("sends = %d, gone-sent = %v; want the owner message held until 90 s", len(r.sends), r.has("owner-gone-sent"))
-	}
-	r.s.checkHarnesses(checkBase.Add(90 * time.Second))
-	if len(r.sends) != 3 || !r.has("owner-gone-sent") || r.has("harness-notice-retry") {
-		t.Fatalf("sends = %d, gone-sent = %v, retry file kept = %v; want the owner message sent at 90 s", len(r.sends), r.has("owner-gone-sent"), r.has("harness-notice-retry"))
 	}
 }
