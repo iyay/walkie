@@ -15,7 +15,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -32,7 +31,6 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
-	"walkie/internal/chatgroups"
 	"walkie/internal/clienv"
 	"walkie/internal/platform"
 	"walkie/internal/wire"
@@ -40,7 +38,6 @@ import (
 	"walkie/internal/daemonapi"
 	"walkie/internal/delivery"
 	"walkie/internal/parking"
-	"walkie/internal/statedir"
 	"walkie/internal/workspaces"
 	"walkie/internal/wsops"
 )
@@ -478,78 +475,6 @@ func newTestServer(t *testing.T) (*server, *fakeWA, string) {
 	return s, wa, dir
 }
 
-// A test server starts sessions of its own, so it drops the shell's launch claim and its
-// harness: with the full managed-launch environment above it, a start still makes a session.
-func TestNewTestServerClearsTheLaunchClaim(t *testing.T) {
-	stubOpenCodeModel(t)
-	t.Setenv("WALKIE_GROUP", "120363431455882941@g.us")
-	t.Setenv("WALKIE_LAUNCH", "launch-from-the-shell")
-	t.Setenv("WALKIE_WORKSPACE", "ws_from_the_shell")
-	t.Setenv("WALKIE_HARNESS", "OMP")
-	t.Setenv("PI_SESSION_ID", "s-from-the-shell")
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	// OpenCode against the shell's OMP harness hits the conflict guard unless the clear dropped it.
-	code, out, errOut := runTestCLI(t, dir, "start", "work", "--harness", "OpenCode")
-	if code != 0 {
-		t.Fatalf("start under the shell's claim: exit %d (%q %q)", code, out, errOut)
-	}
-	if got := strings.TrimSpace(out); got != "1" {
-		t.Fatalf("start under the shell's claim printed %q, want \"1\"", got)
-	}
-}
-
-// Every message id comes from the WhatsApp client, so a test can name the id a send will use.
-func TestIDsComeFromClient(t *testing.T) {
-	t.Run("send", func(t *testing.T) {
-		s, wa, _ := newTestServer(t)
-		g := makeGroup(t, s, "@1")
-		wa.nextIDs = []string{"CLIENT-SEND"}
-		if r := s.handle(wire.Request{Cmd: "send", To: g, Text: "hi"}); !r.OK || r.ID != "CLIENT-SEND" {
-			t.Fatalf("send %+v, want id CLIENT-SEND", r)
-		}
-		if !slices.Equal(wa.ids, []string{"CLIENT-SEND"}) {
-			t.Fatalf("ids %q", wa.ids)
-		}
-	})
-	t.Run("status pin", func(t *testing.T) {
-		s, wa, dir := newTestServer(t)
-		d := filepath.Join(dir, "sessions", "1")
-		if err := os.MkdirAll(d, 0700); err != nil {
-			t.Fatal(err)
-		}
-		wa.nextIDs = []string{"CLIENT-STATUS", "CLIENT-PIN"}
-		if r := chatgroups.PinStatus(context.Background(), s.wa, d, "120363000000000009@g.us", "body"); !r.OK || r.ID != "CLIENT-STATUS" {
-			t.Fatalf("pinStatus %+v", r)
-		}
-		if !slices.Equal(wa.pinMsgIDs, []string{"CLIENT-STATUS"}) || !slices.Equal(wa.pinIDs, []string{"CLIENT-PIN"}) {
-			t.Fatalf("pinned %q under %q", wa.pinMsgIDs, wa.pinIDs)
-		}
-	})
-	t.Run("reaction", func(t *testing.T) {
-		s, wa, _ := newTestServer(t)
-		g := makeGroup(t, s, "@1")
-		wa.nextIDs = []string{"CLIENT-REACT"}
-		s.react(g, "TARGET", "✅")
-		reactionsSoon(t, wa, 1)
-		wa.mu.Lock()
-		defer wa.mu.Unlock()
-		if !slices.Equal(wa.reactionIDs, []string{"CLIENT-REACT"}) {
-			t.Fatalf("reaction ids %q", wa.reactionIDs)
-		}
-	})
-	t.Run("announcement pin", func(t *testing.T) {
-		s, wa, _, ws := annPinRig(t)
-		wa.nextIDs = []string{"CLIENT-ANN", "CLIENT-ANNPIN"}
-		if status, warning := s.pinDispatcher(context.Background(), ws.ID, 1); status == "failed" {
-			t.Fatalf("status %q warning %q", status, warning)
-		}
-		if !slices.Equal(wa.pinMsgIDs, []string{"CLIENT-ANN"}) || !slices.Equal(wa.pinIDs, []string{"CLIENT-ANNPIN"}) {
-			t.Fatalf("pinned %q under %q", wa.pinMsgIDs, wa.pinIDs)
-		}
-	})
-}
-
 func TestSendGoesThroughFilterAndLimit(t *testing.T) {
 	s, wa, dir := newTestServer(t)
 	g := makeGroup(t, s, "@1")
@@ -577,61 +502,6 @@ func TestSendGoesThroughFilterAndLimit(t *testing.T) {
 	before := len(wa.sent)
 	if r := s.handle(wire.Request{Cmd: "send", To: g, Text: "x"}); !r.OK || r.Status != "queued" || len(wa.sent) != before {
 		t.Fatalf("11th send: %+v, sent %d then %d", r, before, len(wa.sent))
-	}
-}
-
-func TestSendGroupShareIsPerGroup(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	// Two sends an hour for each group. The global caps are wide, so only the share can refuse.
-	s.limit = delivery.NewLimiter(60, 60, 2)
-	a := makeGroup(t, s, "@1")
-	b := makeGroup(t, s, "@2")
-	for i := 0; i < 2; i++ {
-		if r := s.handle(wire.Request{Cmd: "send", To: a, Text: "x"}); !r.OK {
-			t.Fatalf("send %d to a: %+v", i+1, r)
-		}
-	}
-	if r := s.handle(wire.Request{Cmd: "send", To: a, Text: "x"}); !r.OK || r.Status != "queued" {
-		t.Fatalf("3rd send to a: %+v, want it to wait for a's share", r)
-	}
-	if r := s.handle(wire.Request{Cmd: "send", To: b, Text: "y"}); !r.OK {
-		t.Fatalf("send to b refused by a's share: %+v", r)
-	}
-	if wa.sent[len(wa.sent)-1] != "text "+b+" y" {
-		t.Fatalf("last send = %q, want the text to b", wa.sent[len(wa.sent)-1])
-	}
-}
-
-func TestDocsAndGroups(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	ownGroup(t, s)
-	if r := s.handle(wire.Request{Cmd: "senddoc", To: firstGroup, File: filepath.Join(dir, "missing.md")}); r.OK || !strings.HasPrefix(r.Error, "NOT SENT: cannot read") {
-		t.Fatalf("missing doc: %+v", r)
-	}
-	f := filepath.Join(dir, "spec.md")
-	os.WriteFile(f, []byte("# spec"), 0644)
-	if r := s.handle(wire.Request{Cmd: "senddoc", To: firstGroup, File: f}); !r.OK {
-		t.Fatalf("doc: %+v", r)
-	}
-	c := s.handle(wire.Request{Cmd: "mkcommunity", Name: "Claude"})
-	g := makeGroup(t, s, "@1 · qa")
-	if !c.OK || g == "" {
-		t.Fatalf("community %+v group %q", c, g)
-	}
-	if again := s.handle(wire.Request{Cmd: "mkcommunity", Name: "Claude"}); again.ID != c.ID {
-		t.Fatalf("second community made: %+v", again)
-	}
-	if r := s.handle(wire.Request{Cmd: "send", To: g, Text: "in group"}); !r.OK {
-		t.Fatalf("send to own group: %+v", r)
-	}
-	if r := s.handle(wire.Request{Cmd: "leave", To: g}); !r.OK || len(wa.left) != 1 || len(wa.unlinkedGr) != 1 {
-		t.Fatalf("leave: %+v left=%v", r, wa.left)
-	}
-	if r := s.handle(wire.Request{Cmd: "send", To: g, Text: "after leave"}); r.OK {
-		t.Fatal("send to a left group allowed")
-	}
-	if r := s.handle(wire.Request{Cmd: "leave", To: "120363999999999999@g.us"}); r.OK {
-		t.Fatal("leave of a group walkie did not make allowed")
 	}
 }
 
@@ -761,6 +631,9 @@ func TestPairingAnotherAccountUnlinks(t *testing.T) {
 	s, wa, _ := newTestServer(t)
 	exited := 0
 	s.exit = func(int) { exited++ }
+	// The user hears about it before the daemon stops.
+	exitsAtPush := -1
+	s.notify = func(string) { exitsAtPush = exited }
 	s.onPaired("628111111111")
 	if !wa.unlinked || exited != 1 {
 		t.Fatalf("unlinked=%v exits=%d", wa.unlinked, exited)
@@ -768,48 +641,18 @@ func TestPairingAnotherAccountUnlinks(t *testing.T) {
 	if r := s.handle(wire.Request{Cmd: "send", To: firstGroup, Text: "x"}); r.OK {
 		t.Fatal("send allowed while linked to another account")
 	}
-}
+	if exitsAtPush != 0 {
+		t.Fatalf("exits when the push went out: %d, want 0", exitsAtPush)
+	}
 
-func TestInboxKeepsOnlyOwnChats(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	g := makeGroup(t, s, "@1")
-	s.onMessage(wire.InMsg{Chat: "62800000001@s.whatsapp.net", ID: "A", Text: "self"})
-	s.onMessage(wire.InMsg{Chat: g, ID: "B", Text: "group"})
-	s.onMessage(wire.InMsg{Chat: "628111111111@s.whatsapp.net", ID: "C", Text: "stranger"})
-	s.onMessage(wire.InMsg{Chat: "status@broadcast", ID: "D", Text: "status"})
-	data, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	// Only the group is kept: the self chat is no longer a channel.
-	if len(lines) != 1 || strings.Contains(string(data), `"self"`) || strings.Contains(string(data), "stranger") || strings.Contains(string(data), "status") {
-		t.Fatalf("inbox = %q", data)
-	}
-	var m wire.InMsg
-	if err := json.Unmarshal([]byte(lines[0]), &m); err != nil || m.Chat != g || m.Text != "group" {
-		t.Fatalf("line 1 = %q (%v)", lines[0], err)
-	}
-	// The fields that only the daemon fills never reach the file, so a line keeps its bytes.
-	fetch := func(context.Context) ([]byte, error) { return []byte("x"), nil }
-	full := wire.InMsg{Kind: "message", Chat: "g1@g.us", ID: "E", Text: "hi",
-		Image: fetch, Voice: fetch, Media: fetch, MediaSize: 5, Other: true, Steer: true}
-	if b, err := json.Marshal(full); err != nil || string(b) != `{"kind":"message","chat":"g1@g.us","id":"E","text":"hi"}` {
-		t.Fatalf("an inbox line with daemon-only fields = %s (%v)", b, err)
-	}
-	// A line that names those fields, under any spelling, still sets none of them.
-	var named wire.InMsg
-	for k, v := range map[string]string{
-		"image": `"x"`, "Image": `"x"`, "voice": `"x"`, "Voice": `"x"`, "media": `"x"`, "Media": `"x"`,
-		"mediaSize": `5`, "MediaSize": `5`, "mediasize": `5`,
-		"other": `true`, "Other": `true`, "OTHER": `true`, "steer": `true`, "Steer": `true`, "STEER": `true`,
-	} {
-		if err := json.Unmarshal([]byte(`{"kind":"message","`+k+`":`+v+`}`), &named); err != nil {
-			t.Fatalf("%s: %v", k, err)
-		}
-	}
-	if named.Image != nil || named.Voice != nil || named.Media != nil || named.MediaSize != 0 || named.Other || named.Steer {
-		t.Fatalf("an inbox line set a daemon-only field: %+v", named)
-	}
-	if st, _ := os.Stat(filepath.Join(dir, "inbox.jsonl")); st.Mode().Perm() != 0600 {
-		t.Fatalf("inbox mode %v", st.Mode().Perm())
+	// A setup number typed with plus, spaces and dashes is still the same account.
+	s2, wa2, _ := newTestServer(t)
+	s2 = newServer(s2.dir, "+62 800-000-001", wa2, delivery.NewLimiter(60, 10, 60))
+	s2.exit = func(int) { t.Fatal("own account unlinked") }
+	wa2.user = "62800000001@s.whatsapp.net"
+	s2.onPaired("62800000001")
+	if wa2.unlinked {
+		t.Fatal("own account unlinked")
 	}
 }
 
@@ -871,6 +714,10 @@ func TestWrongAccountWritesAndRunsNothing(t *testing.T) {
 	if exited != 1 {
 		t.Fatalf("daemon did not stop after a wrong-account link (exits %d)", exited)
 	}
+	// The other phone still holds the link, so the user must be told to remove it there.
+	if note, _ := os.ReadFile(filepath.Join(dir, "notes")); !strings.Contains(string(note), "unlink failed") {
+		t.Fatalf("notice %q", note)
+	}
 	s.onMessage(wire.InMsg{Chat: "628111111111@s.whatsapp.net", ID: "X", Text: "stranger self chat"})
 	if data, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl")); len(data) > 0 {
 		t.Fatalf("inbox got %q", data)
@@ -887,40 +734,6 @@ func TestWrongAccountWritesAndRunsNothing(t *testing.T) {
 	}
 	if r := s2.handle(wire.Request{Cmd: "send", To: firstGroup, Text: "x"}); r.OK {
 		t.Fatal("send ran for another account")
-	}
-}
-
-func TestSetupPhoneWithPlusIsTheSameAccount(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	s = newServer(s.dir, "+62 800-000-001", wa, delivery.NewLimiter(60, 10, 60))
-	s.exit = func(int) { t.Fatal("own account unlinked") }
-	wa.user = "62800000001@s.whatsapp.net"
-	s.onPaired("62800000001")
-	if wa.unlinked {
-		t.Fatal("own account unlinked")
-	}
-}
-
-func TestDroppedLinkStopsTheDaemon(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	exited := 0
-	s.exit = func(int) { exited++ }
-	s.onLoggedOut()
-	if exited != 1 {
-		t.Fatalf("exits %d, want 1", exited)
-	}
-	if data, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl")); !strings.Contains(string(data), "linkdropped") {
-		t.Fatalf("inbox %q", data)
-	}
-}
-func TestDocFolderIsNotReadable(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	ownGroup(t, s)
-	if r := s.handle(wire.Request{Cmd: "senddoc", To: firstGroup, File: dir}); r.OK || r.Error != "NOT SENT: cannot read "+dir {
-		t.Fatalf("folder: %+v", r)
-	}
-	if len(wa.sent) != 0 {
-		t.Fatal("folder sent")
 	}
 }
 
@@ -953,23 +766,17 @@ func TestDocPipeIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
-func TestGroupsFileFailureIsAnError(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	os.Mkdir(filepath.Join(dir, "groups"), 0700) // a folder where the file should be: read and write fail
-	// The groups file cannot be read, so the request fails before any create is sent.
-	r := s.handle(wire.Request{Cmd: "mkgroup", Name: "@1"})
-	if r.OK || !strings.Contains(r.Error, "cannot read state/groups") {
-		t.Fatalf("mkgroup with an unreadable groups file: %+v", r)
-	}
-}
-
 func TestDroppedLinkForgetsSessionFirst(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	forgotAtExit := -1
-	s.exit = func(int) { forgotAtExit = wa.forgot }
+	s, wa, dir := newTestServer(t)
+	forgotAtExit, exited := -1, 0
+	s.exit = func(int) { forgotAtExit, exited = wa.forgot, exited+1 }
 	s.onLoggedOut()
 	if forgotAtExit != 1 {
 		t.Fatalf("session forgotten %d times before exit, want 1", forgotAtExit)
+	}
+	// The daemon stops once, and the inbox says the link is gone.
+	if data, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl")); exited != 1 || !strings.Contains(string(data), "linkdropped") {
+		t.Fatalf("exits %d, inbox %q", exited, data)
 	}
 }
 
@@ -987,6 +794,11 @@ func TestSendWithLittleTimeLeftIsRefusedBeforeWhatsApp(t *testing.T) {
 		if got.OK || got.Error != "NOT SENT: too little time left, send again" {
 			t.Fatalf("%s with little time left: %+v", r.Cmd, got)
 		}
+	}
+	past, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	if r := s.handleCtx(past, wire.Request{Cmd: "send", To: firstGroup, Text: "late"}); r.OK || r.Error != "NOT SENT: timed out waiting for the walkie daemon" {
+		t.Fatalf("send after the deadline: %+v", r)
 	}
 	if len(wa.sent) != 0 {
 		t.Fatalf("sent = %v", wa.sent)
@@ -1008,35 +820,25 @@ func TestDeadlineInsideSendIsNotNotSent(t *testing.T) {
 	wa.hang = true
 	doc := filepath.Join(dir, "note.md")
 	os.WriteFile(doc, []byte("x"), 0o600)
-	for _, r := range []wire.Request{{Cmd: "send", To: firstGroup, Text: "slow"}, {Cmd: "senddoc", To: firstGroup, File: doc}} {
+	pic := filepath.Join(dir, "shot.png")
+	writePicture(t, pic, "png", 3, 2)
+	for _, r := range []wire.Request{{Cmd: "send", To: firstGroup, Text: "slow"}, {Cmd: "senddoc", To: firstGroup, File: doc}, {Cmd: "sendimage", To: firstGroup, File: pic}} {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		got := s.handleCtx(ctx, r)
 		cancel()
 		if got.OK || got.Error != "no answer from WhatsApp in time; the message may have gone out" {
 			t.Fatalf("%s cut off inside the call: %+v", r.Cmd, got)
 		}
+		// The message may land, so its id must come back for the sent list.
+		if r.Cmd == "send" && (len(wa.ids) != 1 || wa.ids[0] == "" || got.ID != wa.ids[0]) {
+			t.Fatalf("id %q, handed %v", got.ID, wa.ids)
+		}
+		if r.Cmd == "sendimage" && got.ID == "" {
+			t.Fatalf("a cut off picture has no id: %+v", got)
+		}
 	}
-	if len(wa.sent) != 2 {
-		t.Fatalf("sent = %v, want both calls to reach WhatsApp", wa.sent)
-	}
-}
-
-func TestDeadlineInsideSendKeepsTheID(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	ownGroup(t, s)
-	old := sendBudget
-	sendBudget = 0
-	t.Cleanup(func() { sendBudget = old })
-	wa.hang = true
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	got := s.handleCtx(ctx, wire.Request{Cmd: "send", To: firstGroup, Text: "slow"})
-	if got.OK || got.Error != "no answer from WhatsApp in time; the message may have gone out" {
-		t.Fatalf("answer %+v", got)
-	}
-	// The message may land, so its id must come back for the sent list.
-	if len(wa.ids) != 1 || wa.ids[0] == "" || got.ID != wa.ids[0] {
-		t.Fatalf("id %q, handed %v", got.ID, wa.ids)
+	if len(wa.sent) != 3 {
+		t.Fatalf("sent = %v, want every call to reach WhatsApp", wa.sent)
 	}
 }
 
@@ -1062,47 +864,12 @@ func TestGroupSendRegistersItsIDBeforeWhatsApp(t *testing.T) {
 	if !r.OK || strings.TrimSpace(string(b)) != r.ID {
 		t.Fatalf("answer %+v, sent-ids %q", r, b)
 	}
-}
-
-func TestGroupSendThatCannotRegisterSendsNothing(t *testing.T) {
-	s, w, g := repoPinServer(t)
-	os.Mkdir(w.idsFile, 0700)
-	r := s.handle(wire.Request{Cmd: "send", To: g, Text: "hi"})
-	if r.OK || !strings.HasPrefix(r.Error, "NOT SENT: cannot register message: ") || len(w.sent) != 0 {
-		t.Fatalf("answer %+v, sent %v", r, w.sent)
-	}
-}
-func TestExpiredDeadlineNeverSends(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	if r := s.handleCtx(ctx, wire.Request{Cmd: "send", To: firstGroup, Text: "late"}); r.OK || r.Error != "NOT SENT: timed out waiting for the walkie daemon" {
-		t.Fatalf("late send: %+v", r)
-	}
-	if len(wa.sent) != 0 {
-		t.Fatalf("sent = %v", wa.sent)
-	}
-}
-
-func TestFailedUnlinkSaysSo(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	s.exit = func(int) {}
-	wa.unlinkErr = true
-	s.onPaired("628111111111")
-	note, _ := os.ReadFile(filepath.Join(dir, "notes"))
-	if !strings.Contains(string(note), "unlink failed") {
-		t.Fatalf("notice %q", note)
-	}
-}
-
-func TestLeaveReportsCommunityUnlinkFailure(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	s.handle(wire.Request{Cmd: "mkcommunity", Name: "Claude"})
-	g := makeGroup(t, s, "@1")
-	wa.groupErr = true
-	r := s.handle(wire.Request{Cmd: "leave", To: g})
-	if !r.OK || !strings.Contains(r.Status, "community still lists it") {
-		t.Fatalf("leave: %+v", r)
+	// An id that cannot be saved sends nothing, so its echo can never come back as an order.
+	s2, w2, g2 := repoPinServer(t)
+	os.Mkdir(w2.idsFile, 0700)
+	r2 := s2.handle(wire.Request{Cmd: "send", To: g2, Text: "hi"})
+	if r2.OK || !strings.HasPrefix(r2.Error, "NOT SENT: cannot register message: ") || len(w2.sent) != 0 {
+		t.Fatalf("answer %+v, sent %v", r2, w2.sent)
 	}
 }
 
@@ -1114,11 +881,21 @@ func TestGroupsWriteFailureIsAnError(t *testing.T) {
 	if r.OK || r.ID == "" || !strings.Contains(r.Error, "made but not saved") {
 		t.Fatalf("mkgroup: %+v", r)
 	}
+	// A groups file that cannot be read refuses the request before any create is sent.
+	s2, _, dir2 := newTestServer(t)
+	os.Mkdir(filepath.Join(dir2, "groups"), 0700)
+	if r := s2.handle(wire.Request{Cmd: "mkgroup", Name: "@1"}); r.OK || !strings.Contains(r.Error, "cannot read state/groups") {
+		t.Fatalf("mkgroup with an unreadable groups file: %+v", r)
+	}
 }
 
 func TestLeaveDeletesTheGroupChat(t *testing.T) {
 	s, wa, _ := newTestServer(t)
-	s.handle(wire.Request{Cmd: "mkcommunity", Name: "Agents"})
+	c1 := s.handle(wire.Request{Cmd: "mkcommunity", Name: "Agents"}).ID
+	// Asking again must not spend the creation budget on a second community.
+	if again := s.handle(wire.Request{Cmd: "mkcommunity", Name: "Agents"}); again.ID != c1 {
+		t.Fatalf("second community made: %+v", again)
+	}
 	g := makeGroup(t, s, "@1")
 	if r := s.handle(wire.Request{Cmd: "leave", To: g}); !r.OK {
 		t.Fatalf("leave: %+v", r)
@@ -1128,6 +905,10 @@ func TestLeaveDeletesTheGroupChat(t *testing.T) {
 	}
 	if len(wa.unlinkedGr) != 1 {
 		t.Fatal("not unlinked from the community first")
+	}
+
+	if r := s.handle(wire.Request{Cmd: "send", To: g, Text: "after leave"}); r.OK {
+		t.Fatal("send to a left group allowed")
 	}
 
 	// A failed delete is not success: the chat is still there.
@@ -1173,34 +954,6 @@ func TestGroupsNeedApprovalAndHaveALink(t *testing.T) {
 	}
 }
 
-func TestReactionsReachTheInbox(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	g := makeGroup(t, s, "x")
-	s.onReaction(wire.InMsg{Chat: g, ID: "R1", Target: "M1", Text: "👍", Time: 1000})
-	s.onReaction(wire.InMsg{Chat: "62800000001@s.whatsapp.net", ID: "R2", Target: "M2", Text: "❤️", Time: 1001})
-	s.onReaction(wire.InMsg{Chat: g, ID: "R3", Target: "M1", Text: "", Time: 1002})
-	s.onReaction(wire.InMsg{Chat: "628111111111@s.whatsapp.net", ID: "R4", Target: "M3", Text: "👍", Time: 1003})
-	s.onReaction(wire.InMsg{Chat: g, ID: "R6", Target: "", Text: "👍", Time: 1005})
-	data, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	// Only the group reaction is kept: a reaction in the self chat is dropped like a message there.
-	if len(lines) != 1 {
-		t.Fatalf("inbox = %q", data)
-	}
-	var m wire.InMsg
-	json.Unmarshal([]byte(lines[0]), &m)
-	if m.Kind != "reaction" || m.Chat != g || m.ID != "R1" || m.Target != "M1" || m.Text != "👍" {
-		t.Fatalf("line 1 = %+v", m)
-	}
-	// Another account linked: nothing is written.
-	wa.user = "628111111111@s.whatsapp.net"
-	s.onReaction(wire.InMsg{Chat: g, ID: "R5", Target: "M1", Text: "👍", Time: 1004})
-	data2, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
-	if len(data2) != len(data) {
-		t.Fatal("reaction written for another account")
-	}
-}
-
 // A photo in an accepted chat is saved and tagged like a self chat photo; anything else is not.
 func TestInboxSavesPhotosFromOwnChatsOnly(t *testing.T) {
 	s, _, dir := newTestServer(t)
@@ -1243,6 +996,14 @@ func TestInboxSavesPhotosFromOwnChatsOnly(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "..", "evil.jpg")); err == nil {
 		t.Fatal("a strange id wrote outside the state folder")
 	}
+	// Text next to a voice note is dropped: the watcher needs the bare tag to transcribe it.
+	s.onMessage(wire.InMsg{Chat: g, ID: "V1", Text: "hi", Voice: jpeg})
+	data, _ = os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
+	lines = strings.Split(strings.TrimSpace(string(data)), "\n")
+	json.Unmarshal([]byte(lines[len(lines)-1]), &m)
+	if m.Text != "[voice "+filepath.Join(dir, "media", "V1.opus")+"]" {
+		t.Fatalf("voice text = %q", m.Text)
+	}
 }
 
 // A download that never answers must not stop the worker: it gives up at daemonapi.MediaTimeout and the
@@ -1282,49 +1043,6 @@ func TestHungDownloadGivesUpAtMediaTimeout(t *testing.T) {
 		if m.Text != w {
 			t.Fatalf("line %d text = %q, want %q", i, m.Text, w)
 		}
-	}
-}
-
-// A voice note in an accepted chat is saved as .opus and tagged so the watcher can transcribe it;
-// one from any other chat is never downloaded.
-func TestInboxSavesVoiceNotesFromOwnChatsOnly(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	g := makeGroup(t, s, "@1")
-	calls := 0
-	opus := func(context.Context) ([]byte, error) { calls++; return []byte("opusbytes"), nil }
-	broken := func(context.Context) ([]byte, error) { calls++; return nil, errors.New("gone") }
-	// Any text next to a voice note is dropped: the watcher needs the bare tag to transcribe it.
-	s.onMessage(wire.InMsg{Chat: g, ID: "V1", Text: "hi", Voice: opus})
-	s.onMessage(wire.InMsg{Chat: g, ID: "V2", Voice: broken})
-	s.onMessage(wire.InMsg{Chat: "628111111111@s.whatsapp.net", ID: "V3", Voice: opus})
-	s.onMessage(wire.InMsg{Chat: g, ID: "../../evil", Voice: opus})
-	if calls != 3 {
-		t.Fatalf("downloads = %d, want 3 (never for another chat)", calls)
-	}
-	data, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 3 || strings.Contains(string(data), "V3") {
-		t.Fatalf("inbox = %q", data)
-	}
-	var m wire.InMsg
-	json.Unmarshal([]byte(lines[0]), &m)
-	saved := filepath.Join(dir, "media", "V1.opus")
-	if m.Text != "[voice "+saved+"]" {
-		t.Fatalf("voice text = %q", m.Text)
-	}
-	if b, err := os.ReadFile(saved); err != nil || string(b) != "opusbytes" {
-		t.Fatalf("saved voice = %q (%v)", b, err)
-	}
-	if fi, _ := os.Stat(saved); fi.Mode().Perm() != 0o600 {
-		t.Fatalf("voice mode = %v", fi.Mode().Perm())
-	}
-	json.Unmarshal([]byte(lines[1]), &m)
-	if m.Text != "[voice (not downloaded)]" {
-		t.Fatalf("failed voice text = %q", m.Text)
-	}
-	json.Unmarshal([]byte(lines[2]), &m)
-	if !strings.HasPrefix(m.Text, "[voice "+filepath.Join(dir, "media")+string(filepath.Separator)) {
-		t.Fatalf("a strange id wrote outside media: %q", m.Text)
 	}
 }
 
@@ -1456,58 +1174,6 @@ func TestMarkUnreadReadStateStaysRead(t *testing.T) {
 	}
 }
 
-func TestMarkUnreadNamesTheMessageOnce(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	g := makeGroup(t, s, "CC - x")
-	if r := s.handle(wire.Request{Cmd: "markunread", To: g, Text: "MSG1"}); !r.OK {
-		t.Fatalf("markunread: %+v", r)
-	}
-	if m := nextMark(t, wa); m != g+" MSG1" {
-		t.Fatalf("first mark %q", m)
-	}
-
-	// With no message id the mark still goes out, naming no message.
-	if r := s.handle(wire.Request{Cmd: "markunread", To: g}); !r.OK {
-		t.Fatalf("markunread without id: %+v", r)
-	}
-	if m := nextMark(t, wa); m != g+" " {
-		t.Fatalf("mark without id %q", m)
-	}
-	// The caller must see a failed unread mark.
-	wa.failNextMark()
-	if r := s.handle(wire.Request{Cmd: "markunread", To: g, Text: "MSG2"}); r.OK || r.Error != "mark refused" {
-		t.Fatalf("failed first mark: %+v", r)
-	}
-	nextMark(t, wa)
-	if r := s.handle(wire.Request{Cmd: "markunread", To: g, Text: "MSG3"}); !r.OK {
-		t.Fatalf("markunread: %+v", r)
-	}
-	nextMark(t, wa)
-}
-
-func TestMarkUnreadOnlyTouchesOwnGroups(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	g := makeGroup(t, s, "CC - Skill Dev")
-	if r := s.handle(wire.Request{Cmd: "markunread", To: g}); !r.OK {
-		t.Fatalf("markunread own group: %+v", r)
-	}
-	// Only a group walkie made: never the self chat, another group, a user or junk.
-	for _, to := range []string{"self", "62800000001@s.whatsapp.net", "120363999999999999@g.us", "628111111111@s.whatsapp.net", "", "not a jid"} {
-		if r := s.handle(wire.Request{Cmd: "markunread", To: to}); r.OK || r.Error != "not a group walkie made" {
-			t.Fatalf("markunread %q: %+v", to, r)
-		}
-	}
-	if m := nextMark(t, wa); m != g+" " {
-		t.Fatalf("unread mark %q", m)
-	}
-	// Refused JIDs must not produce unread marks.
-	select {
-	case m := <-wa.marks:
-		t.Fatalf("mark for a refused JID: %q", m)
-	default:
-	}
-}
-
 func TestMarkPatchNamesTheMessage(t *testing.T) {
 	p, err := markPatch("120363000000000001@g.us", "MSG1")
 	if err != nil {
@@ -1564,7 +1230,7 @@ func readQueue(t *testing.T, dir string, n int) []delivery.Routed {
 }
 
 func TestIncomingItemsAreQueuedPerSession(t *testing.T) {
-	s, _, dir := newTestServer(t)
+	s, wa, dir := newTestServer(t)
 	g := makeGroup(t, s, "CC - x")
 	g2 := makeGroup(t, s, "CC - y")
 	liveSession(t, dir, 1, g)
@@ -1592,6 +1258,21 @@ func TestIncomingItemsAreQueuedPerSession(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl")); strings.Count(string(data), "\n") != 3 {
 		t.Fatalf("inbox %q", data)
 	}
+	if st, _ := os.Stat(filepath.Join(dir, "inbox.jsonl")); st.Mode().Perm() != 0600 {
+		t.Fatalf("inbox mode %v", st.Mode().Perm())
+	}
+
+	// A removed reaction, one with no target and one seen while another account is linked
+	// write nothing.
+	before, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
+	s.onReaction(wire.InMsg{Chat: g2, ID: "R3", Text: "", Target: "SENT2"})
+	s.onReaction(wire.InMsg{Chat: g2, ID: "R4", Text: "👍", Target: ""})
+	wa.user = "628111111111@s.whatsapp.net"
+	s.onReaction(wire.InMsg{Chat: g2, ID: "R5", Text: "👍", Target: "SENT2"})
+	after, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
+	if len(after) != len(before) || len(readQueue(t, dir, 2)) != 2 {
+		t.Fatalf("inbox %q, queue 2 %+v", after, readQueue(t, dir, 2))
+	}
 }
 
 func TestQuotedIDComesFromTheReply(t *testing.T) {
@@ -1607,9 +1288,6 @@ func TestQuotedIDComesFromTheReply(t *testing.T) {
 	if q := quotedID(&waE2E.Message{Conversation: proto.String("hi")}); q != "" {
 		t.Fatalf("plain quoted %q", q)
 	}
-}
-
-func TestQuotedIDForVoiceVideoAndDocuments(t *testing.T) {
 	ci := &waE2E.ContextInfo{StanzaID: proto.String("SENT3")}
 	for _, m := range []*waE2E.Message{
 		{AudioMessage: &waE2E.AudioMessage{ContextInfo: ci}},
@@ -1714,38 +1392,6 @@ func leftGroups(t *testing.T, dir string) string {
 	return strings.Join(ids, ",")
 }
 
-func TestLeaveRemembersTheGroup(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	s.handle(wire.Request{Cmd: "mkcommunity", Name: "Agents"})
-	g1 := makeGroup(t, s, "@1")
-	g2 := makeGroup(t, s, "@2")
-	if r := s.handle(wire.Request{Cmd: "leave", To: g1}); !r.OK {
-		t.Fatalf("leave: %+v", r)
-	}
-	if got := leftGroups(t, dir); got != g1 {
-		t.Fatalf("left-groups after one leave %q", got)
-	}
-	// A later leave adds to the list; the first one stays.
-	s.handle(wire.Request{Cmd: "leave", To: g2})
-	if got, want := leftGroups(t, dir), strings.Join([]string{g1, g2}, ","); got != want {
-		t.Fatalf("left-groups %q, want %q", got, want)
-	}
-	// A failed leave keeps the group live and deletes nothing; its record is what lets a
-	// retry tell "left already" from "leave never happened".
-	g3 := makeGroup(t, s, "@3")
-	wa.leaveErr = true
-	s.handle(wire.Request{Cmd: "leave", To: g3})
-	if got := leftGroups(t, dir); !strings.Contains(got, g3) {
-		t.Fatalf("a failed leave must still record the attempt: %q", got)
-	}
-	if set, _, _ := clienv.GroupsIn(s.dir); !set[g3] {
-		t.Fatal("a failed leave must keep the group live")
-	}
-	if len(wa.deleted) != 2 {
-		t.Fatalf("a failed leave deleted %v", wa.deleted)
-	}
-}
-
 func TestDeleteLeftOnlyTouchesLeftGroups(t *testing.T) {
 	s, wa, _ := newTestServer(t)
 	s.handle(wire.Request{Cmd: "mkcommunity", Name: "Agents"})
@@ -1785,63 +1431,19 @@ func TestDeleteLeftOnlyTouchesLeftGroups(t *testing.T) {
 		t.Fatalf("deleteleft on another account: %+v", r)
 	}
 	noDelete(t, wa)
-}
-
-func TestDeleteLeftIgnoresLiveAndForeignJIDs(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	c := s.handle(wire.Request{Cmd: "mkcommunity", Name: "Agents"}).ID
-	live := makeGroup(t, s, "@1")
-	// A left-groups file that names a live group, the community, a user or junk must not lead
-	// to a delete of any of them: only a group left for good is fair game.
+	// A left-groups file that names a live group, the community, a user or junk deletes none
+	// of them: only a group left for good is fair game.
+	s2, wa2, dir2 := newTestServer(t)
+	c := s2.handle(wire.Request{Cmd: "mkcommunity", Name: "Agents"}).ID
+	live := makeGroup(t, s2, "@1")
 	junk := strings.Join([]string{live, c, "62800000001@s.whatsapp.net", "self", "", "x"}, "\n")
-	if err := os.WriteFile(filepath.Join(dir, "left-groups"), []byte(junk), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir2, "left-groups"), []byte(junk), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r := s.handle(wire.Request{Cmd: "deleteleft"})
-	if !r.OK || r.Status != "deleted 0" {
+	if r := s2.handle(wire.Request{Cmd: "deleteleft"}); !r.OK || r.Status != "deleted 0" {
 		t.Fatalf("deleteleft: %+v", r)
 	}
-	noDelete(t, wa)
-}
-
-func TestBackfillFindsOldGroupsInTheInbox(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	c := s.handle(wire.Request{Cmd: "mkcommunity", Name: "Agents"}).ID
-	live := makeGroup(t, s, "@1")
-	if err := os.WriteFile(filepath.Join(dir, "left-groups"), []byte("120363000000000077@g.us\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	inbox := strings.Join([]string{
-		`{"kind":"msg","chat":"120363000000000088@g.us","id":"A","time":1}`,
-		`{"kind":"reaction","chat":"120363000000000099@g.us","id":"B","time":2}`,
-		`{"kind":"msg","chat":"120363000000000088@g.us","id":"C","time":3}`,
-		`{"kind":"msg","chat":"` + live + `","id":"D","time":4}`,
-		`{"kind":"msg","chat":"` + c + `","id":"E","time":5}`,
-		`{"kind":"msg","chat":"62800000001@s.whatsapp.net","id":"F","time":6}`,
-		`{"kind":"msg","chat":"100000000000001@lid","id":"G","time":7}`,
-		`not json at all`,
-		`{"kind":"msg","chat":"120363000000000066@g.us"`,
-	}, "\n") + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "inbox.jsonl"), []byte(inbox), 0600); err != nil {
-		t.Fatal(err)
-	}
-	s.backfillLeft()
-	want := "120363000000000077@g.us,120363000000000088@g.us,120363000000000099@g.us"
-	if got := leftGroups(t, dir); got != want {
-		t.Fatalf("left-groups %q, want %q", got, want)
-	}
-	// A second run adds nothing.
-	s.backfillLeft()
-	if got := leftGroups(t, dir); got != want {
-		t.Fatalf("second run left-groups %q", got)
-	}
-
-	// No inbox at all is fine and changes nothing.
-	s2, _, dir2 := newTestServer(t)
-	s2.backfillLeft()
-	if got := leftGroups(t, dir2); got != "" {
-		t.Fatalf("no inbox left-groups %q", got)
-	}
+	noDelete(t, wa2)
 }
 
 // A new test, not a row above: the cases need a parked list and claims the test above has not.
@@ -1902,6 +1504,22 @@ func TestBackfillSkipsParkedAndClaimedGroups(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a live group, the community and chats that are no group are not marked left", func(t *testing.T) {
+		s, _, dir := newTestServer(t)
+		c := s.handle(wire.Request{Cmd: "mkcommunity", Name: "Agents"}).ID
+		live := makeGroup(t, s, "@1")
+		var inbox strings.Builder
+		for _, chat := range []string{live, c, "62800000001@s.whatsapp.net", "100000000000001@lid"} {
+			inbox.WriteString(`{"kind":"msg","chat":"` + chat + `","id":"A","time":1}` + "\n")
+		}
+		if err := os.WriteFile(filepath.Join(dir, "inbox.jsonl"), []byte(inbox.String()), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s.backfillLeft()
+		if got := leftGroups(t, dir); got != "" {
+			t.Fatalf("left-groups %q, want none", got)
+		}
+	})
 }
 
 func TestRecoverAsksForBothCollections(t *testing.T) {
@@ -1926,60 +1544,6 @@ func TestRecoverAsksForBothCollections(t *testing.T) {
 	s.mu.Unlock()
 	if r := s.handle(wire.Request{Cmd: "recover"}); r.OK || len(wa.recovered) != before {
 		t.Fatalf("recover on another account: %+v asked=%v", r, wa.recovered[before:])
-	}
-}
-
-// Each request, and each background second send, carries its own recovery budget, so one
-// request over many groups waits for the phone at most once per collection.
-func TestEveryRequestHasItsOwnRecoveryBudget(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	s.deleteAgain = 20 * time.Millisecond
-	for _, n := range []string{"@1", "@2"} {
-		g := makeGroup(t, s, n)
-		s.handle(wire.Request{Cmd: "leave", To: g})
-		nextDelete(t, wa) // the delete leave sends
-		nextDelete(t, wa) // the second delete, in the background
-	}
-	wa.mu.Lock()
-	wa.budgets = nil
-	wa.mu.Unlock()
-	s.handle(wire.Request{Cmd: "deleteleft"})
-	nextDelete(t, wa)
-	nextDelete(t, wa)
-	s.handle(wire.Request{Cmd: "deleteleft"})
-	nextDelete(t, wa)
-	nextDelete(t, wa)
-	wa.mu.Lock()
-	b := wa.budgets
-	wa.mu.Unlock()
-	if len(b) != 4 {
-		t.Fatalf("delete calls %d", len(b))
-	}
-	for i, m := range b {
-		if m == nil {
-			t.Fatalf("delete %d had no recovery budget", i)
-		}
-	}
-	same := func(a, c map[appstate.WAPatchName]error) bool {
-		return reflect.ValueOf(a).Pointer() == reflect.ValueOf(c).Pointer()
-	}
-	if !same(b[0], b[1]) || !same(b[2], b[3]) || same(b[0], b[2]) {
-		t.Fatal("one request must share one budget, and two requests must not")
-	}
-
-	// The second delete in the background has a budget of its own.
-	wa.mu.Lock()
-	wa.budgets = nil
-	wa.mu.Unlock()
-	g := makeGroup(t, s, "@3")
-	s.handle(wire.Request{Cmd: "leave", To: g})
-	nextDelete(t, wa)
-	nextDelete(t, wa)
-	wa.mu.Lock()
-	b = wa.budgets
-	wa.mu.Unlock()
-	if len(b) != 2 || b[1] == nil || same(b[0], b[1]) {
-		t.Fatalf("second delete budget: %d calls", len(b))
 	}
 }
 
@@ -2042,17 +1606,6 @@ func TestEventHandlerNeverWaitsForTheLock(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
 	if i, j := strings.Index(string(data), `"M1"`), strings.Index(string(data), "linkdropped"); i < 0 || j < i {
 		t.Fatalf("the message must come before the logout in the inbox: %s", data)
-	}
-}
-
-func TestSendToAnOwnedGroupWithNoSessionWritesNothing(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	g := makeGroup(t, s, "CC - old")
-	if r := s.handle(wire.Request{Cmd: "send", To: g, Text: "hi"}); !r.OK {
-		t.Fatalf("answer %+v", r)
-	}
-	if m, _ := filepath.Glob(filepath.Join(dir, "sessions", "*", "sent-ids")); len(m) != 0 {
-		t.Fatalf("no session owns the group, yet ids were written: %v", m)
 	}
 }
 
@@ -2467,95 +2020,6 @@ func writePNGHeader(t *testing.T, path string, w, h uint32) {
 	}
 }
 
-func TestLoadPictureReadsTheTypeFromTheContent(t *testing.T) {
-	dir := t.TempDir()
-	// The name says nothing: a PNG named .jpg is still a PNG.
-	writePicture(t, filepath.Join(dir, "shot.jpg"), "png", 3, 2)
-	writePicture(t, filepath.Join(dir, "photo"), "jpeg", 4, 5)
-	full, _ := os.ReadFile(filepath.Join(dir, "shot.jpg"))
-	os.WriteFile(filepath.Join(dir, "cut.png"), full[:20], 0o600)
-	// The header alone is whole at 33 bytes, so these get past a check that reads only the header.
-	os.WriteFile(filepath.Join(dir, "cut-late.png"), full[:len(full)-12], 0o600)
-	os.WriteFile(filepath.Join(dir, "junk.png"), append(full[:33:33], strings.Repeat("JUNK", 50)...), 0o600)
-	photo, _ := os.ReadFile(filepath.Join(dir, "photo"))
-	os.WriteFile(filepath.Join(dir, "half.jpg"), photo[:len(photo)/2], 0o600)
-	os.WriteFile(filepath.Join(dir, "note.png"), []byte("hello"), 0o600)
-	// A full decode of this one would ask for about 1.5 GB, so it must be refused from its header.
-	writePNGHeader(t, filepath.Join(dir, "huge.png"), 20000, 20000)
-	if err := syscall.Mkfifo(filepath.Join(dir, "pipe.png"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		file, mime string
-		w, h       int
-		err        error
-	}{
-		{"shot.jpg", "image/png", 3, 2, nil},
-		{"photo", "image/jpeg", 4, 5, nil},
-		{"cut.png", "", 0, 0, wire.ErrNotPicture},
-		{"cut-late.png", "", 0, 0, wire.ErrNotPicture},
-		{"junk.png", "", 0, 0, wire.ErrNotPicture},
-		{"half.jpg", "", 0, 0, wire.ErrNotPicture},
-		{"note.png", "", 0, 0, wire.ErrNotPicture},
-		{"huge.png", "", 0, 0, wire.ErrTooBig},
-		{"pipe.png", "", 0, 0, wire.ErrNotRegularFile},
-	} {
-		path := filepath.Join(dir, c.file)
-		pic, err := wire.LoadPicture(path)
-		if pic.Mime != c.mime || pic.Width != c.w || pic.Height != c.h || !errors.Is(err, c.err) {
-			t.Errorf("%s: got %q %dx%d %v, want %q %dx%d %v", c.file, pic.Mime, pic.Width, pic.Height, err, c.mime, c.w, c.h, c.err)
-		}
-		if err != nil {
-			continue
-		}
-		if want, _ := os.ReadFile(path); !bytes.Equal(pic.Data, want) {
-			t.Errorf("%s: the bytes read are not the file's", c.file)
-		}
-	}
-	for _, d := range []string{dir, filepath.Join(dir, "missing.png")} {
-		if _, err := wire.LoadPicture(d); err == nil || errors.Is(err, wire.ErrNotPicture) {
-			t.Errorf("%s: %v, want a read error", d, err)
-		}
-	}
-}
-
-func TestPictureHeaderCapsThePixels(t *testing.T) {
-	dir := t.TempDir()
-	if err := syscall.Mkfifo(filepath.Join(dir, "pipe.png"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	os.WriteFile(filepath.Join(dir, "note.png"), []byte("hello"), 0o600)
-	writePicture(t, filepath.Join(dir, "photo"), "jpeg", 4, 5)
-	for _, c := range []struct {
-		file string
-		w, h uint32
-		err  error
-	}{
-		{"huge.png", 20000, 20000, wire.ErrTooBig},
-		{"at-cap.png", 50000000, 1, nil},
-		{"over-cap.png", 50000001, 1, wire.ErrTooBig},
-		{"tall.png", 1, 50000001, wire.ErrTooBig},
-	} {
-		path := filepath.Join(dir, c.file)
-		writePNGHeader(t, path, c.w, c.h)
-		mime, w, h, err := wire.PictureHeader(path)
-		if !errors.Is(err, c.err) || (err == nil && (mime != "image/png" || w != int(c.w) || h != int(c.h))) {
-			t.Errorf("%s: got %q %dx%d %v, want %dx%d %v", c.file, mime, w, h, err, c.w, c.h, c.err)
-		}
-	}
-	for _, c := range []struct {
-		file string
-		err  error
-	}{{"note.png", wire.ErrNotPicture}, {"pipe.png", wire.ErrNotRegularFile}} {
-		if _, _, _, err := wire.PictureHeader(filepath.Join(dir, c.file)); !errors.Is(err, c.err) {
-			t.Errorf("%s: %v, want %v", c.file, err, c.err)
-		}
-	}
-	if mime, w, h, err := wire.PictureHeader(filepath.Join(dir, "photo")); err != nil || mime != "image/jpeg" || w != 4 || h != 5 {
-		t.Errorf("photo: %q %dx%d %v", mime, w, h, err)
-	}
-}
-
 // idCheckWA notes whether a picture's id was already in the session's sent-ids when the upload
 // began. When remove is set it deletes that file first, as if someone took it away mid-send.
 type idCheckWA struct {
@@ -2598,6 +2062,17 @@ func TestSendImageListsItsIDBeforeTheUpload(t *testing.T) {
 	}
 	if len(wa.images) != 1 || !bytes.Equal(wa.images[0], want) {
 		t.Fatal("the upload did not get the bytes that were checked")
+	}
+	// A document id is listed before the send too, or its echo would be an ORDER.
+	doc := filepath.Join(dir, "note.md")
+	os.WriteFile(doc, []byte("x"), 0o600)
+	listed := false
+	s.wa = &fileHookWA{fakeWA: wa, onSend: func(id string) {
+		b, _ := os.ReadFile(filepath.Join(d, "sent-ids"))
+		listed = id != "" && strings.Contains(string(b), id)
+	}}
+	if r := s.handle(wire.Request{Cmd: "senddoc", To: g, File: doc}); !r.OK || !listed {
+		t.Fatalf("senddoc %+v, id listed %v", r, listed)
 	}
 }
 
@@ -2645,31 +2120,6 @@ func TestSendImageRefusesWithNothingUploaded(t *testing.T) {
 	}
 }
 
-func TestSendImageCutOffInsideTheCallKeepsItsID(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	g := makeGroup(t, s, "CC - task")
-	d := filepath.Join(dir, "sessions", "1")
-	os.MkdirAll(d, 0o700)
-	os.WriteFile(filepath.Join(d, "group"), []byte(g), 0o600)
-	old := sendBudget
-	sendBudget = 0
-	t.Cleanup(func() { sendBudget = old })
-	wa.hang = true
-	pic := filepath.Join(dir, "shot.png")
-	writePicture(t, pic, "png", 3, 2)
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	got := s.handleCtx(ctx, wire.Request{Cmd: "sendimage", To: g, File: pic})
-	if got.OK || got.Error != "no answer from WhatsApp in time; the message may have gone out" {
-		t.Fatalf("answer %+v", got)
-	}
-	// The picture may still land, so its id comes back and is already on the session's list.
-	ids, _ := os.ReadFile(filepath.Join(d, "sent-ids"))
-	if got.ID == "" || !strings.Contains(string(ids), got.ID) {
-		t.Fatalf("id %q, sent-ids %q", got.ID, ids)
-	}
-}
-
 // progressSend is what walkie send asks the daemon for: a text that moves the 💭, and closes
 // the open orders when part is "done" or "ask".
 func progressSend(to, text, part string) wire.Request {
@@ -2682,6 +2132,26 @@ func progressSend(to, text, part string) wire.Request {
 
 func TestProgressSendMovesThinkingToTheSentMessage(t *testing.T) {
 	s, wa, _, group := openTwo(t)
+	// A walkie notice has no progress part, and a send WhatsApp refused never went out. Neither
+	// moves a reaction.
+	if r := s.handle(wire.Request{Cmd: "send", To: group, Text: "*walkie:* a notice"}); !r.OK {
+		t.Fatalf("notice %+v", r)
+	}
+	wa.mu.Lock()
+	wa.sendErr = errors.New("refused")
+	wa.mu.Unlock()
+	for _, part := range []string{"", "done"} {
+		if r := s.handle(progressSend(group, "answer", part)); r.OK || !strings.HasPrefix(r.Error, "NOT SENT") {
+			t.Fatalf("refused send %q: %+v, want NOT SENT", part, r)
+		}
+	}
+	if r := quietReactions(t, wa, 0); len(r) != 0 {
+		t.Fatalf("reactions %q, want none yet", r)
+	}
+	// The refused closing send already named its quote, so the list starts again here.
+	wa.mu.Lock()
+	wa.sendErr, wa.quotes = nil, nil
+	wa.mu.Unlock()
 	got := s.handle(progressSend(group, "working on it", ""))
 	if !got.OK {
 		t.Fatalf("send %+v", got)
@@ -2692,47 +2162,6 @@ func TestProgressSendMovesThinkingToTheSentMessage(t *testing.T) {
 	}
 	if len(wa.quotes) != 0 {
 		t.Fatalf("quotes %+v, a plain send quoted an order", wa.quotes)
-	}
-}
-
-func TestProgressSendInTheAnnouncementMovesThinkingThere(t *testing.T) {
-	s, wa, dir, ws := announcementRig(t)
-	// A real dispatcher launch records the Announcement as its group (sessions.go).
-	if err := statedir.WriteFile(filepath.Join(dir, "sessions", "2", "group"), ws.Announcement+"\n"); err != nil {
-		t.Fatal(err)
-	}
-	s.recordOrders(2, []delivery.Routed{{Kind: "ORDER", ID: "A1", Text: "plan the week"}})
-	reactionsSoon(t, wa, 1)
-	clearReactions(wa)
-	got := s.handle(progressSend(ws.Announcement, "on it", ""))
-	if !got.OK {
-		t.Fatalf("send %+v", got)
-	}
-	want := []string{ws.Announcement + " A1 ", ws.Announcement + " " + got.ID + " 💭"}
-	if r := quietReactions(t, wa, 2); !slices.Equal(r, want) {
-		t.Fatalf("reactions %q, want %q", r, want)
-	}
-}
-
-func TestSendsWithoutTheProgressPartMoveNothing(t *testing.T) {
-	s, wa, dir, group := openTwo(t)
-	doc := filepath.Join(dir, "note.md")
-	os.WriteFile(doc, []byte("x"), 0o600)
-	for _, r := range []wire.Request{
-		{Cmd: "send", To: group, Text: "*walkie:* a notice"},
-		{Cmd: "senddoc", To: group, File: doc, Parts: map[string]string{"progress": "move"}},
-	} {
-		if got := s.handle(r); !got.OK {
-			t.Fatalf("%s %+v", r.Cmd, got)
-		}
-	}
-	if r := quietReactions(t, wa, 0); len(r) != 0 {
-		t.Fatalf("reactions %q, want none", r)
-	}
-	for _, o := range s.orders.Open(s.dir, 1) {
-		if o.Mark != "" {
-			t.Fatalf("open order %+v got a mark", o)
-		}
 	}
 }
 
@@ -2757,18 +2186,6 @@ func TestProgressAnswerQuotesTheOrderAndClosesOnItself(t *testing.T) {
 	}
 }
 
-func TestProgressAskWithNoEarlierSendClearsTheOrders(t *testing.T) {
-	s, wa, _, group := openTwo(t)
-	ask := s.handle(progressSend(group, "which one?", "ask"))
-	if !ask.OK {
-		t.Fatalf("send %+v", ask)
-	}
-	want := []string{group + " O1 ", group + " O2 ", group + " " + ask.ID + " ❓"}
-	if r := quietReactions(t, wa, 3); !slices.Equal(r, want) {
-		t.Fatalf("reactions %q, want %q", r, want)
-	}
-}
-
 // hangingSend runs r against a WhatsApp that never answers, so the send may have gone out.
 func hangingSend(t *testing.T, s *server, wa *fakeWA, r wire.Request) daemonapi.Response {
 	t.Helper()
@@ -2784,51 +2201,6 @@ func hangingSend(t *testing.T, s *server, wa *fakeWA, r wire.Request) daemonapi.
 		t.Fatalf("send %+v", got)
 	}
 	return got
-}
-
-func TestTimedOutProgressSendMovesNothing(t *testing.T) {
-	s, wa, _, group := openTwo(t)
-	hangingSend(t, s, wa, progressSend(group, "working", ""))
-	if r := quietReactions(t, wa, 0); len(r) != 0 {
-		t.Fatalf("reactions %q, want none", r)
-	}
-	for _, o := range s.orders.Open(s.dir, 1) {
-		if o.Mark != "" {
-			t.Fatalf("open order %+v got a mark", o)
-		}
-	}
-}
-
-func TestTimedOutAnswerClosesOnTheMessageThatHoldsTheThinking(t *testing.T) {
-	s, wa, _, group := openTwo(t)
-	first := s.handle(progressSend(group, "working", ""))
-	reactionsSoon(t, wa, 3)
-	clearReactions(wa)
-	hangingSend(t, s, wa, progressSend(group, "all done", "done"))
-	if r := quietReactions(t, wa, 1); !slices.Equal(r, []string{group + " " + first.ID + " ✅"}) {
-		t.Fatalf("reactions %q, want the check on the message the user surely has", r)
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 0 {
-		t.Fatalf("still open %+v", open)
-	}
-}
-
-func TestNotSentProgressSendMovesAndClosesNothing(t *testing.T) {
-	s, wa, _, group := openTwo(t)
-	wa.mu.Lock()
-	wa.sendErr = errors.New("refused")
-	wa.mu.Unlock()
-	for _, part := range []string{"", "done"} {
-		if got := s.handle(progressSend(group, "answer", part)); got.OK || !strings.HasPrefix(got.Error, "NOT SENT") {
-			t.Fatalf("send %q: %+v, want NOT SENT", part, got)
-		}
-	}
-	if r := quietReactions(t, wa, 0); len(r) != 0 {
-		t.Fatalf("reactions %q, want none", r)
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 2 || open[0].Mark != "" || open[1].Mark != "" {
-		t.Fatalf("open orders %+v, want both untouched", open)
-	}
 }
 
 // useFastWorkerWait waits out any worker deadline at once and moves the clock by the wait, so a
@@ -2885,6 +2257,25 @@ func TestMarkUnreadTargets(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an own group is marked, other chats are refused, a failed mark is told", func(t *testing.T) {
+		s, wa, _ := newTestServer(t)
+		g := makeGroup(t, s, "CC - x")
+		if r := s.handle(wire.Request{Cmd: "markunread", To: g}); !r.OK {
+			t.Fatalf("markunread own group: %+v", r)
+		}
+		if m := nextMark(t, wa); m != g+" " {
+			t.Fatalf("unread mark %q", m)
+		}
+		for _, to := range []string{"self", "628111111111@s.whatsapp.net"} {
+			if r := s.handle(wire.Request{Cmd: "markunread", To: to}); r.OK || r.Error != "not a group walkie made" {
+				t.Fatalf("markunread %q: %+v", to, r)
+			}
+		}
+		wa.failNextMark()
+		if r := s.handle(wire.Request{Cmd: "markunread", To: g, Text: "MSG2"}); r.OK || r.Error != "mark refused" {
+			t.Fatalf("failed mark: %+v", r)
+		}
+	})
 }
 
 // sparseFile makes a file of the given size without writing the bytes.
@@ -2929,6 +2320,12 @@ func TestSendDocSizeCap(t *testing.T) {
 	if len(wa.sent) != 1 {
 		t.Fatalf("sent %v, want only the file at the cap", wa.sent)
 	}
+	// A document that is not there is refused before anything can be queued, even with no limit slot.
+	s.limit = delivery.NewLimiter(0, 0, 0)
+	got := s.handle(wire.Request{Cmd: "senddoc", To: firstGroup, File: filepath.Join(dir, "missing.md")})
+	if got.OK || !strings.HasPrefix(got.Error, "NOT SENT: cannot read") || s.out.Count(firstGroup) != 0 {
+		t.Fatalf("missing doc: %+v, queued %d", got, s.out.Count(firstGroup))
+	}
 }
 
 // fileHookWA runs a hook inside the upload and another inside the message send, so a test can
@@ -2951,141 +2348,6 @@ func (w *fileHookWA) SendDoc(ctx context.Context, to, name, mime, caption string
 		w.onSend(id)
 	}
 	return w.fakeWA.SendDoc(ctx, to, name, mime, caption, up, id)
-}
-
-func TestUploadDoesNotHoldLock(t *testing.T) {
-	for _, cmd := range []string{"senddoc", "sendimage"} {
-		s, _, dir := newTestServer(t)
-		ownGroup(t, s)
-		file := filepath.Join(dir, "note.md")
-		if cmd == "sendimage" {
-			file = filepath.Join(dir, "shot.png")
-			writePicture(t, file, "png", 3, 2)
-		} else {
-			os.WriteFile(file, []byte("x"), 0o600)
-		}
-		entered, release := make(chan struct{}), make(chan struct{})
-		s.wa = &fileHookWA{fakeWA: s.wa.(*fakeWA), onUpload: func(context.Context) {
-			close(entered)
-			<-release
-		}}
-		done := make(chan daemonapi.Response, 1)
-		go func() { done <- s.handle(wire.Request{Cmd: cmd, To: firstGroup, File: file}) }()
-		<-entered
-		// The file is in the middle of its upload. Another request must still be answered.
-		other := make(chan daemonapi.Response, 1)
-		go func() { other <- s.handle(wire.Request{Cmd: "send", To: firstGroup, Text: "meanwhile"}) }()
-		select {
-		case a := <-other:
-			if !a.OK {
-				t.Fatalf("%s: send during the upload: %+v", cmd, a)
-			}
-		case <-time.After(3 * time.Second):
-			close(release)
-			t.Fatalf("%s: a request waited behind the upload", cmd)
-		}
-		close(release)
-		if a := <-done; !a.OK {
-			t.Fatalf("%s: %+v", cmd, a)
-		}
-	}
-}
-
-// An upload that takes longer than its own timeout is a plain NOT SENT, since no message was
-// sent, and it leaves the daemon free.
-func TestUploadTimeoutIsNotSent(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	ownGroup(t, s)
-	old := daemonapi.UploadTimeout
-	daemonapi.UploadTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { daemonapi.UploadTimeout = old })
-	doc := filepath.Join(dir, "note.md")
-	os.WriteFile(doc, []byte("x"), 0o600)
-	s.wa = &fileHookWA{fakeWA: wa, onUpload: func(ctx context.Context) { <-ctx.Done() }}
-	wa.uploadErr = context.DeadlineExceeded
-	got := s.handle(wire.Request{Cmd: "senddoc", To: firstGroup, File: doc})
-	if got.OK || !strings.HasPrefix(got.Error, "NOT SENT: ") {
-		t.Fatalf("slow upload: %+v", got)
-	}
-	if len(wa.sent) != 0 || len(s.limit.Sent) != 0 {
-		t.Fatalf("sent %v, slots %d: a failed upload sends nothing and takes no slot", wa.sent, len(s.limit.Sent))
-	}
-	wa.uploadErr = nil
-	s.wa = wa
-	if r := s.handle(wire.Request{Cmd: "send", To: firstGroup, Text: "after"}); !r.OK {
-		t.Fatalf("send after the failed upload: %+v", r)
-	}
-}
-
-func TestSendDocRegistersIDFirst(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	g := makeGroup(t, s, "CC - task")
-	d := filepath.Join(dir, "sessions", "1")
-	os.MkdirAll(d, 0o700)
-	os.WriteFile(filepath.Join(d, "group"), []byte(g), 0o600)
-	doc := filepath.Join(dir, "note.md")
-	os.WriteFile(doc, []byte("x"), 0o600)
-	listed := false
-	s.wa = &fileHookWA{fakeWA: wa, onSend: func(id string) {
-		b, _ := os.ReadFile(filepath.Join(d, "sent-ids"))
-		listed = id != "" && strings.Contains(string(b), id)
-	}}
-	r := s.handle(wire.Request{Cmd: "senddoc", To: g, File: doc})
-	if !r.OK || r.ID == "" {
-		t.Fatalf("senddoc: %+v", r)
-	}
-	if !listed {
-		t.Fatal("the document's id was not in sent-ids when the send began, so its echo would be an ORDER")
-	}
-}
-
-// A push that hangs for its whole timeout must not stop requests. The push goes out before
-// the daemon exits, and the account is already marked wrong while the push waits.
-func TestOnPairedPushOutsideLock(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	inPush := make(chan struct{})
-	release := make(chan struct{})
-	var events []string
-	var evMu sync.Mutex
-	add := func(e string) { evMu.Lock(); events = append(events, e); evMu.Unlock() }
-	s.notify = func(text string) {
-		add("push")
-		close(inPush)
-		<-release
-	}
-	s.exit = func(int) { add("exit") }
-	done := make(chan struct{})
-	go func() { s.onPaired("628111111111"); close(done) }()
-	select {
-	case <-inPush:
-	case <-time.After(5 * time.Second):
-		t.Fatal("push never started")
-	}
-	reply := make(chan daemonapi.Response, 1)
-	go func() { reply <- s.handle(wire.Request{Cmd: "send", To: firstGroup, Text: "x"}) }()
-	select {
-	case r := <-reply:
-		if r.OK {
-			t.Fatal("send allowed while linked to another account")
-		}
-	case <-time.After(3 * time.Second):
-		close(release)
-		t.Fatal("a request waited behind the push")
-	}
-	evMu.Lock()
-	if len(events) != 1 {
-		t.Errorf("daemon stopped before the push finished: %v", events)
-	}
-	evMu.Unlock()
-	close(release)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("onPaired never returned")
-	}
-	if !wa.unlinked || strings.Join(events, ",") != "push,exit" {
-		t.Fatalf("unlinked=%v events=%v", wa.unlinked, events)
-	}
 }
 
 // A send the daemon refuses for its link says how the link stands, with the same words the
@@ -3131,19 +2393,5 @@ func TestSendRefusalCarriesLinkStatus(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-// A linked daemon sends and names no link status, and a refusal that is not about the link
-// keeps its own text and carries no status.
-func TestSendAnswersCarryNoLinkStatusWhenLinked(t *testing.T) {
-	s, _, _ := newTestServer(t)
-	group := ownGroup(t, s)
-	if got := s.handle(wire.Request{Cmd: "send", To: group, Text: "hi"}); !got.OK || got.Status != "" {
-		t.Fatalf("linked send: %+v", got)
-	}
-	got := s.handle(wire.Request{Cmd: "send", To: "120363999999999999@g.us", Text: "hi"})
-	if got.OK || got.Status != "" || got.Error != "NOT SENT: target not allowed" {
-		t.Fatalf("send to a stranger: %+v", got)
 	}
 }

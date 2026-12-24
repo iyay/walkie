@@ -43,22 +43,6 @@ func TestFileSendQueuesBeforeItUploads(t *testing.T) {
 	}
 }
 
-func TestBadFileNeverQueues(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	s.limit = delivery.NewLimiter(0, 0, 0)
-	a := makeGroup(t, s, "@1")
-	notPic := filepath.Join(dir, "x.png")
-	os.WriteFile(notPic, []byte("not a picture"), 0o600)
-	for _, r := range []wire.Request{{Cmd: "sendimage", To: a, File: notPic}, {Cmd: "senddoc", To: a, File: filepath.Join(dir, "missing.md")}} {
-		if got := s.handle(r); got.OK || !strings.HasPrefix(got.Error, "NOT SENT") {
-			t.Fatalf("%s: %+v, want NOT SENT", r.Cmd, got)
-		}
-	}
-	if s.out.Count(a) != 0 {
-		t.Fatal("a refused file was queued")
-	}
-}
-
 func TestQueuedFileUploadsAtItsTurn(t *testing.T) {
 	s, wa, dir := newTestServer(t)
 	s.limit = delivery.NewLimiter(0, 0, 0)
