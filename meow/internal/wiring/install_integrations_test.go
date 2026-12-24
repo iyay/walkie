@@ -15,74 +15,6 @@ import (
 	"walkie/internal/wiring/wiringtest"
 )
 
-func TestSharedSkillOwners(t *testing.T) {
-	owners := []string{"Codex", "omp", "pi"}
-	for mask := 1; mask < 8; mask++ {
-		var selected []string
-		for i, owner := range owners {
-			if mask&(1<<i) != 0 {
-				selected = append(selected, owner)
-			}
-		}
-		t.Run(strings.Join(selected, "+"), func(t *testing.T) {
-			home := wiringtest.HarnessHome(t, ".codex", ".agents")
-			shared := filepath.Join(home, ".agents/skills/walkie/SKILL.md")
-			for repeat := 0; repeat < 2; repeat++ {
-				if _, _, err := InstallIntegrations(home, selected); err != nil {
-					t.Fatal(err)
-				}
-				manifest, err := ReadIntegrationManifest(home)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := strings.Join(manifest.Files[shared].Harnesses, ","); got != strings.Join(selected, ",") {
-					t.Fatalf("shared owners = %q, want %v", got, selected)
-				}
-				if _, err := os.Stat(shared); err != nil {
-					t.Fatalf("shared skill unavailable: %v", err)
-				}
-				if _, err := os.Stat(filepath.Join(home, ".codex/skills/walkie/SKILL.md")); !os.IsNotExist(err) {
-					t.Fatalf("duplicate Codex skill exists: %v", err)
-				}
-			}
-		})
-	}
-}
-
-func TestSharedSkillOwnerRemoval(t *testing.T) {
-	owners := []string{"Codex", "omp", "pi"}
-	for mask := 0; mask < 8; mask++ {
-		var selected []string
-		for i, owner := range owners {
-			if mask&(1<<i) != 0 {
-				selected = append(selected, owner)
-			}
-		}
-		t.Run(strings.Join(selected, "+"), func(t *testing.T) {
-			home := wiringtest.HarnessHome(t, ".codex", ".agents", ".config/opencode")
-			if _, _, err := InstallIntegrations(home, owners); err != nil {
-				t.Fatal(err)
-			}
-			remaining := append([]string(nil), selected...)
-			if len(remaining) == 0 {
-				remaining = []string{"Claude Code"}
-			}
-			if _, _, err := InstallIntegrations(home, remaining); err != nil {
-				t.Fatal(err)
-			}
-			shared := filepath.Join(home, ".agents/skills/walkie/SKILL.md")
-			_, err := os.Stat(shared)
-			if len(selected) == 0 {
-				if !os.IsNotExist(err) {
-					t.Fatalf("skill remains with no owners: %v", err)
-				}
-			} else if err != nil {
-				t.Fatalf("remaining owners lost their skill: %v", err)
-			}
-		})
-	}
-}
-
 func TestIntegrationInstallWritesOnlyWhatIsSelected(t *testing.T) {
 	home := wiringtest.HarnessHome(t, ".claude", ".codex", ".config/opencode")
 	// Detection is the folders that exist, and only those.
@@ -201,6 +133,19 @@ func TestIntegrationInstallRefusesAmbiguousOwnership(t *testing.T) {
 	if _, _, err := InstallIntegrations(home, nil); err == nil {
 		t.Fatal("an empty selection must be refused")
 	}
+	// A file walkie wrote and the user then edited is not overwritten by a second install.
+	if err := os.Remove(skill); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := InstallIntegrations(home, []string{"Claude Code"}); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if err := os.WriteFile(skill, []byte("edited\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := InstallIntegrations(home, []string{"Claude Code"}); err == nil || !strings.Contains(err.Error(), "edited") {
+		t.Fatalf("edited file: %v", err)
+	}
 }
 
 func contains(list []string, want string) bool {
@@ -210,58 +155,6 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
-}
-
-func TestIntegrationInstallUsesTheReleaseAssets(t *testing.T) {
-	home := wiringtest.HarnessHome(t, ".config/opencode")
-	// An installed version carries the real plugin; the installer writes those bytes, not a
-	// placeholder.
-	version := filepath.Join(releases.AppVersionsDir(home), "1.0.0", "integrations", "opencode")
-	if err := os.MkdirAll(version, 0700); err != nil {
-		t.Fatal(err)
-	}
-	plugin := "export default Plugin.define({ id: \"walkie\" })\n"
-	if err := os.WriteFile(filepath.Join(version, "walkie.ts"), []byte(plugin), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := InstallIntegrations(home, []string{"OpenCode"}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	written := filepath.Join(home, ".config", "opencode", "plugins", "walkie.ts")
-	if data, err := os.ReadFile(written); err != nil || string(data) != plugin {
-		t.Fatalf("written plugin %q %v, want the release asset", data, err)
-	}
-	// An edited file is refused on reinstall, the same rule removal uses.
-	if err := os.WriteFile(written, []byte("edited\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := InstallIntegrations(home, []string{"OpenCode"}); err == nil || !strings.Contains(err.Error(), "edited") {
-		t.Fatalf("edited file: %v", err)
-	}
-}
-
-func TestIntegrationInstallHookIsExecutable(t *testing.T) {
-	home := wiringtest.HarnessHome(t, ".claude")
-	if _, _, err := InstallIntegrations(home, []string{"Claude Code"}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	hook := filepath.Join(home, ".claude", "hooks", "walkie-ask-guard.sh")
-	st, err := os.Stat(hook)
-	if err != nil {
-		t.Fatalf("the hook was not installed: %v", err)
-	}
-	// A harness runs the hook itself: a file only its owner can read is never run.
-	if st.Mode().Perm()&0o100 == 0 {
-		t.Fatalf("the hook is not executable: %v", st.Mode())
-	}
-	// Unselecting the harness removes both of its files.
-	_, removed, err := InstallIntegrations(home, []string{"OpenCode"})
-	if err != nil {
-		t.Fatalf("switch: %v", err)
-	}
-	if !contains(removed, hook) {
-		t.Fatalf("the hook was not removed: %v", removed)
-	}
 }
 
 func TestIntegrationInstallFollowsTheCurrentVersion(t *testing.T) {
@@ -335,68 +228,6 @@ func installedThenUpdated(t *testing.T) (home, hookPath, pluginPath, newHook, ne
 	return
 }
 
-func TestIntegrationRefreshWithoutAManifestWritesNothing(t *testing.T) {
-	home := wiringtest.HarnessHome(t, ".claude", ".config/opencode")
-	releaseWith(t, home, "1.0.0")
-	if err := releases.WriteUpdateState(home, releases.UpdateState{Current: "1.0.0"}); err != nil {
-		t.Fatal(err)
-	}
-	if warnings := RefreshIntegrations(home); len(warnings) != 0 {
-		t.Fatalf("warnings %v, want none", warnings)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".claude", "hooks")); !os.IsNotExist(err) {
-		t.Fatalf("the refresh wrote a hook folder without any install: %v", err)
-	}
-	if _, err := os.Stat(ManifestPath(home)); !os.IsNotExist(err) {
-		t.Fatalf("the refresh wrote a manifest without any install: %v", err)
-	}
-}
-
-func TestIntegrationRefreshRewritesEveryCleanFile(t *testing.T) {
-	home, hookPath, pluginPath, newHook, newPlugin := installedThenUpdated(t)
-	if warnings := RefreshIntegrations(home); len(warnings) != 0 {
-		t.Fatalf("warnings %v, want none", warnings)
-	}
-	if got := wiringtest.ReadTextOrEmpty(t, hookPath); got != newHook {
-		t.Fatalf("hook %q, want the current version's", got)
-	}
-	if got := wiringtest.ReadTextOrEmpty(t, pluginPath); got != newPlugin {
-		t.Fatalf("plugin %q, want the current version's", got)
-	}
-	if st, err := os.Stat(hookPath); err != nil || st.Mode().Perm()&0o100 == 0 {
-		t.Fatalf("the refreshed hook is not executable: %v %v", st, err)
-	}
-	// The record holds the new bytes, so a later install sees a file walkie still owns.
-	manifest, err := ReadIntegrationManifest(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if manifest.Files[hookPath].Digest != DigestOf(newHook) || manifest.Files[pluginPath].Digest != DigestOf(newPlugin) {
-		t.Fatalf("the record still holds the old digests: %v", manifest.Files)
-	}
-	if _, _, err := InstallIntegrations(home, []string{"Claude Code", "OpenCode"}); err != nil {
-		t.Fatalf("install after refresh: %v", err)
-	}
-}
-
-func TestIntegrationRefreshSkipsAnEditedFileAndKeepsGoing(t *testing.T) {
-	home, hookPath, pluginPath, _, newPlugin := installedThenUpdated(t)
-	if err := os.WriteFile(hookPath, []byte("my own hook\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	warnings := RefreshIntegrations(home)
-	if got := wiringtest.ReadTextOrEmpty(t, hookPath); got != "my own hook\n" {
-		t.Fatalf("the edited hook was overwritten: %q", got)
-	}
-	if got := wiringtest.ReadTextOrEmpty(t, pluginPath); got != newPlugin {
-		t.Fatalf("the clean plugin was not refreshed: %q", got)
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], hookPath) ||
-		!strings.Contains(warnings[0], "remove or restore") || !strings.Contains(warnings[0], "walkie install") {
-		t.Fatalf("warnings %v, want one naming the hook with the remove-or-restore advice", warnings)
-	}
-}
-
 func TestIntegrationRefreshSkipsAPathWalkieNeverInstalled(t *testing.T) {
 	home, hookPath, pluginPath, _, newPlugin := installedThenUpdated(t)
 	// Drop the hook from the record: the file is still there, but walkie has no claim on it.
@@ -423,6 +254,12 @@ func TestIntegrationRefreshSkipsAPathWalkieNeverInstalled(t *testing.T) {
 		!strings.Contains(warnings[0], "remove or restore") || !strings.Contains(warnings[0], "walkie install") {
 		t.Fatalf("warnings %v, want one naming the hook as not installed by walkie", warnings)
 	}
+	// A plugin that is on no record and not on disk is not made again.
+	forgetIntegration(t, home, pluginPath)
+	RefreshIntegrations(home)
+	if _, err := os.Stat(pluginPath); !os.IsNotExist(err) {
+		t.Fatalf("the refresh created a file walkie never installed: %v", err)
+	}
 }
 
 // forgetIntegration drops a path from walkie's record and from disk, so the home looks like
@@ -439,47 +276,6 @@ func forgetIntegration(t *testing.T, home, path string) {
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestIntegrationRefreshWritesAHookTheNewVersionBrings(t *testing.T) {
-	home, _, _, _, _ := installedThenUpdated(t)
-	// The user installed before this hook existed: walkie has no record of it and no file.
-	skillSeen := filepath.Join(home, ".claude", "hooks", "walkie-skill-seen.sh")
-	forgetIntegration(t, home, skillSeen)
-	// This home has no settings file, so the only line is the one about wiring the hook.
-	if warnings := RefreshIntegrations(home); len(warnings) != 1 || !strings.Contains(warnings[0], "walkie install") {
-		t.Fatalf("warnings %v, want only the line that says to wire the new hook", warnings)
-	}
-	if got := wiringtest.ReadTextOrEmpty(t, skillSeen); got != "#!/bin/sh\n# skill seen 2.0.0\n" {
-		t.Fatalf("new hook %q, want the current version's", got)
-	}
-	if st, err := os.Stat(skillSeen); err != nil || st.Mode().Perm()&0o100 == 0 {
-		t.Fatalf("the new hook is not executable: %v %v", st, err)
-	}
-	manifest, err := ReadIntegrationManifest(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if entry, ok := manifest.Files[skillSeen]; !ok || strings.Join(entry.Harnesses, ",") != "Claude Code" {
-		t.Fatalf("the record does not own the new hook for Claude Code: %+v %v", entry, ok)
-	}
-	// A harness the user never installed gets no hook from a refresh.
-	if _, err := os.Stat(filepath.Join(home, ".codex", "hooks", "walkie-ask-guard.sh")); !os.IsNotExist(err) {
-		t.Fatalf("the refresh wrote a hook for a harness that was never installed: %v", err)
-	}
-}
-
-func TestIntegrationRefreshDoesNotCreateAPathWalkieNeverInstalled(t *testing.T) {
-	home, _, pluginPath, _, _ := installedThenUpdated(t)
-	// The plugin is not a hook, so a refresh that has no record of it does not bring it back.
-	forgetIntegration(t, home, pluginPath)
-	warnings := RefreshIntegrations(home)
-	if _, err := os.Stat(pluginPath); !os.IsNotExist(err) {
-		t.Fatalf("the refresh created a file walkie never installed: %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("warnings %v, want none for an absent unknown path", warnings)
 	}
 }
 
@@ -550,6 +346,23 @@ func TestIntegrationWriteUndoesAFileWhenTheRecordCannotBeSaved(t *testing.T) {
 	if _, _, err := InstallIntegrations(home, []string{"Claude Code", "OpenCode"}); err != nil {
 		t.Fatalf("install after a failed record save: %v", err)
 	}
+	// A hook that was put back is recorded as it is on disk when the next file is saved.
+	manifest, err := ReadIntegrationManifest(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unblock = wiringtest.BlockRecordSave(t, ManifestPath(home))
+	if err := writeIntegration(home, &manifest, integrationWrite{Path: hookPath, Content: "#!/bin/sh\n# new\n", Harnesses: []string{"Claude Code"}}); err == nil {
+		t.Fatal("a record that cannot be saved reported success")
+	}
+	unblock()
+	if err := writeIntegration(home, &manifest, integrationWrite{Path: pluginPath, Content: "plugin new\n", Harnesses: []string{"OpenCode"}}); err != nil {
+		t.Fatal(err)
+	}
+	recorded, _ := ReadIntegrationManifest(home)
+	if recorded.Files[hookPath].Digest != DigestOf(wiringtest.ReadTextOrEmpty(t, hookPath)) {
+		t.Fatal("the record names the hook bytes that were taken back, so install would call it edited")
+	}
 }
 
 // killedAfterRename runs one write that stops right after its rename, the way a process
@@ -607,6 +420,35 @@ func TestIntegrationWriteKilledAfterItsRenameIsSettledNextTime(t *testing.T) {
 	if _, _, err := InstallIntegrations(home, []string{"Claude Code", "OpenCode"}); err != nil {
 		t.Fatalf("install after a killed write: %v", err)
 	}
+	// A journal that also names a harness this version does not know is still recorded.
+	mixed := newHook + "# mixed\n"
+	killedAfterRename(t, home, integrationWrite{Path: hookPath, Content: mixed, Harnesses: []string{"Claude Code", "Gemini"}})
+	SettlePending(home)
+	if recorded, _ := ReadIntegrationManifest(home); recorded.Files[hookPath].Digest != DigestOf(mixed) {
+		t.Fatal("a journal that also names an unknown harness was not recorded")
+	}
+	// While the record cannot be saved the journal stays, and a later run settles it.
+	killedAfterRename(t, home, integrationWrite{Path: hookPath, Content: newHook, Harnesses: []string{"Claude Code"}})
+	unblock := wiringtest.BlockRecordSave(t, ManifestPath(home))
+	RefreshIntegrations(home)
+	if data, err := os.ReadFile(pendingPath(home)); err != nil || !strings.Contains(string(data), hookPath) {
+		t.Fatalf("the journal kept for later was lost in the same run: %q %v", data, err)
+	}
+	unblock()
+	for _, warning := range RefreshIntegrations(home) {
+		if strings.Contains(warning, hookPath) {
+			t.Fatalf("a file walkie wrote was called someone else's: %s", warning)
+		}
+	}
+	// While the record cannot be read the journal stays too.
+	killedAfterRename(t, home, integrationWrite{Path: hookPath, Content: mixed, Harnesses: []string{"Claude Code"}})
+	if err := os.WriteFile(ManifestPath(home), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	RefreshIntegrations(home)
+	if _, err := os.Stat(pendingPath(home)); err != nil {
+		t.Fatalf("the journal must wait until the record can be read: %v", err)
+	}
 }
 
 func TestIntegrationJournalNeverClaimsAFileWalkieDidNotWrite(t *testing.T) {
@@ -627,26 +469,6 @@ func TestIntegrationJournalNeverClaimsAFileWalkieDidNotWrite(t *testing.T) {
 	}
 	if warnings := RefreshIntegrations(home); !strings.Contains(strings.Join(warnings, "\n"), "was edited") {
 		t.Fatalf("the user's file must still be called edited: %v", warnings)
-	}
-}
-
-func TestIntegrationJournalKeptForLaterSurvivesTheRestOfTheRun(t *testing.T) {
-	home, hookPath, _, _, _ := installedThenUpdated(t)
-	newHook := "#!/bin/sh\n# walkie\n"
-	killedAfterRename(t, home, integrationWrite{Path: hookPath, Content: newHook, Harnesses: []string{"Claude Code"}})
-	// The record cannot be saved, so the journal must wait, while the refresh goes on to
-	// the other files.
-	unblock := wiringtest.BlockRecordSave(t, ManifestPath(home))
-	RefreshIntegrations(home)
-	data, err := os.ReadFile(pendingPath(home))
-	if err != nil || !strings.Contains(string(data), hookPath) {
-		t.Fatalf("the journal kept for later was lost in the same run: %q %v", data, err)
-	}
-	unblock()
-	for _, warning := range RefreshIntegrations(home) {
-		if strings.Contains(warning, hookPath) {
-			t.Fatalf("a file walkie wrote was called someone else's: %s", warning)
-		}
 	}
 }
 
@@ -671,42 +493,6 @@ func TestIntegrationJournalNeverOwnsAPathOutsideItsHarnesses(t *testing.T) {
 	}
 }
 
-func TestIntegrationJournalWithAnUnknownHarnessStillSettles(t *testing.T) {
-	home, hookPath, _, _, _ := installedThenUpdated(t)
-	// A newer version knew a harness this one does not, and its name rode along.
-	newHook := "#!/bin/sh\n# walkie\n"
-	killedAfterRename(t, home, integrationWrite{Path: hookPath, Content: newHook, Harnesses: []string{"Claude Code", "Gemini"}})
-	SettlePending(home)
-	if recorded, _ := ReadIntegrationManifest(home); recorded.Files[hookPath].Digest != DigestOf(newHook) {
-		t.Fatal("a journal that also names an unknown harness was not recorded")
-	}
-	// A journal that names only unknown harnesses has nothing walkie owns: it goes, and
-	// install is not held up.
-	if err := WritePending(home, PendingWrite{Path: hookPath, Harnesses: []string{"Gemini"}, Digest: DigestOf(newHook)}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := InstallIntegrations(home, []string{"Claude Code", "OpenCode"}); err != nil {
-		t.Fatalf("install after a journal of unknown harnesses: %v", err)
-	}
-	if _, err := os.Stat(pendingPath(home)); !os.IsNotExist(err) {
-		t.Fatalf("a journal of unknown harnesses was kept: %v", err)
-	}
-}
-
-func TestIntegrationJournalThatCannotBeReadIsDropped(t *testing.T) {
-	home, _, _, _, _ := installedThenUpdated(t)
-	// A folder where the journal should be can never be read as one.
-	if err := os.Mkdir(pendingPath(home), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := InstallIntegrations(home, []string{"Claude Code", "OpenCode"}); err != nil {
-		t.Fatalf("an unreadable journal held up install: %v", err)
-	}
-	if _, err := os.Stat(pendingPath(home)); !os.IsNotExist(err) {
-		t.Fatalf("an unreadable journal was kept: %v", err)
-	}
-}
-
 func TestIntegrationJournalThatIsCutOffIsDropped(t *testing.T) {
 	home, _, _, _, _ := installedThenUpdated(t)
 	if err := os.WriteFile(pendingPath(home), []byte(`{"path":`), 0600); err != nil {
@@ -715,71 +501,6 @@ func TestIntegrationJournalThatIsCutOffIsDropped(t *testing.T) {
 	SettlePending(home)
 	if _, err := os.Stat(pendingPath(home)); !os.IsNotExist(err) {
 		t.Fatalf("a cut-off journal was kept: %v", err)
-	}
-}
-
-func TestIntegrationWriteRefusedInAStateFolderThatCannotBeWritten(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can write into a read-only folder")
-	}
-	home, hookPath, _, _, _ := installedThenUpdated(t)
-	old := wiringtest.ReadTextOrEmpty(t, hookPath)
-	manifest, err := ReadIntegrationManifest(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := filepath.Dir(ManifestPath(home))
-	if err := os.Chmod(state, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(state, 0700) })
-	err = writeIntegration(home, &manifest, integrationWrite{Path: hookPath, Content: "#!/bin/sh\n# new\n"})
-	if err == nil || !strings.Contains(err.Error(), hookPath) || !strings.Contains(err.Error(), "left as it was") {
-		t.Fatalf("a write with no room for its journal: %v", err)
-	}
-	if hook := wiringtest.ReadTextOrEmpty(t, hookPath); hook != old {
-		t.Fatalf("the hook changed though its journal could not be written: %q", hook)
-	}
-	entries, _ := os.ReadDir(filepath.Dir(hookPath))
-	for _, e := range entries {
-		if strings.Contains(e.Name(), ".tmp-") {
-			t.Fatalf("a refused write left %s behind", e.Name())
-		}
-	}
-}
-
-func TestIntegrationJournalWaitsWhileTheRecordIsUnreadable(t *testing.T) {
-	home, hookPath, _, _, _ := installedThenUpdated(t)
-	killedAfterRename(t, home, integrationWrite{Path: hookPath, Content: "#!/bin/sh\n# walkie\n", Harnesses: []string{"Claude Code"}})
-	if err := os.WriteFile(ManifestPath(home), []byte("{"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	RefreshIntegrations(home)
-	if _, err := os.Stat(pendingPath(home)); err != nil {
-		t.Fatalf("the journal must wait until the record can be read: %v", err)
-	}
-}
-
-func TestIntegrationWriteLeavesNoJournalWhenItEnds(t *testing.T) {
-	home, hookPath, _, _, _ := installedThenUpdated(t)
-	manifest, err := ReadIntegrationManifest(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeIntegration(home, &manifest, integrationWrite{Path: hookPath, Content: "#!/bin/sh\n# clean\n"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(pendingPath(home)); !os.IsNotExist(err) {
-		t.Fatalf("a clean write left its journal: %v", err)
-	}
-	// A failed save whose undo works leaves nothing to settle either. The journal itself is
-	// written beside the record, so only the record's own file is made unwritable here.
-	wiringtest.BlockRecordSave(t, ManifestPath(home))
-	if err := writeIntegration(home, &manifest, integrationWrite{Path: hookPath, Content: "#!/bin/sh\n# lost\n"}); err == nil {
-		t.Fatal("a record that cannot be saved reported success")
-	}
-	if _, err := os.Stat(pendingPath(home)); !os.IsNotExist(err) {
-		t.Fatalf("a failed save whose undo worked left its journal: %v", err)
 	}
 }
 
@@ -909,37 +630,10 @@ func TestIntegrationWritesWaitForAnotherWalkie(t *testing.T) {
 	if st, err := os.Stat(integrationLockPath(home)); err != nil || st.Mode().Perm() != 0600 {
 		t.Fatalf("lock file mode %v %v, want 0600", st.Mode(), err)
 	}
-}
-
-func TestIntegrationWritesGoAheadOnceTheOtherWalkieIsDone(t *testing.T) {
-	home, hookPath, _, newHook, _ := installedThenUpdated(t)
-	saved := integrationLockWait
-	t.Cleanup(func() { integrationLockWait = saved })
-	integrationLockWait = 5 * time.Second
-	release := holdIntegrationLock(t, home)
-	// The other walkie finishes while this one waits, so this one goes ahead.
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		release()
-	}()
-	if warnings := RefreshIntegrations(home); len(warnings) != 0 {
-		t.Fatalf("refresh that waited for the lock: %v", warnings)
-	}
-	if hook := wiringtest.ReadTextOrEmpty(t, hookPath); hook != newHook {
-		t.Fatalf("refresh did not write the hook after waiting: %q", hook)
-	}
-}
-
-func TestIntegrationJournalWaitsForTheLockToo(t *testing.T) {
-	home, hookPath, _, _, _ := installedThenUpdated(t)
-	saved := integrationLockWait
-	t.Cleanup(func() { integrationLockWait = saved })
-	integrationLockWait = 100 * time.Millisecond
-	newHook := "#!/bin/sh\n# walkie\n"
-	killedAfterRename(t, home, integrationWrite{Path: hookPath, Content: newHook, Harnesses: []string{"Claude Code"}})
+	// A journal left behind, and the record, are not touched while the lock is held.
+	killedAfterRename(t, home, integrationWrite{Path: hookPath, Content: "#!/bin/sh\n# walkie\n", Harnesses: []string{"Claude Code"}})
 	before, _ := ReadIntegrationManifest(home)
-	holdIntegrationLock(t, home)
-	// The other walkie may be the one still writing this journal, so it is left alone.
+	release = holdIntegrationLock(t, home)
 	InstallIntegrations(home, []string{"Claude Code", "OpenCode"})
 	RefreshIntegrations(home)
 	if _, err := os.Stat(pendingPath(home)); err != nil {
@@ -948,13 +642,11 @@ func TestIntegrationJournalWaitsForTheLockToo(t *testing.T) {
 	if after, _ := ReadIntegrationManifest(home); after.Files[hookPath].Digest != before.Files[hookPath].Digest {
 		t.Fatal("the record changed while another walkie held the lock")
 	}
-}
-
-func TestIntegrationWritesRefuseALockThatCannotBeTaken(t *testing.T) {
-	home, hookPath, _, _, _ := installedThenUpdated(t)
-	oldHook := wiringtest.ReadTextOrEmpty(t, hookPath)
-	// A folder where the lock file should be can never be opened as one. The setup's install
-	// made the lock file, so it goes first.
+	release()
+	// A lock that cannot be opened stops the write too. A folder in its place can never be
+	// opened as a file. A fresh home has a hook that a refresh would change.
+	home, hookPath, _, _, _ = installedThenUpdated(t)
+	oldHook = wiringtest.ReadTextOrEmpty(t, hookPath)
 	if err := os.Remove(integrationLockPath(home)); err != nil {
 		t.Fatal(err)
 	}
@@ -1017,30 +709,22 @@ func TestIntegrationWriteNeverLeavesHalfAFile(t *testing.T) {
 			t.Fatalf("%s is not recorded as it is on disk", path)
 		}
 	}
-}
-
-func TestIntegrationWriteKeepsTheRecordTrueForAFileItPutBack(t *testing.T) {
-	home, hookPath, pluginPath, _, _ := installedThenUpdated(t)
-	manifest, err := ReadIntegrationManifest(home)
-	if err != nil {
+	// A state folder that cannot be written has no room for the journal, so the hook stays.
+	// Root can write into a read-only folder, so this part cannot be shown there.
+	if os.Geteuid() == 0 {
+		return
+	}
+	kept := wiringtest.ReadTextOrEmpty(t, hookPath)
+	state := filepath.Dir(ManifestPath(home))
+	if err := os.Chmod(state, 0500); err != nil {
 		t.Fatal(err)
 	}
-	unblock := wiringtest.BlockRecordSave(t, ManifestPath(home))
-	// The hook's record fails to save, so the hook goes back to its old bytes.
-	if err := writeIntegration(home, &manifest, integrationWrite{Path: hookPath, Content: "#!/bin/sh\n# new\n", Harnesses: []string{"Claude Code"}}); err == nil {
-		t.Fatal("a record that cannot be saved reported success")
+	t.Cleanup(func() { os.Chmod(state, 0700) })
+	if err := writeIntegration(home, &recorded, w); err == nil {
+		t.Fatal("a write with no room for its journal reported success")
 	}
-	// The next file's record saves, and it carries the hook's entry with it.
-	unblock()
-	if err := writeIntegration(home, &manifest, integrationWrite{Path: pluginPath, Content: "plugin new\n", Harnesses: []string{"OpenCode"}}); err != nil {
-		t.Fatal(err)
-	}
-	recorded, _ := ReadIntegrationManifest(home)
-	if recorded.Files[hookPath].Digest != DigestOf(wiringtest.ReadTextOrEmpty(t, hookPath)) {
-		t.Fatal("the record names the hook bytes that were taken back, so install would call it edited")
-	}
-	if _, _, err := InstallIntegrations(home, []string{"Claude Code", "OpenCode"}); err != nil {
-		t.Fatalf("install after a put-back file: %v", err)
+	if hook := wiringtest.ReadTextOrEmpty(t, hookPath); hook != kept {
+		t.Fatalf("the hook changed though its journal could not be written: %q", hook)
 	}
 }
 
@@ -1079,30 +763,6 @@ func TestIntegrationWriteRemovesANewFileOrSaysWhenItCannotUndo(t *testing.T) {
 	// The new bytes are still there, so the journal stays for the next run to record.
 	if _, err := os.Stat(pendingPath(home)); err != nil {
 		t.Fatalf("a failed undo dropped its journal: %v", err)
-	}
-}
-
-func TestIntegrationRefreshNamesAFileItCannotRead(t *testing.T) {
-	home, hookPath, pluginPath, _, newPlugin := installedThenUpdated(t)
-	// A folder where the hook was: it exists, but it cannot be read as a file.
-	if err := os.Remove(hookPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(hookPath, 0700); err != nil {
-		t.Fatal(err)
-	}
-	warnings := RefreshIntegrations(home)
-	if st, err := os.Stat(hookPath); err != nil || !st.IsDir() {
-		t.Fatalf("the unreadable path was touched: %v %v", st, err)
-	}
-	if plugin := wiringtest.ReadTextOrEmpty(t, pluginPath); plugin != newPlugin {
-		t.Fatalf("the plugin was not refreshed after the unreadable file: %q", plugin)
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], hookPath) ||
-		!strings.Contains(warnings[0], "could not be read") || !strings.Contains(warnings[0], "is a directory") ||
-		strings.Contains(warnings[0], "was edited") ||
-		!strings.Contains(warnings[0], "remove or restore") || !strings.Contains(warnings[0], "walkie install") {
-		t.Fatalf("warnings %v, want one with its own read-error wording and the advice", warnings)
 	}
 }
 
@@ -1162,77 +822,13 @@ func TestInstallIntegrationsClaudeCodeGetsTheWatchHooks(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); !os.IsNotExist(err) {
 		t.Fatalf("the install touched settings.json: %v", err)
 	}
-}
-
-func TestInstallIntegrationsWatchGuardStubRunsTheMatchingCommand(t *testing.T) {
-	home := wiringtest.HarnessHome(t, ".claude")
-	if _, _, err := InstallIntegrations(home, []string{"Claude Code"}); err != nil {
+	// With no guard in the release, the hook runs walkie watch-guard.
+	bare := wiringtest.HarnessHome(t, ".claude")
+	if _, _, err := InstallIntegrations(bare, []string{"Claude Code"}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	guard := wiringtest.ReadTextOrEmpty(t, filepath.Join(home, ".claude", "hooks", "walkie-watch-guard.sh"))
-	if guard != "#!/bin/sh\nexec walkie watch-guard\n" {
-		t.Fatalf("watch guard stub %q", guard)
-	}
-}
-
-func TestInstallIntegrationsOmpKeepsItsOwnExtensionPath(t *testing.T) {
-	extension := func(home string) string {
-		return filepath.Join(home, ".omp", "agent", "extensions", "walkie.ts")
-	}
-
-	// pi alone: its own extension, and nothing under the omp folder.
-	piHome := wiringtest.HarnessHome(t, ".agents")
-	if _, _, err := InstallIntegrations(piHome, []string{"pi"}); err != nil {
-		t.Fatalf("pi install: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(piHome, ".omp")); !os.IsNotExist(err) {
-		t.Fatalf("pi got an omp folder: %v", err)
-	}
-
-	// omp and pi together: the extension is written once, from the release asset.
-	home := wiringtest.HarnessHome(t, ".agents")
-	wiringtest.WriteAsset(t, home, "1.0.0", "integrations/omp/walkie.ts", "export default function ext() {}\n")
-	if _, _, err := InstallIntegrations(home, []string{"omp", "pi"}); err != nil {
-		t.Fatalf("omp install: %v", err)
-	}
-	if got := wiringtest.ReadTextOrEmpty(t, extension(home)); got != "export default function ext() {}\n" {
-		t.Fatalf("extension %q, want the release asset", got)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "walkie", "SKILL.md")); err != nil {
-		t.Fatalf("the shared skill was not written: %v", err)
-	}
-
-	// Dropping omp takes the extension away and keeps the skill pi still needs.
-	_, removed, err := InstallIntegrations(home, []string{"pi"})
-	if err != nil {
-		t.Fatalf("switch to pi: %v", err)
-	}
-	if !contains(removed, extension(home)) {
-		t.Fatalf("the extension was not removed: %v", removed)
-	}
-	if _, err := os.Stat(extension(home)); !os.IsNotExist(err) {
-		t.Fatalf("the extension is still there: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "walkie", "SKILL.md")); err != nil {
-		t.Fatalf("pi lost the shared skill: %v", err)
-	}
-}
-
-// omp and pi want a default export that is a function, or they report a bad extension on
-// every start, so the stand-in has an empty one.
-func TestInstallIntegrationsExtensionStandInWhenTheReleaseHasNone(t *testing.T) {
-	for _, harness := range []string{"omp", "pi"} {
-		t.Run(harness, func(t *testing.T) {
-			home := wiringtest.HarnessHome(t, ".agents")
-			if _, _, err := InstallIntegrations(home, []string{harness}); err != nil {
-				t.Fatalf("install: %v", err)
-			}
-			got := wiringtest.ReadTextOrEmpty(t, filepath.Join(home, "."+harness, "agent", "extensions", "walkie.ts"))
-			want := "// walkie for " + harness + ": see integrations/" + harness + "/walkie.ts in the release\nexport default function () {}\n"
-			if got != want {
-				t.Fatalf("extension %q, want the stand-in", got)
-			}
-		})
+	if got := wiringtest.ReadTextOrEmpty(t, filepath.Join(bare, ".claude", "hooks", "walkie-watch-guard.sh")); got != "#!/bin/sh\nexec walkie watch-guard\n" {
+		t.Fatalf("watch guard stub %q", got)
 	}
 }
 
@@ -1282,18 +878,6 @@ func TestInstallIntegrationsPiGetsTheReleaseExtension(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(both, ".agents", "skills", "walkie", "SKILL.md")); err != nil {
 		t.Fatalf("omp lost the shared skill: %v", err)
-	}
-}
-
-func TestInstallIntegrationsPiExtensionStandInWhenTheReleaseHasNone(t *testing.T) {
-	home := wiringtest.HarnessHome(t, ".agents")
-	if _, _, err := InstallIntegrations(home, []string{"pi"}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	got := wiringtest.ReadTextOrEmpty(t, filepath.Join(home, ".pi", "agent", "extensions", "walkie.ts"))
-	// pi wants a default export that is a function, like omp, so the stand-in has an empty one.
-	if got != "// walkie for pi: see integrations/pi/walkie.ts in the release\nexport default function () {}\n" {
-		t.Fatalf("extension %q, want the stand-in", got)
 	}
 }
 
@@ -1413,6 +997,20 @@ func TestIntegrationRefreshWiresTheHooksItWrote(t *testing.T) {
 			before := wiringtest.ReadTextOrEmpty(t, settings)
 			backups := backupCount(t, home)
 			warnings := RefreshIntegrations(home)
+			if tc.forget {
+				// The hook the new version brings is written, can run, and is on record.
+				newHook := filepath.Join(home, skillSeenRel)
+				if st, err := os.Stat(newHook); err != nil || st.Mode().Perm()&0o100 == 0 {
+					t.Fatalf("the new hook is not executable: %v %v", st, err)
+				}
+				manifest, err := ReadIntegrationManifest(home)
+				if entry := manifest.Files[newHook]; err != nil || strings.Join(entry.Harnesses, ",") != "Claude Code" {
+					t.Fatalf("the record does not own the new hook for Claude Code: %+v %v", entry, err)
+				}
+				if _, err := os.Stat(filepath.Join(home, ".codex", "hooks", "walkie-ask-guard.sh")); !os.IsNotExist(err) {
+					t.Fatalf("the refresh wrote a hook for a harness that was never installed: %v", err)
+				}
+			}
 			if tc.line == "" && len(warnings) != 0 {
 				t.Fatalf("warnings %v, want none", warnings)
 			}

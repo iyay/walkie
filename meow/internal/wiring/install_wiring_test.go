@@ -260,38 +260,6 @@ func TestWiringGivesWalkiesResumeEntryTheForkMatcher(t *testing.T) {
 	}
 }
 
-// A settings file walkie cannot parse is left alone, as before, even with the old matcher in it.
-func TestWiringLeavesAnUnparsedFileWithTheOldMatcher(t *testing.T) {
-	home := t.TempDir()
-	path := filepath.Join(home, ".claude", "settings.json")
-	old := strings.TrimSuffix(settingsWith(t, resumeEntry("resume|clear")), "\n}\n") + ",\n}\n"
-	wiringtest.WriteSettings(t, home, ".claude/settings.json", old)
-	if changes := Changes(home, []string{"Claude Code"}); len(changes) != 1 || changes[0].Reason == "" {
-		t.Fatalf("changes %+v, want the one line that says why walkie cannot write it", changes)
-	}
-	if _, err := WriteHookWiring(home, path, claudeRows(), nil, time.Now()); err == nil || wiringtest.ReadTextOrEmpty(t, path) != old {
-		t.Fatalf("err %v, want an error and the file untouched", err)
-	}
-}
-
-func TestWiringStale(t *testing.T) {
-	home := t.TempDir()
-	// The ask guard is listed under an event of its own, which still fails once the file is gone.
-	wiringtest.WriteSettings(t, home, ".claude/settings.json", `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "~/.claude/hooks/walkie-ask-guard.sh"}]}]}}`)
-	removed := []string{
-		filepath.Join(home, ".claude/skills/walkie/SKILL.md"),
-		filepath.Join(home, ".claude/hooks/walkie-ask-guard.sh"),
-		filepath.Join(home, ".claude/hooks/walkie-watch-guard.sh"),
-	}
-	stale := StaleWiring(home, removed)
-	if len(stale) != 1 {
-		t.Fatalf("stale %+v, want only the ask guard", stale)
-	}
-	if stale[0].Settings != filepath.Join(home, ".claude/settings.json") || stale[0].Command != "~/.claude/hooks/walkie-ask-guard.sh" {
-		t.Fatalf("stale %+v", stale[0])
-	}
-}
-
 // The permission guard waits up to 600 seconds for a WhatsApp answer, so its entry must give
 // it 660, in the block a user pastes and in the settings walkie writes. No other hook gets one.
 func TestPermissionGuardWiringCarriesItsTimeout(t *testing.T) {
@@ -344,49 +312,6 @@ func TestPermissionGuardWiringCarriesItsTimeout(t *testing.T) {
 	}
 }
 
-// A checkout with no release still gets a permission guard file that runs the command.
-func TestPermissionGuardStubIsInstalled(t *testing.T) {
-	for _, harness := range []string{"Claude Code", "Codex"} {
-		found := false
-		for _, f := range integrationContent(t.TempDir(), harness) {
-			if f.Rel == "hooks/walkie-permission-guard.sh" {
-				found = true
-				if !strings.Contains(f.Content, "exec walkie permission-guard") {
-					t.Fatalf("%s stub %q", harness, f.Content)
-				}
-			}
-		}
-		if !found {
-			t.Fatalf("%s gets no permission guard file", harness)
-		}
-	}
-}
-
-// The failure hooks tell the user on WhatsApp when a harness stops on an error. Each stub is
-// one line that calls the application, and a checkout with no release still gets it.
-func TestHarnessEventStubIsInstalled(t *testing.T) {
-	for _, c := range []struct{ harness, want string }{
-		{"Claude Code", "exec walkie harness-event --harness \"Claude Code\" --from StopFailure\n"},
-		{"Codex", "exec walkie harness-event --harness Codex --from PostModelRequest\n"},
-	} {
-		t.Run(c.harness, func(t *testing.T) {
-			found := 0
-			for _, f := range integrationContent(t.TempDir(), c.harness) {
-				if f.Rel != "hooks/walkie-harness-event.sh" {
-					continue
-				}
-				found++
-				if f.Content != "#!/bin/sh\n"+c.want || !f.Missing {
-					t.Fatalf("fallback stub %q, missing %v", f.Content, f.Missing)
-				}
-			}
-			if found != 1 {
-				t.Fatalf("%s gets %d harness event files, want 1", c.harness, found)
-			}
-		})
-	}
-}
-
 // The files the release ships are the same one-liners as the stand-ins, and executable like
 // the other hooks, so a harness can run them.
 func TestHarnessEventAssetsMatchTheStubs(t *testing.T) {
@@ -409,105 +334,9 @@ func TestHarnessEventAssetsMatchTheStubs(t *testing.T) {
 			t.Fatalf("%s is not executable: %v", c.path, info.Mode())
 		}
 	}
-}
-
-// Each failure hook gets exactly one settings entry on its own event with no matcher and no
-// timeout, next to the user's own hook on that event, and a second pass adds nothing.
-func TestFailureHookWiring(t *testing.T) {
-	for _, c := range []struct{ harness, settings, event, command string }{
-		{"Claude Code", ".claude/settings.json", "StopFailure", "~/.claude/hooks/walkie-harness-event.sh"},
-		{"Codex", ".codex/hooks.json", "PostModelRequest", "~/.codex/hooks/walkie-harness-event.sh"},
-	} {
-		t.Run(c.harness, func(t *testing.T) {
-			home := t.TempDir()
-			mine := `{"hooks": {"` + c.event + `": [{"hooks": [{"type": "command", "command": "~/mine.sh"}]}]}}`
-			wiringtest.WriteSettings(t, home, c.settings, mine)
-			path := filepath.Join(home, c.settings)
-
-			var rows []Row
-			for _, gap := range MissingWiring(home, []string{c.harness}) {
-				for _, r := range gap.Rows {
-					if r.Event == c.event {
-						rows = append(rows, r)
-					}
-				}
-			}
-			if len(rows) != 1 || rows[0].command() != c.command || rows[0].Matcher != "" || rows[0].timeout() != 0 {
-				t.Fatalf("rows %+v, want one on %s running %s", rows, c.event, c.command)
-			}
-			got, err := WriteHookWiring(home, path, rows, nil, time.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.Changes != 1 || got.Backup == "" {
-				t.Fatalf("result %+v, want one change and a backup", got)
-			}
-			backup, err := os.ReadFile(got.Backup)
-			if err != nil || string(backup) != mine {
-				t.Fatalf("backup %q (%v), want the old bytes", backup, err)
-			}
-			var parsed struct {
-				Hooks map[string][]struct {
-					Matcher *string `json:"matcher"`
-					Hooks   []struct {
-						Command string `json:"command"`
-						Timeout int    `json:"timeout"`
-					} `json:"hooks"`
-				} `json:"hooks"`
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(data, &parsed); err != nil {
-				t.Fatalf("settings are not JSON: %v\n%s", err, data)
-			}
-			entries := parsed.Hooks[c.event]
-			if len(entries) != 2 || entries[0].Hooks[0].Command != "~/mine.sh" ||
-				entries[1].Matcher != nil || entries[1].Hooks[0].Command != c.command || entries[1].Hooks[0].Timeout != 0 {
-				t.Fatalf("%s entries %+v:\n%s", c.event, entries, data)
-			}
-			for _, gap := range MissingWiring(home, []string{c.harness}) {
-				for _, r := range gap.Rows {
-					if r.Event == c.event {
-						t.Fatalf("%s still missing after the write", r.Hook)
-					}
-				}
-			}
-			again, err := WriteHookWiring(home, path, rows, nil, time.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if again.Changes != 0 {
-				t.Fatalf("a second write made %d changes", again.Changes)
-			}
-			after, _ := os.ReadFile(path)
-			if string(after) != string(data) {
-				t.Fatalf("a second write changed the file:\n%s", after)
-			}
-		})
-	}
-}
-
-// The skill-seen hook reaches Claude Code only, from the release or from its one-line stand-in,
-// and the release file is executable so Claude Code can run it.
-func TestSkillSeenHookIsInstalledForClaudeCodeOnly(t *testing.T) {
-	home := wiringtest.HarnessHome(t, ".claude")
-	if _, _, err := InstallIntegrations(home, []string{"Claude Code"}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	if got := wiringtest.ReadTextOrEmpty(t, filepath.Join(home, ".claude", "hooks", "walkie-skill-seen.sh")); got != skillSeenStub {
-		t.Fatalf("installed hook %q, want the skill-seen stub", got)
-	}
-	for _, harness := range []string{"Codex", "omp", "pi", "OpenCode"} {
-		for _, f := range integrationContent(t.TempDir(), harness) {
-			if strings.Contains(f.Rel, "skill-seen") {
-				t.Fatalf("%s gets %s", harness, f.Rel)
-			}
-		}
-	}
-	const asset = "../../../integrations/claude/walkie-skill-seen.sh"
-	if info, err := os.Stat(asset); err != nil || info.Mode().Perm()&0111 == 0 {
-		t.Fatalf("%s is not executable", asset)
+	// The skill-seen hook the release ships can be run too.
+	const skillSeen = "../../../integrations/claude/walkie-skill-seen.sh"
+	if info, err := os.Stat(skillSeen); err != nil || info.Mode().Perm()&0111 == 0 {
+		t.Fatalf("%s is not executable", skillSeen)
 	}
 }

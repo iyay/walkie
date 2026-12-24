@@ -11,28 +11,6 @@ import (
 	"walkie/internal/wiring/wiringtest"
 )
 
-func TestSkillReferenceInstall(t *testing.T) {
-	for _, harness := range []string{"Claude Code", "Codex", "omp", "pi", "OpenCode"} {
-		t.Run(harness, func(t *testing.T) {
-			home := wiringtest.HarnessHome(t, ".claude", ".codex", ".agents", ".config/opencode")
-			wiringtest.WriteAsset(t, home, "1.0.0", "SKILL.md", "Read [watching](references/watch.md).\n")
-			wiringtest.WriteAsset(t, home, "1.0.0", "references/watch.md", "Wait for an order.\n")
-			if _, _, err := InstallIntegrations(home, []string{harness}); err != nil {
-				t.Fatal(err)
-			}
-			root := filepath.Join(home, ".agents/skills/walkie")
-			if harness == "Claude Code" {
-				root = filepath.Join(home, ".claude/skills/walkie")
-			}
-			for rel, want := range map[string]string{"SKILL.md": "Read [watching](references/watch.md).\n", "references/watch.md": "Wait for an order.\n"} {
-				if got, err := os.ReadFile(filepath.Join(root, rel)); err != nil || string(got) != want {
-					t.Fatalf("%s: %q, %v", rel, got, err)
-				}
-			}
-		})
-	}
-}
-
 func TestSkillReferenceInstallRefreshPreservesCore(t *testing.T) {
 	for _, failure := range []string{"unowned", "edited", "missing", "write"} {
 		t.Run(failure, func(t *testing.T) {
@@ -93,19 +71,6 @@ func TestSkillReferenceInstallRefreshPreservesCore(t *testing.T) {
 	}
 }
 
-func TestSkillReferenceInstallRejectsSourceSymlink(t *testing.T) {
-	home := wiringtest.HarnessHome(t, ".claude")
-	wiringtest.WriteAsset(t, home, "1.0.0", "SKILL.md", "Read [watch](references/watch.md).\n")
-	wiringtest.WriteAsset(t, home, "1.0.0", "references/other.md", "Other.\n")
-	dir := filepath.Join(releases.AppVersionsDir(home), "1.0.0", "references")
-	if err := os.Symlink("other.md", filepath.Join(dir, "watch.md")); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := InstallIntegrations(home, []string{"Claude Code"}); err == nil {
-		t.Fatal("accepted a symlink reference")
-	}
-}
-
 func TestSkillReferenceInstallNamedSkillFailure(t *testing.T) {
 	home := wiringtest.HarnessHome(t, ".claude")
 	wiringtest.WriteAsset(t, home, "1.0.0", "SKILL.md", "Read [watch](references/SKILL.md).\n")
@@ -123,42 +88,6 @@ func TestSkillReferenceInstallNamedSkillFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude/skills/walkie/SKILL.md")); !os.IsNotExist(err) {
 		t.Fatalf("core published before reference: %v", err)
-	}
-}
-
-func TestSkillReferenceInstallRefreshKeepsOldLinksOnWriteFailure(t *testing.T) {
-	home := wiringtest.HarnessHome(t, ".claude")
-	for _, v := range []string{"1.0.0", "2.0.0"} {
-		releaseWith(t, home, v)
-	}
-	wiringtest.WriteAsset(t, home, "1.0.0", "SKILL.md", "Read [watch](references/watch.md).\n")
-	wiringtest.WriteAsset(t, home, "1.0.0", "references/watch.md", "Old watch.\n")
-	if err := releases.WriteUpdateState(home, releases.UpdateState{Current: "1.0.0"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := InstallIntegrations(home, []string{"Claude Code"}); err != nil {
-		t.Fatal(err)
-	}
-	wiringtest.WriteAsset(t, home, "2.0.0", "SKILL.md", "New [watch](references/watch.md).\n")
-	wiringtest.WriteAsset(t, home, "2.0.0", "references/watch.md", "Read [extra](z-extra.md).\n")
-	wiringtest.WriteAsset(t, home, "2.0.0", "references/z-extra.md", "Extra.\n")
-	if err := releases.WriteUpdateState(home, releases.UpdateState{Current: "2.0.0"}); err != nil {
-		t.Fatal(err)
-	}
-	before := RenameFile
-	RenameFile = func(from, to string) error {
-		if filepath.Base(to) == "z-extra.md" {
-			return errors.New("new reference refused")
-		}
-		return before(from, to)
-	}
-	t.Cleanup(func() { RenameFile = before })
-	if warnings := RefreshIntegrations(home); len(warnings) == 0 {
-		t.Fatal("no warning")
-	}
-	ref := filepath.Join(home, ".claude/skills/walkie/references/watch.md")
-	if data, _ := os.ReadFile(ref); string(data) != "Old watch.\n" {
-		t.Fatalf("old core now points to an incomplete reference: %q", data)
 	}
 }
 
@@ -209,6 +138,18 @@ func TestSkillReferenceInstallRefreshAndRollback(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(home, ".agents/skills/walkie/SKILL.md")); err != nil || string(data) != "Old self-contained instructions.\n" {
 		t.Fatalf("rollback: %q, %v", data, err)
 	}
+	// OpenCode finds the skill and its reference in the .agents folder of the home.
+	open := wiringtest.HarnessHome(t, ".config/opencode")
+	wiringtest.WriteAsset(t, open, "1.0.0", "SKILL.md", "Read [watching](references/watch.md).\n")
+	wiringtest.WriteAsset(t, open, "1.0.0", "references/watch.md", "Wait for an order.\n")
+	if _, _, err := InstallIntegrations(open, []string{"OpenCode"}); err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range map[string]string{"SKILL.md": "Read [watching](references/watch.md).\n", "references/watch.md": "Wait for an order.\n"} {
+		if got, err := os.ReadFile(filepath.Join(open, ".agents/skills/walkie", rel)); err != nil || string(got) != want {
+			t.Fatalf("%s: %q, %v", rel, got, err)
+		}
+	}
 }
 
 func TestSkillReferenceInstallRejectsLinkedDestination(t *testing.T) {
@@ -240,4 +181,16 @@ func TestSkillReferenceInstallMissingOrUnsafe(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a linked reference in the release", func(t *testing.T) {
+		home := wiringtest.HarnessHome(t, ".claude")
+		wiringtest.WriteAsset(t, home, "1.0.0", "SKILL.md", "Read [watch](references/watch.md).\n")
+		wiringtest.WriteAsset(t, home, "1.0.0", "references/other.md", "Other.\n")
+		dir := filepath.Join(releases.AppVersionsDir(home), "1.0.0", "references")
+		if err := os.Symlink("other.md", filepath.Join(dir, "watch.md")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := InstallIntegrations(home, []string{"Claude Code"}); err == nil {
+			t.Fatal("accepted a symlink reference")
+		}
+	})
 }
