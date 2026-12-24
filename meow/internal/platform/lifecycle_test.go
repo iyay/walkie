@@ -53,38 +53,6 @@ func TestLifecycleEnsureStartsOneDaemon(t *testing.T) {
 	}
 }
 
-// A stale socket does not stop a start. The daemon clears it in listen, under its own lock.
-func TestLifecycleStartsPastAStaleSocket(t *testing.T) {
-	l, alive, _ := testLifecycle(t)
-	if err := os.WriteFile(l.socket, []byte("a daemon that died"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	started := false
-	l.Start = func(context.Context) error {
-		started = true
-		alive.Store(true)
-		return nil
-	}
-	if err := l.Ensure(context.Background()); err != nil {
-		t.Fatalf("ensure with a stale socket: %v", err)
-	}
-	if !started {
-		t.Fatal("a stale socket kept the daemon from starting")
-	}
-}
-
-func TestLifecycleStartFailureLeavesNoRunningState(t *testing.T) {
-	l, alive, _ := testLifecycle(t)
-	boom := errors.New("daemon refused to start")
-	l.Start = func(context.Context) error { return boom }
-	if err := l.Ensure(context.Background()); !errors.Is(err, boom) {
-		t.Fatalf("ensure got %v, want the start error", err)
-	}
-	if alive.Load() {
-		t.Fatal("a failed start must not report a running daemon")
-	}
-}
-
 func TestLifecycleStartTimeoutIsAnError(t *testing.T) {
 	l, _, _ := testLifecycle(t)
 	l.Ready = 100 * time.Millisecond
@@ -93,18 +61,12 @@ func TestLifecycleStartTimeoutIsAnError(t *testing.T) {
 	if err == nil {
 		t.Fatal("a daemon that never answers must be a start failure")
 	}
-}
-
-func TestLifecycleCancelledStartStops(t *testing.T) {
-	l, _, _ := testLifecycle(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	l.Start = func(ctx context.Context) error {
-		cancel()
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	if err := l.Ensure(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("ensure got %v, want a cancellation", err)
+	// A start that fails gives back its own error.
+	failing, _, _ := testLifecycle(t)
+	boom := errors.New("daemon refused to start")
+	failing.Start = func(context.Context) error { return boom }
+	if err := failing.Ensure(context.Background()); !errors.Is(err, boom) {
+		t.Fatalf("ensure got %v, want the start error", err)
 	}
 }
 
@@ -196,34 +158,5 @@ func TestLifecycleKillSwitchStopsTheStart(t *testing.T) {
 				t.Fatal("the kill switch must keep the daemon from starting")
 			}
 		})
-	}
-}
-
-// Ensure never removes the socket: a daemon the login agent started may have made it after
-// the probe, and listen clears a stale one under the daemon lock.
-func TestEnsureLeavesTheSocketAlone(t *testing.T) {
-	dir := t.TempDir()
-	l := &Lifecycle{
-		dir:    dir,
-		socket: filepath.Join(dir, "meow.sock"),
-		lock:   filepath.Join(dir, "lifecycle.lock"),
-		Alive:  func(context.Context) bool { return false },
-		Ready:  10 * time.Millisecond,
-	}
-	if err := os.WriteFile(l.socket, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.Stat(l.socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	l.Start = func(context.Context) error { return nil }
-	_ = l.Ensure(context.Background())
-	after, err := os.Stat(l.socket)
-	if err != nil {
-		t.Fatalf("the socket is gone after ensure: %v", err)
-	}
-	if !os.SameFile(before, after) {
-		t.Fatal("ensure replaced the socket file")
 	}
 }

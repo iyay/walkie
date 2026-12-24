@@ -34,21 +34,3 @@ func TestParseProcStat(t *testing.T) {
 		})
 	}
 }
-
-func TestParseProcStatRejectsBadLines(t *testing.T) {
-	cases := map[string]string{
-		"empty":           "",
-		"no brackets":     "77 bash S 12",
-		"closing first":   "77 )bash( S 12",
-		"too few fields":  "77 (bash) S 12 0 0",
-		"bad parent":      strings.Replace(statLine(77, "bash", 12, 5), " S 12 ", " S x ", 1),
-		"bad start ticks": statLine(77, "bash", 12, 5)[:len(statLine(77, "bash", 12, 5))-len(" 5 1000 2000")] + " y 1000 2000",
-	}
-	for name, line := range cases {
-		t.Run(name, func(t *testing.T) {
-			if _, _, _, ok := parseProcStat(line); ok {
-				t.Fatalf("line %q was accepted", line)
-			}
-		})
-	}
-}

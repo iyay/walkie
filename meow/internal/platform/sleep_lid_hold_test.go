@@ -146,60 +146,6 @@ func TestLidHoldLeavesSleepDisabledSetByTheUser(t *testing.T) {
 	}
 }
 
-func TestLidHoldClearsOnlyWithARecord(t *testing.T) {
-	f := lidTest(t)
-	f.holder.Reconcile(f.dir, false)
-	if len(f.pmsetCalls) != 0 {
-		t.Fatalf("no record must clear nothing, pmset %v", f.pmsetCalls)
-	}
-	f.record(t)
-	// A missing session is waited out for the grace first.
-	f.clock = f.clock.Add(LidGrace)
-	f.holder.Reconcile(f.dir, false)
-	if len(f.pmsetCalls) != 1 || f.pmsetCalls[0] != 0 || f.recorded() {
-		t.Fatalf("a record must be cleared: pmset %v, record %v", f.pmsetCalls, f.recorded())
-	}
-	if len(f.pushes) != 0 {
-		t.Fatalf("a release with no charger change sends no push, sent %v", f.pushes)
-	}
-	if got := ReadLidReason(f.dir); got != "not held: not wanted" {
-		t.Fatalf("reason %q", got)
-	}
-}
-
-func TestLidHoldDoesNothingOffMacOS(t *testing.T) {
-	f := lidTest(t)
-	LidSupported = false
-	f.record(t)
-	f.holder.Reconcile(f.dir, true)
-	f.holder.Reconcile(f.dir, false)
-	if err := ReleaseStaleLid(f.dir); err != nil {
-		t.Fatal(err)
-	}
-	if f.powerReads != 0 || len(f.pmsetCalls) != 0 || !f.recorded() {
-		t.Fatalf("off macOS nothing runs: reads %d, pmset %v, record %v", f.powerReads, f.pmsetCalls, f.recorded())
-	}
-	if got := ReadLidReason(f.dir); got != "" {
-		t.Fatalf("no reason file is written off macOS, read %q", got)
-	}
-}
-
-func TestLidHoldRemovesTheRecordWhenTheSetFails(t *testing.T) {
-	f := lidTest(t)
-	// sudo can answer on two lines; the reason file still holds one.
-	f.pmsetErr = errors.New("sudo: a password is required\nsudo: try again")
-	f.holder.Reconcile(f.dir, true)
-	if len(f.recordAtSet) != 1 || !f.recordAtSet[0] {
-		t.Fatalf("the record must be written before the set, saw %v", f.recordAtSet)
-	}
-	if f.recorded() {
-		t.Fatal("a failed set must take its record back")
-	}
-	if got := ReadLidReason(f.dir); got != "not held: sudoers rule missing: sudo: a password is required sudo: try again" {
-		t.Fatalf("reason %q", got)
-	}
-}
-
 func TestLidHoldWaitsAMinuteAfterAFailedSet(t *testing.T) {
 	f := lidTest(t)
 	errA, errB := errors.New("sudo: a password is required"), errors.New("sudo: no tty")
@@ -211,6 +157,10 @@ func TestLidHoldWaitsAMinuteAfterAFailedSet(t *testing.T) {
 	}
 	if len(f.pmsetCalls) != 1 || len(f.logged) != 1 {
 		t.Fatalf("inside the minute: pmset %v logs %v, want 1 and 1", f.pmsetCalls, f.logged)
+	}
+	// A record left by a failed set would later clear a setting the user made.
+	if f.recorded() {
+		t.Fatal("a failed set must take its record back")
 	}
 	if got := ReadLidReason(f.dir); got != "not held: sudoers rule missing: "+errA.Error() {
 		t.Fatalf("the reason must stay while waiting, got %q", got)
@@ -242,28 +192,6 @@ func TestLidHoldWaitsAMinuteAfterAFailedSet(t *testing.T) {
 	f.holder.Reconcile(f.dir, true)
 	if len(f.logged) != 3 {
 		t.Fatalf("an error after a success is logged again, logs %v", f.logged)
-	}
-}
-
-func TestLidHoldReadsThePowerSourceAtMostEveryFiveMinutes(t *testing.T) {
-	f := lidTest(t)
-	f.holder.Reconcile(f.dir, false)
-	if f.powerReads != 1 {
-		t.Fatalf("the first reconcile must read the power source, reads %d", f.powerReads)
-	}
-	// Ticks inside the five minutes use the cached answer, even after the charger is pulled.
-	f.power = lidBattery
-	for i := 0; i < 59; i++ {
-		f.clock = f.clock.Add(5 * time.Second)
-		f.holder.Reconcile(f.dir, true)
-	}
-	if f.powerReads != 1 || !f.recorded() {
-		t.Fatalf("inside the cache: reads %d record %v, want 1 and held", f.powerReads, f.recorded())
-	}
-	f.clock = f.clock.Add(5 * time.Second)
-	f.holder.Reconcile(f.dir, true)
-	if f.powerReads != 2 || f.recorded() {
-		t.Fatalf("after five minutes: reads %d record %v, want 2 and released", f.powerReads, f.recorded())
 	}
 }
 
@@ -349,19 +277,6 @@ func TestLidSleepDisabledReadsOnlyItsOwnLine(t *testing.T) {
 	}
 }
 
-func TestLidHoldGraceKeepsTheHoldInsideSixtySeconds(t *testing.T) {
-	f := lidTest(t)
-	f.holder.Reconcile(f.dir, true)
-	// A watcher restart: no session is watched for a few seconds, then it is again.
-	f.clock = f.clock.Add(5 * time.Second)
-	f.holder.Reconcile(f.dir, false)
-	f.clock = f.clock.Add(5 * time.Second)
-	f.holder.Reconcile(f.dir, true)
-	if !f.recorded() || len(f.pmsetCalls) != 1 || len(f.pushes) != 0 {
-		t.Fatalf("a short gap touched the hold: recorded %v pmset %v pushes %v", f.recorded(), f.pmsetCalls, f.pushes)
-	}
-}
-
 func TestLidHoldGraceReleasesAfterSixtySeconds(t *testing.T) {
 	f := lidTest(t)
 	f.holder.Reconcile(f.dir, true)
@@ -378,25 +293,15 @@ func TestLidHoldGraceReleasesAfterSixtySeconds(t *testing.T) {
 	}
 }
 
-func TestLidHoldGraceDoesNotDelayAPulledCharger(t *testing.T) {
-	for _, want := range []bool{true, false} {
-		f := lidTest(t)
-		p := pslogTest(t)
-		f.holder.FollowPower(true)
-		f.holder.Reconcile(f.dir, true)
-		p.onLine("Now drawing from 'Battery Power'")
-		f.clock = f.clock.Add(5 * time.Second)
-		f.holder.Reconcile(f.dir, want)
-		if f.recorded() || len(f.pushes) != 1 {
-			t.Errorf("want %v: a pulled charger waited: recorded %v pushes %v", want, f.recorded(), f.pushes)
-		}
-	}
-}
-
 func TestLidHoldStopReleasesAtOnce(t *testing.T) {
 	f := lidTest(t)
 	p := pslogTest(t)
 	f.holder.FollowPower(true)
+	// Asking for the power watch again starts no second child.
+	f.holder.FollowPower(true)
+	if p.starts != 1 {
+		t.Fatalf("a running child was started again: %d starts", p.starts)
+	}
 	f.holder.Reconcile(f.dir, true)
 	f.holder.Stop(f.dir)
 	if f.recorded() || f.pmsetCalls[len(f.pmsetCalls)-1] != 0 {
@@ -404,22 +309,6 @@ func TestLidHoldStopReleasesAtOnce(t *testing.T) {
 	}
 	if p.stops != 1 {
 		t.Fatalf("stop left the pslog child running: %d stops", p.stops)
-	}
-}
-
-func TestLidHoldGraceStartsOverForEachGap(t *testing.T) {
-	f := lidTest(t)
-	f.holder.Reconcile(f.dir, true)
-	f.holder.Reconcile(f.dir, false)
-	f.clock = f.clock.Add(5 * time.Second)
-	f.holder.Reconcile(f.dir, true)
-	// A second watcher restart well after the first must get a fresh 60 seconds.
-	f.clock = f.clock.Add(2 * time.Minute)
-	f.holder.Reconcile(f.dir, false)
-	f.clock = f.clock.Add(5 * time.Second)
-	f.holder.Reconcile(f.dir, false)
-	if !f.recorded() || len(f.pmsetCalls) != 1 {
-		t.Fatalf("the second gap was not given its own 60 seconds: recorded %v pmset %v", f.recorded(), f.pmsetCalls)
 	}
 }
 

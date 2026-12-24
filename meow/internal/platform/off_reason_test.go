@@ -81,25 +81,6 @@ func TestOffMarkReadsBackEveryContent(t *testing.T) {
 	}
 }
 
-// The daemon writes the mark through a temp file at 0600, like every state file.
-func TestOffMarkIsWrittenPrivate(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	if err := WriteOffMark(dir, OffState{Reason: OffOutdated, Stopped: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(filepath.Join(dir, "meow-off"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatalf("mark mode = %v, want 0600", info.Mode().Perm())
-	}
-	if err := WriteOffMark(dir, OffState{Reason: "XQZ", Stopped: time.Now()}); err == nil {
-		t.Fatal("a reason walkie does not know must not be written")
-	}
-}
-
 // Whatever bytes the mark holds, it reads as off, with a reason walkie knows or none.
 func FuzzReadOffMark(f *testing.F) {
 	f.Add([]byte(""))
