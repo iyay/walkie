@@ -14,9 +14,9 @@
 #
 # It prints one ok or FAIL line per package, and the output of each failed test. It exits 0
 # only when every package passed, every test of internal/app has a result, and no passing
-# leaf test ran over 2 s unless the allowlist below names it or it ran within 2 s when run
-# again alone. The JSON of every run is kept in a temp folder, and its path is printed when
-# the run fails.
+# leaf test ran over 2 s unless the allowlist below names it or it ran within 2 s in one of
+# up to three runs alone. The JSON of every run is kept in a temp folder, and its path is
+# printed when the run fails.
 set -eu
 
 # The app package, as the go command names it.
@@ -29,9 +29,9 @@ max_shards=4
 # The time one test binary may run. A shard that hangs ends here with a stack, and fails.
 shard_timeout=15m
 
-# A passing leaf test that runs longer than this many seconds, and again when it runs alone,
-# fails the run. One slow test hides well in a big package, and every slow one makes each
-# run of the suite slower.
+# A passing leaf test that runs longer than this many seconds, and again in each of three runs
+# alone, fails the run. One slow test hides well in a big package, and every slow one makes
+# each run of the suite slower.
 slow_limit=2
 
 # The tests that do heavy work on purpose, so the limit above skips them. One line each, the
@@ -230,10 +230,12 @@ slow_report='
 slow=$(jq -rs --arg allow "$slow_allowlist" --argjson limit "$slow_limit" "$slow_report" "$work"/*.json) || failed=1
 
 # 7. A busy machine makes fast tests slow, most of all with four shards and the race detector
-# on a CI runner. So each slow test runs once more, alone, now that the shards are done. It
-# passes only when that run passes within the limit; a run that fails, or that cannot be
-# timed, keeps it slow. An app test runs in the binary the shards ran, the way they ran it.
-# The JSON of these runs sits in its own folder, out of the reads above.
+# on a CI runner, and it can stay busy for seconds after the shards are done. So each slow
+# test runs again alone, up to three times, and passes on its first run within the limit. A
+# run that fails, or that cannot be timed, keeps it slow and is its last one: a later run that
+# passes would hide a test that fails now and then. An app test runs in the binary the shards
+# ran, the way they ran it. The JSON of these runs sits in its own folder, out of the reads
+# above.
 tab=$(printf '\t')
 still_slow=
 if [ -n "$slow" ]; then
@@ -241,19 +243,29 @@ if [ -n "$slow" ]; then
   i=0
   while IFS=$tab read -r pkg name first pattern; do
     i=$((i + 1))
-    out=$work/alone/$i.json
-    if [ "$pkg" = "$app" ]; then
-      (cd internal/app && { clean "$work/app.test" -test.v=test2json -test.paniconexit0 \
-        -test.timeout="$shard_timeout" -test.run "$pattern" 2>&1; } |
-        clean go tool test2json -t -p "$app") < /dev/null > "$out" 2>&1 || true
-    else
-      # shellcheck disable=SC2086
-      clean go test -json -count=1 $race -timeout 15m -run "$pattern" "$pkg" < /dev/null > "$out" 2>&1 || true
-    fi
-    alone=$(jq -rRn --arg pkg "$pkg" --arg name "$name" \
-      '[ inputs | fromjson? | select(.Package == $pkg and .Test == $name and .Action == "pass") | .Elapsed ] | .[0] // empty' "$out") || alone=
-    if [ -n "$alone" ] && jq -en --argjson alone "$alone" --argjson limit "$slow_limit" '$alone <= $limit' > /dev/null; then
-      printf 'slow under load: %s %s %ss, alone %ss\n' "$pkg" "$name" "$first" "$alone"
+    fast=
+    times=
+    for try in 1 2 3; do
+      out=$work/alone/$i-$try.json
+      if [ "$pkg" = "$app" ]; then
+        (cd internal/app && { clean "$work/app.test" -test.v=test2json -test.paniconexit0 \
+          -test.timeout="$shard_timeout" -test.run "$pattern" 2>&1; } |
+          clean go tool test2json -t -p "$app") < /dev/null > "$out" 2>&1 || true
+      else
+        # shellcheck disable=SC2086
+        clean go test -json -count=1 $race -timeout 15m -run "$pattern" "$pkg" < /dev/null > "$out" 2>&1 || true
+      fi
+      alone=$(jq -rRn --arg pkg "$pkg" --arg name "$name" \
+        '[ inputs | fromjson? | select(.Package == $pkg and .Test == $name and .Action == "pass") | .Elapsed ] | .[0] // empty' "$out") || alone=
+      [ -n "$alone" ] || break
+      times="$times ${alone}s"
+      if jq -en --argjson alone "$alone" --argjson limit "$slow_limit" '$alone <= $limit' > /dev/null; then
+        fast=yes
+        break
+      fi
+    done
+    if [ -n "$fast" ]; then
+      printf 'slow under load: %s %s %ss, alone%s\n' "$pkg" "$name" "$first" "$times"
     else
       still_slow="${still_slow}slow test: $pkg $name ${first}s
 "
@@ -264,7 +276,7 @@ EOF
 fi
 if [ -n "$still_slow" ]; then
   printf '%s' "$still_slow"
-  echo "FAIL a passing test ran over ${slow_limit}s, and its run alone was slow too, failed or could not be timed: make it faster, or add it with its reason to slow_allowlist in release/test.sh"
+  echo "FAIL a passing test ran over ${slow_limit}s, and alone it was slow three times, failed or could not be timed: make it faster, or add it with its reason to slow_allowlist in release/test.sh"
   failed=1
 fi
 

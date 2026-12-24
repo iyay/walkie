@@ -467,8 +467,9 @@ grep -q 'slow and broken' "$t/out" || not_ok "the output of the slow failing tes
 ok "a slow test that fails is reported as a failure, not as slow"
 
 # 19. A test that is slow only on its first run, as under load, runs again alone and passes.
-# The subtest name holds a space and regular expression characters, so the run alone must
-# match it exactly. Each test leaves a marker file on its first run and is fast after it.
+# One that is slow on its first run alone too, as on a machine that is still busy, passes on
+# the next one. The subtest name holds a space and regular expression characters, so the run
+# alone must match it exactly.
 for pkg in app other; do
   cat > "$t/walkie/meow/internal/$pkg/load_once_test.go" <<EOF2
 package $pkg
@@ -479,36 +480,43 @@ import (
 	"time"
 )
 
-// sleepOnce is slow on the first run only: the marker it leaves makes the next run fast.
-func sleepOnce(t *testing.T, marker string) {
-	if _, err := os.Stat(marker); err == nil {
-		return
-	}
-	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+// sleepFirst is slow on its first runs only. The marker file holds one byte for each run.
+func sleepFirst(t *testing.T, marker string, slowRuns int) {
+	runs, _ := os.ReadFile(marker)
+	if err := os.WriteFile(marker, append(runs, 'x'), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2100 * time.Millisecond)
+	if len(runs) < slowRuns {
+		time.Sleep(2100 * time.Millisecond)
+	}
 }
 
-func TestLoadOnce(t *testing.T) { sleepOnce(t, "once-leaf") }
+func TestLoadOnce(t *testing.T)  { sleepFirst(t, "once-leaf", 1) }
+func TestLoadTwice(t *testing.T) { sleepFirst(t, "twice-leaf", 2) }
 
 func TestLoadOnceSub(t *testing.T) {
-	t.Run("under load (1+1)", func(t *testing.T) { sleepOnce(t, "once-sub") })
+	t.Run("under load (1+1)", func(t *testing.T) { sleepFirst(t, "once-sub", 1) })
 }
 EOF2
 done
 run_script
 for pkg in app other; do
-  rm -f "$t/walkie/meow/internal/$pkg/load_once_test.go" "$t/walkie/meow/internal/$pkg/once-leaf" "$t/walkie/meow/internal/$pkg/once-sub"
+  dir=$t/walkie/meow/internal/$pkg
+  rm -f "$dir/load_once_test.go" "$dir/once-leaf" "$dir/once-sub" "$dir/twice-leaf"
 done
 [ "$status" -eq 0 ] || not_ok "tests slow only under load: exit $status, want 0"
 ! grep -q 'slow test:' "$t/out" || not_ok "a test that is fast alone was called slow"
 for name in 'walkie/internal/app TestLoadOnce' 'walkie/internal/app TestLoadOnceSub/under_load_(1+1)' 'walkie/internal/other TestLoadOnce' 'walkie/internal/other TestLoadOnceSub/under_load_(1+1)'; do
   grep -qF "slow under load: $name " "$t/out" || not_ok "no slow under load line for $name"
 done
-ok "a test slow only under load runs again alone, passes, and is named"
+for pkg in app other; do
+  grep -q "^slow under load: walkie/internal/$pkg TestLoadTwice [0-9.]*s, alone [0-9.]*s [0-9.]*s\$" "$t/out" ||
+    not_ok "no slow under load line with two runs alone for TestLoadTwice in $pkg"
+done
+ok "a test slow only under load passes on its first fast run alone, and is named"
 
 # 20. A slow test whose run alone fails cannot be timed, so it stays slow and fails the run.
+# It gets no other run alone: one that passes would hide a test that fails now and then.
 cat > "$app/load_fail_test.go" <<'EOF2'
 package app
 
@@ -519,6 +527,7 @@ import (
 )
 
 func TestSlowThenFail(t *testing.T) {
+	noteRun(t)
 	if _, err := os.Stat("once-fail"); err == nil {
 		t.Fatal("fails when it runs again")
 	}
@@ -533,6 +542,7 @@ rm -f "$app/load_fail_test.go" "$app/once-fail"
 [ "$status" -ne 0 ] || not_ok "a slow test that fails alone still exits 0"
 grep -q '^slow test: walkie/internal/app TestSlowThenFail [0-9.]*s$' "$t/out" || not_ok "no slow test line for TestSlowThenFail"
 ! grep -q 'slow under load: walkie/internal/app TestSlowThenFail' "$t/out" || not_ok "a test that failed alone was called fast alone"
+[ "$(grep -c '^TestSlowThenFail ' "$app/run-log")" -eq 2 ] || not_ok "a test that failed alone was run again"
 ok "a slow test that fails when it runs alone stays slow and fails the run"
 
 cleanup
