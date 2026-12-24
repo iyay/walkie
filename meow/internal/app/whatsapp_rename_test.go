@@ -193,6 +193,8 @@ func TestRenameRefusals(t *testing.T) {
 	}{
 		{"/rename kopi☕", rule, nil},
 		{"/rename a;b", rule, nil},
+		// Only a plain space may stand inside a name.
+		{"/rename a\tb", rule, nil},
 		{"/rename " + strings.Repeat("a", 25), rule, nil},
 		{"/rename API", "Not renamed: session #2 already uses that name.", func(t *testing.T, dir string) { otherSession(t, dir, 2, "api", false) }},
 		{"/rename api", "Not renamed: session #3 already uses that name.", func(t *testing.T, dir string) { otherSession(t, dir, 3, "Api", true) }},
