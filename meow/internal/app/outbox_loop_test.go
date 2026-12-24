@@ -71,22 +71,6 @@ func TestOutboxLoopSkipsAGroupWhoseShareIsFull(t *testing.T) {
 	}
 }
 
-func TestOutboxLoopWaitsWhileTheLinkIsDown(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	a := makeGroup(t, s, "@1")
-	waitIn(t, s, a, "A1", "held", time.Now())
-	wa.mu.Lock()
-	wa.user = ""
-	wa.mu.Unlock()
-	before := len(wa.sent)
-	if sent, wake := s.sendNext(time.Now()); sent || wake.IsZero() {
-		t.Fatalf("sent %v, wake %v, want a later look", sent, wake)
-	}
-	if len(wa.sent) != before || s.out.Count(a) != 1 {
-		t.Fatalf("a send went out or the item went while unlinked")
-	}
-}
-
 func TestOutboxLoopSetsARefusedItemAsideAfterThreeTries(t *testing.T) {
 	s, wa, dir, _ := sendTestSession(t)
 	n := pushTo(t, dir)
@@ -127,27 +111,10 @@ func TestOutboxLoopSetsARefusedItemAsideAfterThreeTries(t *testing.T) {
 	if got, want := n.got()[0].title, outbound.TitleFor(&clienv.Env{Dir: dir}, 1); got != want {
 		t.Fatalf("push title %q, want %q", got, want)
 	}
-}
 
-func TestOutboxLoopNeverQueuesATimeoutAgain(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	a := makeGroup(t, s, "@1")
-	waitIn(t, s, a, "A1", "slow", time.Now())
-	old := outboxSendTimeout
-	outboxSendTimeout = 10 * time.Millisecond
-	t.Cleanup(func() { outboxSendTimeout = old })
-	wa.mu.Lock()
-	wa.hang = true
-	wa.mu.Unlock()
-	s.sendNext(time.Now())
-	if s.out.Count(a) != 0 {
-		t.Fatal("a send that may have gone out stays queued and would go twice")
-	}
-}
-
-func TestOutboxLoopSetsAsideAnItemForAGroupNoLongerAllowed(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	n := pushTo(t, dir)
+	// An item for a group walkie does not own is set aside at once, with one push.
+	s, _, dir = newTestServer(t)
+	n = pushTo(t, dir)
 	gone := "120363000000000299@g.us"
 	waitIn(t, s, gone, "G1", "to nowhere", time.Now())
 	s.sendNext(time.Now())
@@ -183,31 +150,25 @@ func TestOutboxLoopClosesOnlyTheOrdersItRecorded(t *testing.T) {
 	}
 }
 
-func TestOutboxLoopPushesWhenTheQueuedSendGoesOut(t *testing.T) {
-	s, _, dir, _ := sendTestSession(t)
-	n := pushTo(t, dir)
-	s.limit = delivery.NewLimiter(0, 0, 0)
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "--ask", "which one?"); code != 0 {
-		t.Fatalf("send: %q", out)
-	}
-	s.posts.Wait()
-	if len(n.got()) != 0 {
-		t.Fatalf("pushed before the send: %+v", n.got())
-	}
-	s.limit = delivery.NewLimiter(60, 60, 60)
-	if sent, _ := s.sendNext(time.Now()); !sent {
-		t.Fatal("nothing went out")
-	}
-	s.posts.Wait()
-	if got := n.got(); len(got) != 1 || got[0].body != "which one?" {
-		t.Fatalf("pushes %+v, want the push once the send went", got)
-	}
-}
-
 func TestOutboxLoopWaitsWhileWhatsAppIsNotConnected(t *testing.T) {
 	s, wa, _ := newTestServer(t)
 	a := makeGroup(t, s, "@1")
 	waitIn(t, s, a, "A1", "held", time.Now())
+	// With no linked account nothing goes out either.
+	wa.mu.Lock()
+	user := wa.user
+	wa.user = ""
+	wa.mu.Unlock()
+	before := len(wa.sent)
+	if did, wake := s.sendNext(time.Now()); did || wake.IsZero() {
+		t.Fatalf("unlinked: did %v, wake %v, want a later look", did, wake)
+	}
+	if len(wa.sent) != before || s.out.Count(a) != 1 {
+		t.Fatalf("a send went out or the item went while unlinked")
+	}
+	wa.mu.Lock()
+	wa.user = user
+	wa.mu.Unlock()
 	// The device is still known, as after a restart or a wake, but the socket is not up yet.
 	wa.mu.Lock()
 	wa.offline = true

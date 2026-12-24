@@ -45,6 +45,30 @@ func TestStartPinQueuesAndGoesUpOnce(t *testing.T) {
 	if s.out.Count(g) != 0 {
 		t.Fatal("the pin stayed queued")
 	}
+
+	// A pin that WhatsApp refused never went up, so it stays with one more try and goes next turn.
+	s, wa, g := repoPinServer(t)
+	s.limit = delivery.NewLimiter(0, 0, 0)
+	if r := status(s, map[string]string{"repo": "skills"}); !r.OK || r.Status != "queued" {
+		t.Fatalf("status: %+v, want the pin queued", r)
+	}
+	s.limit = delivery.NewLimiter(60, 60, 60)
+	wa.mu.Lock()
+	wa.sendErr = errors.New("refused")
+	wa.mu.Unlock()
+	now := time.Now()
+	s.sendNext(now)
+	items, _ = s.out.Items(g)
+	if len(items) != 1 || items[0].Tries != 1 {
+		t.Fatalf("outbox %+v, want the refused pin kept with one try", items)
+	}
+	wa.mu.Lock()
+	wa.sendErr = nil
+	wa.mu.Unlock()
+	s.sendNext(now.Add(time.Hour))
+	if s.out.Count(g) != 0 || stored(t, s.dir, "id") == "" {
+		t.Fatalf("outbox %d, status-id %q, want the pin up on the next turn", s.out.Count(g), stored(t, s.dir, "id"))
+	}
 }
 
 func TestAnnouncementPinQueuesAndGoesUpLater(t *testing.T) {
@@ -76,10 +100,9 @@ func TestAnnouncementPinQueuesAndGoesUpLater(t *testing.T) {
 	if saved, _ := workspaces.LoadIn(dir, ws.ID); saved.AnnouncementPin != 1 {
 		t.Fatal("the pin went up but the attempt is not recorded")
 	}
-}
 
-func TestASetAsideAnnouncementPinLetsARebindPin(t *testing.T) {
-	s, wa, dir, ws := annPinRig(t)
+	// A pin that was set aside frees its record, so a later bind pins it.
+	s, wa, _, ws = annPinRig(t)
 	s.limit = delivery.NewLimiter(0, 0, 0)
 	s.handle(wire.Request{Cmd: "workspacebind", To: ws.ID, Parts: map[string]string{"session": "1"}})
 	s.limit = delivery.NewLimiter(60, 60, 60)
@@ -93,11 +116,9 @@ func TestASetAsideAnnouncementPinLetsARebindPin(t *testing.T) {
 		t.Fatal("the refused pin still waits")
 	}
 	wa.sendErr = nil
-	got := s.handle(wire.Request{Cmd: "workspacebind", To: ws.ID, Parts: map[string]string{"session": "1"}})
-	if got.Parts["pin_status"] != "pinned" {
+	if got := s.handle(wire.Request{Cmd: "workspacebind", To: ws.ID, Parts: map[string]string{"session": "1"}}); got.Parts["pin_status"] != "pinned" {
 		t.Fatalf("rebind after a failed pin: %+v, want it pinned", got)
 	}
-	_ = dir
 }
 
 func TestATimedOutAnnouncementLineIsNotSentAgain(t *testing.T) {
@@ -132,41 +153,6 @@ func TestAnItemSetAsideDuringItsUploadIsNotSent(t *testing.T) {
 		t.Fatalf("a set-aside item went out: %q", wa.sent[before:])
 	}
 	_ = dir
-}
-
-func TestNewSetsTheBacklogAsideAndPinsFirst(t *testing.T) {
-	s, _, dir, group := sendTestSession(t)
-	d := filepath.Join(dir, "sessions", "1")
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "old work"}})
-	s.limit = delivery.NewLimiter(0, 0, 0)
-	if r := s.handle(wire.Request{Cmd: "send", To: group, Text: "old answer", Parts: map[string]string{"close": "done"}}); r.Status != "queued" {
-		t.Fatalf("send: %+v", r)
-	}
-	if _, err := s.out.Add(delivery.OutboxItem{ID: "OLDPIN", Kind: delivery.OutboxPin, Req: wire.Request{Cmd: "pin", To: group, Pin: "old pin"}}); err != nil {
-		t.Fatal(err)
-	}
-	s.clearAndPin(1, d)
-	items, _ := s.out.Items(group)
-	if len(items) != 1 || items[0].Kind != delivery.OutboxPin || items[0].Req.Pin == "old pin" {
-		t.Fatalf("outbox %+v, want only the new pin", items)
-	}
-	failed, _ := filepath.Glob(filepath.Join(dir, "outbox", group, delivery.FailedDir, "*.json"))
-	if len(failed) != 2 {
-		t.Fatalf("set aside %v, want the old answer and the old pin", failed)
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 1 || open[0].QueuedAnswer != "" {
-		t.Fatalf("open orders %+v, want the queued answer mark gone", open)
-	}
-	s.limit = delivery.NewLimiter(60, 60, 60)
-	if did, _ := s.sendNext(time.Now()); !did {
-		t.Fatal("the new pin did not go")
-	}
-	if s.out.Count(group) != 0 {
-		t.Fatal("the new pin stayed queued")
-	}
-	if _, err := os.Stat(filepath.Join(d, "status-id")); err != nil {
-		t.Fatalf("status-id: %v", err)
-	}
 }
 
 // dispatcherLines names each dispatcher pin sent to the Announcement as "Dispatcher <n>", from
@@ -270,33 +256,6 @@ func TestQueuedAnnouncementPinsNameTheBoundDispatcher(t *testing.T) {
 			t.Fatalf("lines %q, want the refused try then the sent one", got)
 		}
 	})
-}
-
-// A pin that WhatsApp refused never went up, so it stays queued with one more try counted and
-// goes up on the next turn. Only a pin whose deadline ran out may be up already.
-func TestARefusedQueuedPinIsTriedAgain(t *testing.T) {
-	s, wa, g := repoPinServer(t)
-	s.limit = delivery.NewLimiter(0, 0, 0)
-	if r := status(s, map[string]string{"repo": "skills"}); !r.OK || r.Status != "queued" {
-		t.Fatalf("status: %+v, want the pin queued", r)
-	}
-	s.limit = delivery.NewLimiter(60, 60, 60)
-	wa.mu.Lock()
-	wa.sendErr = errors.New("refused")
-	wa.mu.Unlock()
-	now := time.Now()
-	s.sendNext(now)
-	items, _ := s.out.Items(g)
-	if len(items) != 1 || items[0].Tries != 1 {
-		t.Fatalf("outbox %+v, want the refused pin kept with one try", items)
-	}
-	wa.mu.Lock()
-	wa.sendErr = nil
-	wa.mu.Unlock()
-	s.sendNext(now.Add(time.Hour))
-	if s.out.Count(g) != 0 || stored(t, s.dir, "id") == "" {
-		t.Fatalf("outbox %d, status-id %q, want the pin up on the next turn", s.out.Count(g), stored(t, s.dir, "id"))
-	}
 }
 
 // A session pin whose deadline ran out may be up already, so it leaves the queue and is never

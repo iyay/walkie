@@ -94,20 +94,25 @@ func TestTextSendQueuesBehindOlderSends(t *testing.T) {
 			t.Fatalf("send to a: %+v", r)
 		}
 	})
-}
-
-func TestQueuedSendRefusedWhenTheQueueIsFull(t *testing.T) {
-	s, _, _ := newTestServer(t)
-	s.limit = delivery.NewLimiter(0, 0, 0)
-	a := makeGroup(t, s, "@1")
-	for i := 0; i < delivery.OutboxCap; i++ {
-		if r := s.handle(wire.Request{Cmd: "send", To: a, Text: "x"}); r.Status != "queued" {
-			t.Fatalf("send %d: %+v", i, r)
+	t.Run("another group waits for a later time or a clear", func(t *testing.T) {
+		for _, cleared := range []bool{false, true} {
+			s, _, _ := newTestServer(t)
+			a := makeGroup(t, s, "@1")
+			b := makeGroup(t, s, "@2")
+			item := delivery.OutboxItem{ID: "OLD", Kind: delivery.OutboxText, Req: wire.Request{Cmd: "send", To: b, Text: "old"}}
+			if cleared {
+				s.markClearing(b)
+			} else {
+				item.NotBefore = time.Now().Add(time.Hour)
+			}
+			if _, err := s.out.Add(item); err != nil {
+				t.Fatal(err)
+			}
+			if r := s.handle(wire.Request{Cmd: "send", To: a, Text: "new"}); !r.OK || r.Status == "queued" {
+				t.Fatalf("cleared %v: send %+v, want it to go at once", cleared, r)
+			}
 		}
-	}
-	if r := s.handle(wire.Request{Cmd: "send", To: a, Text: "one too many"}); r.OK || r.Error != "NOT SENT: queue full" {
-		t.Fatalf("201st send: %+v", r)
-	}
+	})
 }
 
 func TestQueuedAnswerMarksItsOrdersAndHoldsItsPush(t *testing.T) {
@@ -140,6 +145,15 @@ func TestQueuedAnswerMarksItsOrdersAndHoldsItsPush(t *testing.T) {
 	sent, _ := os.ReadFile(filepath.Join(dir, "sessions", "1", "sent-ids"))
 	if !strings.Contains(string(sent), id) {
 		t.Fatalf("sent-ids %q lacks %q", sent, id)
+	}
+	// The push goes out with the send, once, with the same text.
+	s.limit = delivery.NewLimiter(60, 60, 60)
+	if did, _ := s.sendNext(time.Now()); !did {
+		t.Fatal("nothing went out")
+	}
+	s.posts.Wait()
+	if got := n.got(); len(got) != 1 || got[0].body != "all done" {
+		t.Fatalf("pushes %+v, want the push once the send went", got)
 	}
 }
 

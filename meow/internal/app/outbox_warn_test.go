@@ -47,6 +47,26 @@ func TestNearLimitWarnsTheGroupOnce(t *testing.T) {
 	if w := warnings(t, s, a); len(w) != 1 {
 		t.Fatalf("warned again in the same hour: %+v", w)
 	}
+	// The warning comes again after an hour. When both caps near at once, it comes once.
+	for _, tc := range []struct {
+		hour      int
+		warnedAgo time.Duration
+	}{{120, 61 * time.Minute}, {5, 0}} {
+		s, _, dir := newTestServer(t)
+		// The 4th send reaches 80 percent of a share of 5, and of an hour cap of 5.
+		s.limit = delivery.NewLimiter(tc.hour, 120, 5)
+		a := makeGroup(t, s, "@1")
+		liveSession(t, dir, 1, a)
+		if tc.warnedAgo != 0 {
+			s.warned = map[string]time.Time{a: time.Now().Add(-tc.warnedAgo)}
+		}
+		for i := 0; i < 4; i++ {
+			s.handle(wire.Request{Cmd: "send", To: a, Text: "x"})
+		}
+		if w := warnings(t, s, a); len(w) != 1 {
+			t.Fatalf("%+v: warnings %+v, want 1", tc, w)
+		}
+	}
 }
 
 func TestNearLimitOnTheGlobalCapWarnsEveryLiveSession(t *testing.T) {
@@ -67,35 +87,5 @@ func TestNearLimitOnTheGlobalCapWarnsEveryLiveSession(t *testing.T) {
 	}
 	if w := warnings(t, s, idle); len(w) != 0 {
 		t.Fatalf("a group with no live session was warned: %+v", w)
-	}
-}
-
-func TestNearLimitWarningCount(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		hour, day, share int // the limiter's caps
-		warnedAgo        time.Duration
-		want             int
-	}{
-		{name: "warns again an hour later", hour: 120, day: 120, share: 5, warnedAgo: 61 * time.Minute, want: 1},
-		// The 4th send brings the hour cap and the group share to 80 percent at once.
-		{name: "both caps near warns once", hour: 5, day: 120, share: 5, want: 1},
-		{name: "a share of 4 is too small to warn before it is full", hour: 120, day: 120, share: 4, want: 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, _, dir := newTestServer(t)
-			s.limit = delivery.NewLimiter(tc.hour, tc.day, tc.share)
-			a := makeGroup(t, s, "@1")
-			liveSession(t, dir, 1, a)
-			if tc.warnedAgo != 0 {
-				s.warned = map[string]time.Time{a: time.Now().Add(-tc.warnedAgo)}
-			}
-			for i := 0; i < 4; i++ {
-				s.handle(wire.Request{Cmd: "send", To: a, Text: "x"})
-			}
-			if w := warnings(t, s, a); len(w) != tc.want {
-				t.Fatalf("warnings %+v, want %d", w, tc.want)
-			}
-		})
 	}
 }

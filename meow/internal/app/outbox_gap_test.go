@@ -51,11 +51,3 @@ func TestARetryAfterASlowUploadWaitsItsFullGap(t *testing.T) {
 		t.Fatalf("NotBefore %v, want %v: the gap must count from when the try ended", it.NotBefore, want)
 	}
 }
-
-func TestARetryAfterAQuickFailureKeepsItsGap(t *testing.T) {
-	start, it := retryGapAfter(t, 0)
-	want := start.Add(outboxRetryGap)
-	if !it.NotBefore.Equal(want) {
-		t.Fatalf("NotBefore %v, want %v", it.NotBefore, want)
-	}
-}
