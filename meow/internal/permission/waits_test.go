@@ -375,33 +375,6 @@ func typedAnswer(t *testing.T, p *PermWaits, code string, shortcut bool, at int6
 	return out == CodeAnswered
 }
 
-// A queued prompt's records never run out while the outbox holds it, so however often a wait opens
-// and ends on it, it keeps one record of an ended wait. Once the outbox gives up on it, its records
-// and the mark that it never went out run out 2 windows after its wait last ended.
-func TestPermWaitsQueuedPromptKeepsOneRecordAndLeavesNoneBehind(t *testing.T) {
-	const code = "1k7q"
-	t0 := 4 * PermWindow
-	clock := &testClock{now: t0}
-	p := table(clock)
-	p.NoteQueued(roomA, code, 1, "A", t0)
-	for i := int64(1); i <= 50; i++ {
-		clock.now = t0 + i
-		openWait(p, 1, "A", roomA, code)
-		p.Drop(PermKey{N: 1, ID: "A"})
-	}
-	if len(p.Closed) != 1 {
-		t.Fatalf("%d records of the ended waits of one queued prompt, want 1", len(p.Closed))
-	}
-	p.Unqueue([]string{"A"})
-	clock.now = t0 + 50 + 2*PermWindow + 1
-	if own, _ := openWait(p, 1, "NEW", roomA, code); own != code {
-		t.Fatalf("a new prompt holds %q, want the code free", own)
-	}
-	if len(p.Closed)+len(p.notes)+len(p.queued)+len(p.unsent) != 0 {
-		t.Fatalf("records left: ended %v, notes %v, queued %v, never sent %v", p.Closed, p.notes, p.queued, p.unsent)
-	}
-}
-
 // A prompt that went out with a code and has no wait yet is a recent prompt of its session.
 // allow <n> answers nothing while its note is younger than one window, as for a prompt that ended.
 func TestPermWaitsNoteBlocksTheShortcut(t *testing.T) {

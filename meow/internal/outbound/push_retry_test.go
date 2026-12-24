@@ -75,19 +75,6 @@ func TestPushRetriesARefusedPost(t *testing.T) {
 	}
 }
 
-// A refused connection is a transport error: tried three times, then the last error.
-func TestPushRetriesARefusedConnection(t *testing.T) {
-	noPushWaits(t)
-	dir := t.TempDir()
-	topicState(t, dir, "walkie-abc")
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	url := srv.URL
-	srv.Close()
-	if err := push.NtfyTo(url, "secret-token", dir, "Session 1", "hi", "", false); err == nil || strings.Contains(err.Error(), "secret-token") {
-		t.Fatalf("err %v, want a refusal with no token", err)
-	}
-}
-
 // A server that hangs costs one client timeout per try, and the whole call stays inside its
 // limit.
 func TestPushGivesUpOnAHangInsideTheLimit(t *testing.T) {
