@@ -27,6 +27,7 @@ func newRerouteWatchFixture(t *testing.T) *rerouteWatchFixture {
 	s, wa, dir := newTestServer(t)
 	serveTest(t, s, dir)
 	clearHarnessEnv(t)
+	fastPoll(t)
 	f := &rerouteWatchFixture{s: s, wa: wa, dir: dir, alive: map[string]bool{}}
 	// Each thread gets its own session, so a start never stops at an offer to reuse another.
 	for _, th := range []string{"thread-1", "thread-2"} {
