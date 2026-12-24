@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -113,17 +114,13 @@ type fakeWA struct {
 	reactions     []string              // "chat target emoji" for each SendReaction
 	reactionIDs   []string              // the message id each SendReaction went out under
 	quotes        []wire.QuoteRef       // the quote each SendTextQuote was handed
-	reactErr      error                 // SendReaction fails with this, as WhatsApp may
 	quoteErr      error                 // SendTextQuote fails with this, as WhatsApp may
 	clearErr      error                 // ClearChat fails with this, as WhatsApp may
 	onClear       func(jid string)      // runs inside ClearChat with no lock held, so a test can act while a clear runs
 	onLeave       func(jid string)      // runs inside Leave with no lock held, so a test can act while a leave waits on WhatsApp
 	sendErr       error                 // SendText fails with this after recording the send, as WhatsApp may
 	sendErrFor    map[string]error      // fails only the sends to these chats, so a test can refuse one chat
-	nextIDs       []string              // the ids NewID hands out first, in order; after that it makes fresh ones
 	idCount       int                   // how many fresh ids NewID has made
-	pinMsgIDs     []string              // the message id each PinMessage pinned
-	pinIDs        []string              // the message id each pin went out under
 	// calls is every group change in the order it reached the fake, so a park test can check
 	// the order of its steps. f.mu guards it, since a late chat delete writes it too.
 	calls      []string
@@ -164,15 +161,10 @@ func (f *fakeWA) Archive(_ context.Context, jid string) error {
 	return f.archiveErr
 }
 
-// NewID hands out the next id a test set, else a fresh one, so ids stay unique like real ones.
+// NewID hands out a fresh id each time, so ids stay unique like real ones.
 func (f *fakeWA) NewID() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.nextIDs) > 0 {
-		id := f.nextIDs[0]
-		f.nextIDs = f.nextIDs[1:]
-		return id
-	}
 	f.idCount++
 	return "FAKEID" + strconv.Itoa(f.idCount)
 }
@@ -194,7 +186,7 @@ func (f *fakeWA) SendReaction(_ context.Context, chat, target, emoji, id string)
 	defer f.mu.Unlock()
 	f.reactions = append(f.reactions, chat+" "+target+" "+emoji)
 	f.reactionIDs = append(f.reactionIDs, id)
-	return f.reactErr
+	return nil
 }
 
 func (f *fakeWA) SendTextQuote(ctx context.Context, to, text, id string, q wire.QuoteRef, secret []byte) (string, error) {
@@ -262,10 +254,6 @@ func (f *fakeWA) SendTextSecret(ctx context.Context, to, text, id string, secret
 
 func (f *fakeWA) PinMessage(_ context.Context, to, msgID, id string) error {
 	f.sent = append(f.sent, "pin "+to+" "+msgID)
-	f.mu.Lock()
-	f.pinMsgIDs = append(f.pinMsgIDs, msgID)
-	f.pinIDs = append(f.pinIDs, id)
-	f.mu.Unlock()
 	if f.pinErr {
 		return errors.New("pin refused")
 	}
@@ -1422,6 +1410,14 @@ func TestDeleteLeftOnlyTouchesLeftGroups(t *testing.T) {
 	nextDelete(t, wa)
 	nextDelete(t, wa)
 	noDelete(t, wa)
+	// One request may ask the phone for a recovery only once, so its deletes share a budget.
+	wa.mu.Lock()
+	budgets := wa.budgets
+	wa.mu.Unlock()
+	last := budgets[len(budgets)-2:]
+	if last[0] == nil || reflect.ValueOf(last[0]).Pointer() != reflect.ValueOf(last[1]).Pointer() {
+		t.Fatal("the deletes of one deleteleft did not share a recovery budget")
+	}
 
 	// Nothing is deleted while linked to another account.
 	s.mu.Lock()
@@ -2066,13 +2062,19 @@ func TestSendImageListsItsIDBeforeTheUpload(t *testing.T) {
 	// A document id is listed before the send too, or its echo would be an ORDER.
 	doc := filepath.Join(dir, "note.md")
 	os.WriteFile(doc, []byte("x"), 0o600)
-	listed := false
+	listed, limited := false, false
 	s.wa = &fileHookWA{fakeWA: wa, onSend: func(id string) {
 		b, _ := os.ReadFile(filepath.Join(d, "sent-ids"))
 		listed = id != "" && strings.Contains(string(b), id)
+	}, onUpload: func(ctx context.Context) {
+		_, limited = ctx.Deadline()
 	}}
 	if r := s.handle(wire.Request{Cmd: "senddoc", To: g, File: doc}); !r.OK || !listed {
 		t.Fatalf("senddoc %+v, id listed %v", r, listed)
+	}
+	// An upload that hangs would hold every send queued behind it.
+	if !limited {
+		t.Fatal("the upload had no time limit")
 	}
 }
 

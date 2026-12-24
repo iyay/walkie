@@ -45,8 +45,12 @@ func TestDeliveryRecordsRepliesCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A record holds what the user wrote, so no other user of the machine may read it.
-	if st, err := os.Stat(store.Path(1, "src-maybe")); err != nil || st.Mode().Perm() != 0600 {
-		t.Fatalf("record mode: %v", err)
+	st, err := os.Stat(store.Path(1, "src-maybe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0600 {
+		t.Fatalf("record mode: %v, want 0600", st.Mode().Perm())
 	}
 	code, out, errOut := runTestCLI(t, dir, "replies", "1")
 	if code != 0 {
