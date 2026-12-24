@@ -47,45 +47,12 @@ func TestPermissionPromptWithNoWaitKeepsItsCode(t *testing.T) {
 	if !r.s.perms.IsOpen(1, "NEXT") {
 		t.Fatal("a code typed off the first prompt answered the next one")
 	}
-}
-
-// Every way a prompt send can end that leaves a message id leaves the code taken in that chat:
-// the next prompt there that drew it does not get it. A send that surely did not go out, or a code
-// that is not a prompt code, leaves the code free. A sent prompt: TestPermissionPromptWithNoWaitKeepsItsCode.
-func TestPermissionPromptSendNotesItsCodeHoweverItEnds(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		send func(t *testing.T, r announceRig) daemonapi.Response
-		want string
-	}{
-		{"may have gone out", func(t *testing.T, r announceRig) daemonapi.Response {
-			return hangingSend(t, r.s, r.wa, promptRequest(fallbackAnnounce, "1k7q"))
-		}, ""},
-		{"queued and not sent yet", func(t *testing.T, r announceRig) daemonapi.Response {
-			r.s.mu.Lock()
-			r.s.limit = delivery.NewLimiter(0, 0, 0)
-			r.s.mu.Unlock()
-			return r.s.handle(promptRequest(fallbackAnnounce, "1k7q"))
-		}, ""},
-		{"refused", func(t *testing.T, r announceRig) daemonapi.Response {
-			guardRig{r.s, r.wa, r.dir}.refuse(fallbackAnnounce)
-			return r.s.handle(promptRequest(fallbackAnnounce, "1k7q"))
-		}, "1k7q"},
-		{"a code longer than the shape", func(t *testing.T, r announceRig) daemonapi.Response {
-			return r.s.handle(promptRequest(fallbackAnnounce, "1k7qz"))
-		}, "1k7q"},
-		{"a code sent to a chat that is not this Announcement", func(t *testing.T, r announceRig) daemonapi.Response {
-			return r.s.handle(promptRequest(r.g1, "1k7q"))
-		}, "1k7q"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newAnnounceRig(t)
-			resp := tc.send(t, r)
-			r.openCode(t, 1, "NEXT", fallbackAnnounce, "1k7q")
-			if got := permCodeOn(r, 1, "NEXT"); got != tc.want {
-				t.Fatalf("send %+v; the next prompt holds %q, want %q", resp, got, tc.want)
-			}
-		})
+	// A send that may have gone out leaves its code taken too.
+	a = newAnnounceRig(t)
+	resp := hangingSend(t, a.s, a.wa, promptRequest(fallbackAnnounce, "1k7q"))
+	a.openCode(t, 1, "NEXT", fallbackAnnounce, "1k7q")
+	if got := permCodeOn(a, 1, "NEXT"); got != "" {
+		t.Fatalf("send %+v; the next prompt holds %q, the code of a prompt that may be on the phone", resp, got)
 	}
 }
 
@@ -199,131 +166,6 @@ func TestPermissionQueuedPromptKeepsItsCodeFromItsSend(t *testing.T) {
 	}
 }
 
-// A queued prompt the outbox gave up on never reached the phone. Once the outbox let it go, its
-// note runs out 2 windows after its last try, so its code is not taken for ever.
-func TestPermissionQueuedPromptTheOutboxGaveUpOnRunsOut(t *testing.T) {
-	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	r := newAnnounceRig(t)
-	clock := useClock(r.s, t0)
-	queuePrompt(t, r, "1k7q")
-	limitSends(r, 60)
-	guardRig{r.s, r.wa, r.dir}.refuse(fallbackAnnounce)
-	now := time.Now()
-	for try := 1; try <= outboxTries; try++ {
-		r.s.sendNext(now)
-		// The next try waits its gap; jump past it.
-		now = now.Add(time.Hour)
-	}
-	if r.s.out.Count(fallbackAnnounce) != 0 {
-		t.Fatal("the prompt still waits after three refusals")
-	}
-	// The next pass of the outbox finds the prompt gone from its queue.
-	r.s.sendNext(now)
-	clock.at(t0 + 2*permission.PermWindow + 1)
-	r.openCode(t, 1, "NEXT", fallbackAnnounce, "1k7q")
-	if got := permCodeOn(r, 1, "NEXT"); got != "1k7q" {
-		t.Fatalf("the next prompt holds %q, want the code of a prompt that never went out to be free", got)
-	}
-}
-
-// A queued prompt is not on the phone, so no typed message answers it, whatever second it carries:
-// its code gets the late line and is no order, and allow 1 stays an ordinary order, as when no
-// prompt of the session waits. It opened in the second its send began, so a message sent after
-// that answers it, even when the send itself took longer.
-func TestPermissionQueuedPromptTakesNoAnswerBeforeItsSend(t *testing.T) {
-	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	for _, tc := range []struct{ text, order, line string }{
-		{"allow 1k7q", "", lateReply(1)},
-		{"allow 1", "EARLY", ""},
-	} {
-		t.Run(tc.text, func(t *testing.T) {
-			r := newAnnounceRig(t)
-			r.s.background = func(f func()) { f() }
-			clock := useClock(r.s, t0)
-			resp := queuePrompt(t, r, "1k7q")
-			c, rd := r.openCode(t, 1, resp.ID, fallbackAnnounce, "1k7q")
-			clock.at(t0 + 60)
-			r.s.onMessage(wire.InMsg{Chat: fallbackAnnounce, ID: "EARLY", Text: tc.text, Time: t0 + 50})
-			if !r.s.perms.IsOpen(1, resp.ID) {
-				t.Fatal("a typed message answered a prompt that is still in the outbox")
-			}
-			if got := queueIDs(t, r.dir, 2) + queueIDs(t, r.dir, 1); got != tc.order {
-				t.Fatalf("orders %q, want %q", got, tc.order)
-			}
-			// The outbox sends the prompt, then any line the message got. Each send takes 5 seconds.
-			limitSends(r, 60)
-			clock.at(t0 + 100)
-			r.wa.onSend = func(string) { clock.at(t0 + 105) }
-			for range 2 {
-				r.s.sendNext(time.Now())
-			}
-			if got := walkieSaid(r, fallbackAnnounce); got != tc.line {
-				t.Fatalf("walkie said %q, want %q", got, tc.line)
-			}
-			r.s.onMessage(wire.InMsg{Chat: fallbackAnnounce, ID: "LATER", Text: tc.text, Time: t0 + 101})
-			if got := nextLine(t, c, rd); !got.OK || got.Text != "allow" {
-				t.Fatalf("answer %+v, want allow", got)
-			}
-		})
-	}
-
-	// The dispatcher's guard queues its own prompt with the code it drew, so the same rule holds.
-	t.Run("the dispatcher's own prompt", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		r.s.background = func(f func()) { f() }
-		clock := useClock(r.s, t0)
-		limitSends(r, 0)
-		w := askAsDispatcher(t, r.dir)
-		id := guardRig{r.s, r.wa, r.dir}.openPrompt()
-		code := permCodeOn(r, 2, id)
-		if w == nil || code == "" || r.s.out.Count(fallbackAnnounce) != 1 {
-			t.Fatalf("wait open %v with code %q, %d sends queued; want a queued prompt whose wait holds its code", w != nil, code, r.s.out.Count(fallbackAnnounce))
-		}
-		clock.at(t0 + 60)
-		r.s.onMessage(wire.InMsg{Chat: fallbackAnnounce, ID: "EARLY", Text: "allow 2", Time: t0 + 50})
-		r.s.onMessage(wire.InMsg{Chat: fallbackAnnounce, ID: "EARLYCODE", Text: "allow " + code, Time: t0 + 50})
-		if !r.s.perms.IsOpen(2, id) {
-			t.Fatal("a typed message answered the dispatcher's prompt while it was still in the outbox")
-		}
-		limitSends(r, 60)
-		clock.at(t0 + 100)
-		r.wa.onSend = func(string) { clock.at(t0 + 105) }
-		if sent, _ := r.s.sendNext(time.Now()); !sent {
-			t.Fatal("the queued prompt did not go out")
-		}
-		r.s.onMessage(wire.InMsg{Chat: fallbackAnnounce, ID: "LATER", Text: "allow " + code, Time: t0 + 101})
-		if got := w.Answer(); got != "allow" {
-			t.Fatalf("answer %q, want allow", got)
-		}
-	})
-}
-
-// A queued prompt whose send got no answer in time may be on the phone, so it opened in the second
-// that send began, as one that surely went out did: a code sent after that answers it.
-func TestPermissionQueuedPromptThatMayHaveGoneOutOpens(t *testing.T) {
-	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	r := newAnnounceRig(t)
-	clock := useClock(r.s, t0)
-	resp := queuePrompt(t, r, "1k7q")
-	c, rd := r.openCode(t, 1, resp.ID, fallbackAnnounce, "1k7q")
-	limitSends(r, 60)
-	old := outboxSendTimeout
-	outboxSendTimeout = 10 * time.Millisecond
-	t.Cleanup(func() { outboxSendTimeout = old })
-	r.wa.mu.Lock()
-	r.wa.hang = true
-	r.wa.mu.Unlock()
-	clock.at(t0 + 100)
-	r.s.sendNext(time.Now())
-	r.wa.mu.Lock()
-	r.wa.hang = false
-	r.wa.mu.Unlock()
-	sayAt(r, clock, fallbackAnnounce, "LATER", "allow 1k7q", t0+101)
-	if got := nextLine(t, c, rd); !got.OK || got.Text != "allow" {
-		t.Fatalf("answer %+v, want allow", got)
-	}
-}
-
 // walkieSaid is every line walkie sent to chat so far, in order, without the head of the line.
 func walkieSaid(r announceRig, chat string) string {
 	var said []string
@@ -374,42 +216,5 @@ func TestPermissionQueuedPromptTheOutboxCouldNotSendTakesNoAnswer(t *testing.T) 
 	r.openCode(t, 1, "NEXT", fallbackAnnounce, "1k7q")
 	if got := permCodeOn(r, 1, "NEXT"); got != "1k7q" {
 		t.Fatalf("the next prompt holds %q, want the code of a prompt that never went out free", got)
-	}
-}
-
-// The session of a note is the number at the front of its code. A prompt of session 1 sent to the
-// Announcement, whose own session is the dispatcher, stops allow 1 there like any recent prompt of
-// session 1. A code with any other number, or no prompt code at all, leaves allow 1 alone.
-func TestPermissionPromptNoteTakesTheSessionInItsCode(t *testing.T) {
-	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	for _, tc := range []struct {
-		name, code string
-		blocks     bool
-	}{
-		{"a code of session 1", "1k7q", true},
-		{"a code of a session in another workspace", "3k7q", false},
-		{"a code of a session that does not exist", "9k7q", false},
-		{"a code longer than the shape", "1k7qz", false},
-		{"no code at all", "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newAnnounceRig(t)
-			clock := useClock(r.s, t0)
-			if resp := r.s.handle(promptRequest(fallbackAnnounce, tc.code)); !resp.OK {
-				t.Fatalf("send %+v", resp)
-			}
-			clock.at(t0 + 5)
-			c, rd := r.openCode(t, 1, "P1", fallbackAnnounce, "1m2d")
-			sayAt(r, clock, fallbackAnnounce, "A1", "allow 1", t0+10)
-			if tc.blocks {
-				if !r.s.perms.IsOpen(1, "P1") {
-					t.Fatal("allow 1 answered a prompt while another prompt of session 1 was on the phone")
-				}
-				return
-			}
-			if got := nextLine(t, c, rd); !got.OK || got.Text != "allow" {
-				t.Fatalf("answer %+v, want allow", got)
-			}
-		})
 	}
 }

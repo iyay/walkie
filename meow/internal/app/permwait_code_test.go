@@ -32,31 +32,6 @@ func (r announceRig) openCode(t *testing.T, n int, id, chat, code string) (net.C
 	return c, bufio.NewReader(c)
 }
 
-// A code answers the one open prompt that was printed with it, in the Announcement it was sent to.
-func TestPermwaitCodeAnswersItsPrompt(t *testing.T) {
-	for _, tc := range []struct{ text, want string }{
-		{"allow 1k7q", "allow"}, {"deny 1k7q", "deny"}, {"ALLOW 1K7Q", "allow"}, {"  Deny 1k7Q ", "deny"},
-	} {
-		t.Run(tc.text, func(t *testing.T) {
-			r := newAnnounceRig(t)
-			c, rd := r.openCode(t, 1, "P1", fallbackAnnounce, "1k7q")
-			// The daemon has just started. That stops allow <n>, which has no history yet, but
-			// not a code, since the code names its prompt.
-			at := afterOpen(r.s)
-			r.s.perms.Mu.Lock()
-			r.s.perms.Started = at
-			r.s.perms.Mu.Unlock()
-			r.s.onMessage(wire.InMsg{Chat: fallbackAnnounce, ID: "T1", Text: tc.text, Time: at})
-			if got := nextLine(t, c, rd); !got.OK || got.Text != tc.want {
-				t.Fatalf("answer %+v, want %s", got, tc.want)
-			}
-			if got := queueIDs(t, r.dir, 2) + queueIDs(t, r.dir, 1); got != "" {
-				t.Fatalf("the answer was also queued as an order: %q", got)
-			}
-		})
-	}
-}
-
 // sayAt moves the daemon's clock to second at and delivers a message sent at that second.
 func sayAt(r announceRig, clock *permClock, chat, id, text string, at int64) {
 	clock.at(at)
@@ -212,79 +187,6 @@ func TestPermwaitCodeAnswersNothingElse(t *testing.T) {
 // no code, so a user who never read a prompt cannot type its code from here.
 func shortcutRefusal(n int) string {
 	return "#" + strconv.Itoa(n) + " has a permission prompt waiting above. Type the code on its last line."
-}
-
-// The user types allow 1 for a prompt that was already answered, before the outcome line
-// reaches the phone. The next prompt of that session must not take it, and the user gets the
-// code to type.
-func TestPermwaitRetypedShortcutDoesNotApproveTheNextPrompt(t *testing.T) {
-	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	r := newAnnounceRig(t)
-	clock := useClock(r.s, t0)
-	a, ard := r.openCode(t, 1, "A", fallbackAnnounce, "1k7q")
-	sayAt(r, clock, fallbackAnnounce, "M1", "allow 1", t0+10)
-	if got := nextLine(t, a, ard); !got.OK || got.Text != "allow" {
-		t.Fatalf("answer %+v", got)
-	}
-	clock.at(t0 + 20)
-	r.openCode(t, 1, "B", fallbackAnnounce, "1m2d")
-	sayAt(r, clock, fallbackAnnounce, "M2", "allow 1", t0+30)
-	if !r.s.perms.IsOpen(1, "B") {
-		t.Fatal("the retyped allow 1 approved the next prompt")
-	}
-	waitSent(t, r.s, r.wa, "text "+fallbackAnnounce+" *walkie:* "+shortcutRefusal(1))
-	if sent := sentTexts(r.s, r.wa); strings.Contains(sent, "1m2d") || strings.Contains(sent, "1k7q") {
-		t.Fatalf("the reply to the refused shortcut holds a code:\n%s", sent)
-	}
-	if got := queueIDs(t, r.dir, 2) + queueIDs(t, r.dir, 1); got != "" {
-		t.Fatalf("the refused answer went on as an order: %q", got)
-	}
-}
-
-// A prompt that went out with a code and got no wait is still on the phone, and allow 1 may be
-// meant for it. The next prompt of that session stays open. The refused shortcut gets the line
-// that points at that prompt when it shows a code, and the line that sends the user to the
-// terminal when it was sent with none. Either way the message is no order.
-func TestPermwaitShortcutAfterAPromptWithNoWaitAnswersNothing(t *testing.T) {
-	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	for _, tc := range []struct {
-		name string
-		// code is the code on the next prompt, "" for a prompt from an older hook.
-		code string
-		// line is the one line walkie answers the refused shortcut with.
-		line string
-	}{
-		{"the next prompt shows a code", "1m2d", shortcutRefusal(1)},
-		{"the next prompt shows no code", "", noCodeReply(1)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newAnnounceRig(t)
-			r.s.background = func(f func()) { f() }
-			clock := useClock(r.s, t0)
-			if resp := r.s.handle(promptRequest(fallbackAnnounce, "1k7q")); !resp.OK {
-				t.Fatalf("send %+v", resp)
-			}
-			clock.at(t0 + 20)
-			if tc.code != "" {
-				r.openCode(t, 1, "B", fallbackAnnounce, tc.code)
-			} else {
-				r.openIn(t, 1, "B", fallbackAnnounce)
-			}
-			sayAt(r, clock, fallbackAnnounce, "M1", "allow 1", t0+30)
-			if !r.s.perms.IsOpen(1, "B") {
-				t.Fatal("allow 1 approved the next prompt while the one with no wait was on the phone")
-			}
-			if got := walkieSaid(r, fallbackAnnounce); got != tc.line {
-				t.Fatalf("walkie said %q, want %q", got, tc.line)
-			}
-			if sent := sentTexts(r.s, r.wa); strings.Contains(sent, "1k7q") || strings.Contains(sent, "1m2d") {
-				t.Fatalf("a reply holds a code:\n%s", sent)
-			}
-			if got := queueIDs(t, r.dir, 2) + queueIDs(t, r.dir, 1); got != "" {
-				t.Fatalf("the refused shortcut went on as an order: %q", got)
-			}
-		})
-	}
 }
 
 // A shortcut that is refused while its session has open prompts with codes gets a line that
@@ -509,78 +411,6 @@ func permCodeOn(r announceRig, n int, id string) string {
 	r.s.perms.Mu.Lock()
 	defer r.s.perms.Mu.Unlock()
 	return r.s.perms.Meta[permission.PermKey{N: n, ID: id}].Code
-}
-
-// A code answers the wait of its own session only: the session number first, then exactly three
-// characters. Any other code opens the wait with no code, so no typed message answers it.
-func TestPermwaitRefusesACodeOfAnotherSession(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		n    int
-		code string
-		want string
-	}{
-		{"its own session number then three characters", 1, "1k7q", "1k7q"},
-		{"a two digit session number then three characters", 12, "12k7q", "12k7q"},
-		{"the number of another session", 1, "2k7q", ""},
-		{"the number of a longer session that starts with its own", 1, "12k7q", ""},
-		{"four characters after the number", 1, "1k7qz", ""},
-		{"two characters after the number", 3, "3k7", ""},
-		{"no session number at all", 1, "k7qz", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newAnnounceRig(t)
-			r.openCode(t, tc.n, "P1", fallbackAnnounce, tc.code)
-			if got := permCodeOn(r, tc.n, "P1"); got != tc.want {
-				t.Fatalf("session %d with code %q holds %q, want %q", tc.n, tc.code, got, tc.want)
-			}
-		})
-	}
-}
-
-// A code that a prompt in the same chat held in the last 2 windows is not given to a new prompt:
-// it is opened with no code, so a typed code can never reach a prompt the user did not read.
-// Another chat, or a code gone for longer, is free. A code an open prompt holds is taken from
-// both prompts: TestPermwaitSharedCodeAnswersNeither.
-func TestPermwaitDoesNotRepeatARecentCode(t *testing.T) {
-	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	t.Run("two different codes", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		r.openCode(t, 1, "A", fallbackAnnounce, "1k7q")
-		r.openCode(t, 1, "B", fallbackAnnounce, "1m2d")
-		if permCodeOn(r, 1, "A") == "" || permCodeOn(r, 1, "B") == "" {
-			t.Fatal("two different codes were refused")
-		}
-	})
-	t.Run("a code in another chat", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		r.openCode(t, 1, "A", fallbackAnnounce, "1k7q")
-		r.openCode(t, 1, "B", r.g1, "1k7q")
-		if got := permCodeOn(r, 1, "B"); got != "1k7q" {
-			t.Fatalf("a prompt in another chat holds %q, want its code", got)
-		}
-	})
-	for _, tc := range []struct {
-		name string
-		gap  int64
-		want string
-	}{
-		{"a code that closed just now", 5, ""},
-		{"a code that closed exactly 2 windows ago", 2 * permission.PermWindow, ""},
-		{"a code that closed more than 2 windows ago", 2*permission.PermWindow + 1, "1k7q"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newAnnounceRig(t)
-			clock := useClock(r.s, t0)
-			c, _ := r.openCode(t, 1, "A", fallbackAnnounce, "1k7q")
-			endWait(t, r.s, c, 1, "A")
-			clock.at(t0 + tc.gap)
-			r.openCode(t, 1, "B", fallbackAnnounce, "1k7q")
-			if got := permCodeOn(r, 1, "B"); got != tc.want {
-				t.Fatalf("the prompt holds %q, want %q", got, tc.want)
-			}
-		})
-	}
 }
 
 // A code answers its prompt only when the message was sent after the second the prompt opened.

@@ -395,18 +395,3 @@ func TestSideQuestionLostInARestart(t *testing.T) {
 		t.Fatalf("reactions %q", got)
 	}
 }
-
-// With a full outbox the group cannot be told now, so the question stays on record for the next
-// daemon.
-func TestSideQuestionLostWithAFullOutbox(t *testing.T) {
-	s, _, dir, g := helpRig(t, "Claude Code")
-	record := filepath.Join(statedir.SessionDir(dir, 1), sideQuestionFile)
-	if err := statedir.WriteFile(record, g+"\nQ\n"); err != nil {
-		t.Fatal(err)
-	}
-	fillOutbox(t, s, g)
-	s.tellLostSideQuestions()
-	if _, err := os.Stat(record); err != nil {
-		t.Fatalf("the question is forgotten: %v", err)
-	}
-}

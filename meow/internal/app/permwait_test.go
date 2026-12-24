@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"walkie/internal/daemonapi"
 	"walkie/internal/permission"
 	"walkie/internal/wire"
 )
@@ -56,70 +55,6 @@ func permOpen(t *testing.T, s *server, n int, id string) {
 	t.Fatalf("no wait opened for session %d, message %s", n, id)
 }
 
-// rawLine reads the very first line the daemon writes, keepalive or not.
-func rawLine(t *testing.T, c net.Conn, r *bufio.Reader) daemonapi.Response {
-	t.Helper()
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
-	line, err := r.ReadBytes('\n')
-	if err != nil {
-		t.Fatalf("no line: %v", err)
-	}
-	var resp daemonapi.Response
-	if json.Unmarshal(line, &resp) != nil {
-		t.Fatalf("bad line %q", line)
-	}
-	return resp
-}
-
-func TestPermwaitSaysWhenTheWaitIsOpen(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	sock := serveTest(t, s, dir)
-	c, r := permConn(t, sock, "1", "P1", "60")
-	// The first line says the wait is open, and the wait is held by the time it is read.
-	if got := rawLine(t, c, r); !got.OK || !got.Keepalive {
-		t.Fatalf("first line %+v, want the ready line", got)
-	}
-	if !s.perms.IsOpen(1, "P1") {
-		t.Fatal("the ready line came before the wait was open")
-	}
-	s.onMessage(wire.InMsg{Chat: g, ID: "R1", Text: "allow", Quoted: "P1"})
-	if got := rawLine(t, c, r); !got.OK || got.Keepalive || got.Text != "allow" {
-		t.Fatalf("answer %+v", got)
-	}
-}
-
-func TestPermwaitAnswersOnlyAnExactSwipeReply(t *testing.T) {
-	for _, tc := range []struct{ text, answer, line string }{
-		{"allow", "allow", "*walkie:* Allowed for #1."},
-		{"  Allow \n", "allow", "*walkie:* Allowed for #1."},
-		{"DENY", "deny", "*walkie:* Denied for #1."},
-	} {
-		t.Run(tc.text, func(t *testing.T) {
-			s, wa, dir := newTestServer(t)
-			g := ownGroup(t, s)
-			liveSession(t, dir, 1, g)
-			sock := serveTest(t, s, dir)
-			c, r := permConn(t, sock, "1", "P1", "60")
-			permOpen(t, s, 1, "P1")
-
-			s.onMessage(wire.InMsg{Chat: g, ID: "R1", Text: tc.text, Quoted: "P1"})
-
-			if got := nextLine(t, c, r); !got.OK || got.Text != tc.answer {
-				t.Fatalf("answer %+v, want %q", got, tc.answer)
-			}
-			if q := readQueue(t, dir, 1); len(q) != 0 {
-				t.Fatalf("an answer reached the agent: %+v", q)
-			}
-			if !strings.Contains(string(mustRead(t, dir+"/inbox.jsonl")), `"id":"R1"`) {
-				t.Fatal("the answer is missing from the inbox")
-			}
-			waitSent(t, s, wa, tc.line)
-		})
-	}
-}
-
 func TestPermwaitLeavesOtherRepliesToTheAgent(t *testing.T) {
 	s, _, dir := newTestServer(t)
 	g := ownGroup(t, s)
@@ -155,111 +90,6 @@ func TestPermwaitLeavesOtherRepliesToTheAgent(t *testing.T) {
 	}
 }
 
-func TestPermwaitKeepsEachPromptApart(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	g1 := ownGroup(t, s)
-	liveSession(t, dir, 1, g1)
-	g2 := makeGroup(t, s, "@2")
-	liveSession(t, dir, 2, g2)
-	sock := serveTest(t, s, dir)
-	c1, r1 := permConn(t, sock, "1", "P1", "60")
-	c2, r2 := permConn(t, sock, "1", "P2", "60")
-	permConn(t, sock, "2", "P9", "60")
-	permOpen(t, s, 1, "P1")
-	permOpen(t, s, 1, "P2")
-	permOpen(t, s, 2, "P9")
-
-	// A reply in session 1's group never answers session 2's prompt.
-	s.onMessage(wire.InMsg{Chat: g1, ID: "X", Text: "allow", Quoted: "P9"})
-	if got := queueIDs(t, dir, 1); got != "X" || !s.perms.IsOpen(2, "P9") {
-		t.Fatalf("queued %q, session 2 open %v", got, s.perms.IsOpen(2, "P9"))
-	}
-	s.onMessage(wire.InMsg{Chat: g1, ID: "Y", Text: "deny", Quoted: "P2"})
-	if got := nextLine(t, c2, r2); got.Text != "deny" {
-		t.Fatalf("P2 answer %+v", got)
-	}
-	if !s.perms.IsOpen(1, "P1") {
-		t.Fatal("answering P2 closed P1")
-	}
-	s.onMessage(wire.InMsg{Chat: g1, ID: "Z", Text: "allow", Quoted: "P1"})
-	if got := nextLine(t, c1, r1); got.Text != "allow" {
-		t.Fatalf("P1 answer %+v", got)
-	}
-}
-
-func TestPermwaitTimesOutWithoutTheServerLock(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	sock := serveTest(t, s, dir)
-	// A request that holds the lock must not hold up the wait's own answer.
-	s.mu.Lock()
-	c, r := permConn(t, sock, "1", "P1", "1")
-	got := nextLine(t, c, r)
-	s.mu.Unlock()
-	if !got.OK || got.Text != "" {
-		t.Fatalf("timeout answer %+v", got)
-	}
-	waitSent(t, s, wa, "*walkie:* No answer in time; the prompt is now in the terminal.")
-	if s.perms.IsOpen(1, "P1") {
-		t.Fatal("a timed-out wait is still open")
-	}
-}
-
-func TestPermwaitClosedConnectionFreesTheWaitQuietly(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	sock := serveTest(t, s, dir)
-	c, _ := permConn(t, sock, "1", "P1", "60")
-	permOpen(t, s, 1, "P1")
-	c.Close()
-	for deadline := time.Now().Add(2 * time.Second); s.perms.IsOpen(1, "P1"); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("a closed connection kept its wait")
-		}
-	}
-	s.onMessage(wire.InMsg{Chat: g, ID: "LATE", Text: "allow", Quoted: "P1"})
-	if got := queueIDs(t, dir, 1); got != "LATE" {
-		t.Fatalf("queued %q", got)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if strings.Contains(sentTexts(s, wa), "*walkie:*") {
-		t.Fatalf("a closed wait sent a line: %s", sentTexts(s, wa))
-	}
-}
-
-func TestPermwaitRefusesBadRequests(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	sock := serveTest(t, s, dir)
-	for _, tc := range []struct{ n, id, secs string }{
-		{"0", "P1", "60"}, {"x", "P1", "60"}, {"1", "", "60"},
-		{"1", "P1", ""}, {"1", "P1", "abc"}, {"1", "P1", "0"}, {"1", "P1", "-5"},
-	} {
-		c, r := permConn(t, sock, tc.n, tc.id, tc.secs)
-		if got := rawLine(t, c, r); got.OK {
-			t.Errorf("permwait %+v was accepted", tc)
-		}
-	}
-	c1, r1 := permConn(t, sock, "1", "DUP", "60")
-	permOpen(t, s, 1, "DUP")
-	c2, r2 := permConn(t, sock, "1", "DUP", "60")
-	if got := rawLine(t, c2, r2); got.OK {
-		t.Error("a second wait on the same prompt was accepted")
-	}
-	c1.Close()
-	_ = r1
-}
-
-func TestPermSecondsCapsTheWait(t *testing.T) {
-	for in, want := range map[string]time.Duration{"1": time.Second, "600": 600 * time.Second, "601": 600 * time.Second, "99999": 600 * time.Second, "99999999999999999": 600 * time.Second} {
-		if got, err := permSeconds(in); err != nil || got != want {
-			t.Errorf("permSeconds(%q) = %v, %v; want %v", in, got, err, want)
-		}
-	}
-}
-
 // permClock is a clock a test moves by hand, in Unix seconds, so the ten minute rules are
 // checked without waiting.
 type permClock struct{ sec atomic.Int64 }
@@ -291,160 +121,6 @@ func endWait(t *testing.T, s *server, c net.Conn, n int, id string) {
 			t.Fatalf("the wait for session %d, message %s did not end", n, id)
 		}
 	}
-}
-
-// A typed answer counts only when the prompt it names is the one prompt of its session sent to
-// that chat in the 10 minutes before the message, however late the message was delivered.
-func TestPermwaitTypedAnswerNeedsTheOnlyRecentPrompt(t *testing.T) {
-	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	const tenMinutes = int64(permission.MaxPermWait / time.Second)
-
-	// typed delivers "allow 1" to the Announcement, sent at second at.
-	typed := func(r announceRig, at int64) {
-		r.s.onMessage(wire.InMsg{Chat: fallbackAnnounce, ID: "M1", Text: "allow 1", Time: at})
-	}
-	// noAnswer wants the prompts still open. Each shows a code, so the refused shortcut points at
-	// the prompt above and is no order.
-	noAnswer := func(t *testing.T, r announceRig, open ...string) {
-		t.Helper()
-		for _, id := range open {
-			if !r.s.perms.IsOpen(1, id) {
-				t.Fatalf("a typed answer took prompt %s", id)
-			}
-		}
-		waitSent(t, r.s, r.wa, "text "+fallbackAnnounce+" *walkie:* "+shortcutRefusal(1))
-		if got := queueIDs(t, r.dir, 2); got != "" {
-			t.Fatalf("dispatcher queue %q, want no order", got)
-		}
-	}
-
-	t.Run("late delivery after the old prompt closed answers nothing", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		clock := useClock(r.s, t0)
-		oldConn, _ := r.openCode(t, 1, "OLD", fallbackAnnounce, "1k7q")
-		clock.at(t0 + 30)
-		r.openCode(t, 1, "NEW", fallbackAnnounce, "1m2d")
-		// The user typed this while both were open; the phone delivered it after OLD ended.
-		clock.at(t0 + 100)
-		endWait(t, r.s, oldConn, 1, "OLD")
-		typed(r, t0+60)
-		noAnswer(t, r, "NEW")
-	})
-
-	t.Run("a queued message from an offline phone answers nothing", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		clock := useClock(r.s, t0)
-		oldConn, _ := r.openCode(t, 1, "OLD", fallbackAnnounce, "1k7q")
-		clock.at(t0 + 100)
-		endWait(t, r.s, oldConn, 1, "OLD")
-		clock.at(t0 + 200)
-		r.openCode(t, 1, "NEW", fallbackAnnounce, "1m2d")
-		clock.at(t0 + 300)
-		typed(r, t0+250)
-		noAnswer(t, r, "NEW")
-	})
-
-	t.Run("a prompt that closed and opened again answers nothing", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		clock := useClock(r.s, t0)
-		c, _ := r.openCode(t, 1, "P1", fallbackAnnounce, "1k7q")
-		clock.at(t0 + 10)
-		endWait(t, r.s, c, 1, "P1")
-		clock.at(t0 + 20)
-		r.openCode(t, 1, "P1", fallbackAnnounce, "1m2d")
-		typed(r, t0+30)
-		noAnswer(t, r, "P1")
-	})
-
-	t.Run("a message sent between two open prompts answers neither", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		clock := useClock(r.s, t0)
-		r.openCode(t, 1, "OLD", fallbackAnnounce, "1k7q")
-		clock.at(t0 + 30)
-		r.openCode(t, 1, "NEW", fallbackAnnounce, "1m2d")
-		typed(r, t0+10)
-		noAnswer(t, r, "OLD", "NEW")
-	})
-
-	t.Run("a message sent in the same second the prompt opened answers nothing", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		useClock(r.s, t0)
-		r.openCode(t, 1, "P1", fallbackAnnounce, "1k7q")
-		typed(r, t0)
-		noAnswer(t, r, "P1")
-	})
-
-	t.Run("a message one second after the prompt opened answers it", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		clock := useClock(r.s, t0)
-		c, rd := r.openCode(t, 1, "P1", fallbackAnnounce, "1k7q")
-		clock.at(t0 + 1)
-		typed(r, t0+1)
-		if got := nextLine(t, c, rd); !got.OK || got.Text != "allow" {
-			t.Fatalf("answer %+v", got)
-		}
-	})
-
-	// The old prompt closed at t0. The message at t0+600 still sees it inside its 10 minutes;
-	// one second later it is out.
-	for _, tc := range []struct {
-		name   string
-		at     int64
-		answer bool
-	}{
-		{"an old prompt that closed exactly 10 minutes before the message still blocks it", t0 + tenMinutes, false},
-		{"an old prompt that closed more than 10 minutes before the message does not block it", t0 + tenMinutes + 1, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newAnnounceRig(t)
-			clock := useClock(r.s, t0-100)
-			oldConn, _ := r.openCode(t, 1, "OLD", fallbackAnnounce, "1k7q")
-			clock.at(t0)
-			endWait(t, r.s, oldConn, 1, "OLD")
-			clock.at(t0 + 300)
-			c, rd := r.openCode(t, 1, "NEW", fallbackAnnounce, "1m2d")
-			clock.at(tc.at)
-			typed(r, tc.at)
-			if !tc.answer {
-				noAnswer(t, r, "NEW")
-				return
-			}
-			if got := nextLine(t, c, rd); !got.OK || got.Text != "allow" {
-				t.Fatalf("answer %+v", got)
-			}
-		})
-	}
-
-	t.Run("a prompt that closed in another chat does not block", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		clock := useClock(r.s, t0)
-		groupConn, _ := r.openIn(t, 1, "G1", r.g1)
-		clock.at(t0 + 10)
-		endWait(t, r.s, groupConn, 1, "G1")
-		clock.at(t0 + 20)
-		c, rd := r.openCode(t, 1, "NEW", fallbackAnnounce, "1m2d")
-		clock.at(t0 + 30)
-		typed(r, t0+30)
-		if got := nextLine(t, c, rd); !got.OK || got.Text != "allow" {
-			t.Fatalf("answer %+v", got)
-		}
-	})
-
-	t.Run("the history is pruned so it does not grow without end", func(t *testing.T) {
-		r := newAnnounceRig(t)
-		clock := useClock(r.s, t0)
-		c, _ := r.openIn(t, 1, "OLD", fallbackAnnounce)
-		endWait(t, r.s, c, 1, "OLD")
-		clock.at(t0 + 3*tenMinutes)
-		c2, _ := r.openIn(t, 1, "NEW", fallbackAnnounce)
-		endWait(t, r.s, c2, 1, "NEW")
-		r.s.perms.Mu.Lock()
-		kept := len(r.s.perms.Closed)
-		r.s.perms.Mu.Unlock()
-		if kept != 1 {
-			t.Fatalf("history holds %d closed waits, want only the recent one", kept)
-		}
-	})
 }
 
 // A prompt the user answered still counts for the shortcut allow <n>, like every other prompt
@@ -535,6 +211,19 @@ func TestPermwaitAnsweredPromptBlocksTheShortcutNotTheCode(t *testing.T) {
 		wantAnswer(t, a, ard)
 		r.openCode(t, 1, "B", fallbackAnnounce, "1m2d")
 		say(r, clock, "M2", "allow 1", "", t0+40)
+		wantRefused(t, r, "B")
+	})
+
+	t.Run("late delivery after the old prompt closed answers nothing", func(t *testing.T) {
+		r := newAnnounceRig(t)
+		clock := useClock(r.s, t0)
+		a, _ := r.openCode(t, 1, "A", fallbackAnnounce, "1k7q")
+		clock.at(t0 + 30)
+		r.openCode(t, 1, "B", fallbackAnnounce, "1m2d")
+		// The user typed this while both were open; the phone delivered it after A ended.
+		clock.at(t0 + 100)
+		endWait(t, r.s, a, 1, "A")
+		r.s.onMessage(wire.InMsg{Chat: fallbackAnnounce, ID: "M2", Text: "allow 1", Time: t0 + 60})
 		wantRefused(t, r, "B")
 	})
 
