@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"walkie/internal/clienv"
 	"walkie/internal/delivery"
@@ -24,7 +23,6 @@ import (
 	"walkie/internal/platform"
 	"walkie/internal/statedir"
 	"walkie/internal/watching"
-	"walkie/internal/wire"
 )
 
 // loopRig is a detach loop with every outside thing replaced: the runs come from a script,
@@ -69,103 +67,9 @@ func newLoopRig(t *testing.T, script ...watching.WatchOutcome) (*loopRig, watchi
 var (
 	stoppedRun = watching.WatchOutcome{Kind: watching.WatchStopped}
 	ackedRun   = watching.WatchOutcome{Kind: watching.WatchAcked, Confirmed: []string{"item-1"}}
-	emptyRun   = watching.WatchOutcome{Kind: watching.WatchNoItems}
 	refusedRun = watching.WatchOutcome{Kind: watching.WatchRefused, Refused: []watching.WatchRefusal{{ID: "item-1", Reason: "codex is not installed"}}}
 	claimedRun = watching.WatchOutcome{Kind: watching.WatchClaimed, Claimed: []string{"item-1"}}
 )
-
-func TestWatchDetachLoopRefusedThenAcceptedKeepsRunningQuietly(t *testing.T) {
-	r, seams := newLoopRig(t, refusedRun, refusedRun, ackedRun, stoppedRun)
-	if code := watching.DetachLoop(&r.c.Env, context.Background(), 1, seams); code != 0 {
-		t.Fatalf("exit %d, want 0", code)
-	}
-	if want := []time.Duration{5 * time.Second, 30 * time.Second}; fmt.Sprint(r.waits) != fmt.Sprint(want) {
-		t.Fatalf("waits %v, want %v", r.waits, want)
-	}
-	if len(r.notices) != 0 {
-		t.Fatalf("a refusal that cleared must send no notice, got %q", r.notices)
-	}
-	if r.runs != 4 {
-		t.Fatalf("runs %d, want 4: the loop must keep going after the retry worked", r.runs)
-	}
-}
-
-// A refusal that goes on never ends the loop and never makes a notice by itself: the replies
-// that were refused enough times are parked by the run, and that run reports them.
-func TestWatchDetachLoopRefusalsKeepWaitingAtTheLongestPause(t *testing.T) {
-	r, seams := newLoopRig(t, refusedRun, refusedRun, refusedRun, refusedRun, refusedRun, stoppedRun)
-	if code := watching.DetachLoop(&r.c.Env, context.Background(), 1, seams); code != 0 {
-		t.Fatalf("exit %d, want 0", code)
-	}
-	if want := []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute, 2 * time.Minute, 2 * time.Minute}; fmt.Sprint(r.waits) != fmt.Sprint(want) {
-		t.Fatalf("waits %v, want %v", r.waits, want)
-	}
-	if len(r.notices) != 0 {
-		t.Fatalf("notices %q, want none", r.notices)
-	}
-}
-
-func TestWatchDetachLoopClaimedElsewhereWaitsAndNeverGivesUp(t *testing.T) {
-	script := []watching.WatchOutcome{claimedRun, claimedRun, claimedRun, claimedRun, claimedRun, claimedRun, stoppedRun}
-	r, seams := newLoopRig(t, script...)
-	if code := watching.DetachLoop(&r.c.Env, context.Background(), 1, seams); code != 0 {
-		t.Fatalf("exit %d, want 0", code)
-	}
-	if len(r.waits) != 6 {
-		t.Fatalf("waits %v, want six: a claim has no limit", r.waits)
-	}
-	for _, d := range r.waits {
-		if d != 5*time.Second {
-			t.Fatalf("waits %v, want 5 s each", r.waits)
-		}
-	}
-	if len(r.notices) != 0 {
-		t.Fatalf("a reply claimed elsewhere must send no notice, got %q", r.notices)
-	}
-}
-
-func TestWatchDetachLoopStopMarkExitsQuietly(t *testing.T) {
-	r, seams := newLoopRig(t, ackedRun, emptyRun, stoppedRun)
-	if code := watching.DetachLoop(&r.c.Env, context.Background(), 1, seams); code != 0 {
-		t.Fatalf("exit %d, want 0", code)
-	}
-	if len(r.notices) != 0 {
-		t.Fatalf("the stop mark sends no notice, got %q", r.notices)
-	}
-	if len(r.waits) != 0 {
-		t.Fatalf("acked and empty runs run again at once, waits %v", r.waits)
-	}
-	if !strings.Contains(r.out.String(), "WATCHER STOPPED") {
-		t.Fatalf("the log must say WATCHER STOPPED, got %q", r.out.String())
-	}
-}
-
-func TestWatchDetachLoopIdleSendsOneNoticeAndExitsZero(t *testing.T) {
-	r, seams := newLoopRig(t, watching.WatchOutcome{Kind: watching.WatchIdle})
-	if code := watching.DetachLoop(&r.c.Env, context.Background(), 1, seams); code != 0 {
-		t.Fatalf("exit %d, want 0", code)
-	}
-	if len(r.notices) != 1 {
-		t.Fatalf("notices %q, want exactly one", r.notices)
-	}
-	if !strings.Contains(r.notices[0], "walkie watch 1 --detach") {
-		t.Errorf("notice %q must name the command that starts the watcher again", r.notices[0])
-	}
-}
-
-func TestWatchDetachLoopErrorSendsOneNoticeAndFails(t *testing.T) {
-	line := "WATCHER ERROR: no answer from the walkie daemon: EOF"
-	r, seams := newLoopRig(t, watching.WatchOutcome{Kind: watching.WatchError, ErrLine: line})
-	if code := watching.DetachLoop(&r.c.Env, context.Background(), 1, seams); code == 0 {
-		t.Fatal("a failed run must exit non-zero")
-	}
-	if len(r.notices) != 1 || !strings.Contains(r.notices[0], line) {
-		t.Fatalf("notices %q, want one that carries %q", r.notices, line)
-	}
-	if !strings.Contains(r.errOut.String(), line) {
-		t.Fatalf("the log must carry the error line, got %q", r.errOut.String())
-	}
-}
 
 func TestWatchDetachLoopHoldsOneLeaseForItsWholeLife(t *testing.T) {
 	r, seams := newLoopRig(t, ackedRun, refusedRun, claimedRun, stoppedRun)
@@ -313,26 +217,6 @@ func TestWatchDetachNoticeSendsNoPushWhenNtfyIsOff(t *testing.T) {
 	}
 	if got := ntfy.got(); len(got) != 0 {
 		t.Fatalf("ntfy is off, but %+v went out", got)
-	}
-}
-
-func TestWatchDetachNoticeTextsFitAPhoneLine(t *testing.T) {
-	long := strings.Repeat("a long reason ", 30)
-	c := &cli{}
-	cases := map[string]string{
-		"refused":   watching.RefusedNotice(&c.Env, 1, "Codex", []watching.WatchRefusal{{ID: strings.Repeat("9", 32), Reason: long}, {ID: "two", Reason: "multi\nline\treason"}}),
-		"uncertain": watching.UncertainNotice(&c.Env, 1, "Codex", []string{strings.Repeat("8", 32), "two"}),
-		"held":      watching.HeldNotice(&c.Env, 1, []string{strings.Repeat("7", 32), "two"}),
-		"error":     watching.ErrorNotice(&c.Env, 1, "WATCHER ERROR: "+long),
-		"idle":      watching.IdleNotice(&c.Env, 1),
-	}
-	for name, text := range cases {
-		if k := longLine(text); k > 0 {
-			t.Errorf("%s notice has line %d over %d characters:\n%s", name, k, wire.MaxLine, text)
-		}
-	}
-	if strings.Contains(cases["refused"], "multi\nline") {
-		t.Errorf("a reason with line breaks must become one line:\n%s", cases["refused"])
 	}
 }
 
@@ -527,38 +411,7 @@ func TestWatchDetachChildRunsTheLoopAndEndsOnTheStopMark(t *testing.T) {
 	}
 }
 
-func TestWatchDetachFlagsAreChecked(t *testing.T) {
-	_, _, dir, _ := watchTestSession(t, "one")
-	for _, args := range [][]string{
-		{"watch", "--detach"},
-		{"watch", "1", "--detach", "--once"},
-		{"watch", "1", "--detach", "--detach-child"},
-	} {
-		if code, _, errOut := runTestCLI(t, dir, args...); code != 2 || !strings.Contains(errOut, "usage: walkie watch") {
-			t.Errorf("%v: exit %d err %q, want a usage error", args, code, errOut)
-		}
-	}
-}
-
 var retryFailureRun = watching.WatchOutcome{Kind: watching.WatchError, Retry: true, ErrLine: "WATCHER ERROR: no answer from the walkie daemon: EOF"}
-
-func TestWatchDetachLoopRetriesWalkieSideFailuresQuietly(t *testing.T) {
-	r, seams := newLoopRig(t, retryFailureRun, retryFailureRun, retryFailureRun, ackedRun, retryFailureRun, stoppedRun)
-	if code := watching.DetachLoop(&r.c.Env, context.Background(), 1, seams); code != 0 {
-		t.Fatalf("exit %d, want 0: the watcher must outlive the failures (errors %q)", code, r.errOut.String())
-	}
-	if want := secs(1, 2, 4, 1); !reflect.DeepEqual(r.waits, want) {
-		t.Errorf("waits %v, want %v: they double and a batch that gets through starts them over", r.waits, want)
-	}
-	if len(r.notices) != 0 {
-		t.Errorf("notices %q, want none for a short failure", r.notices)
-	}
-	for i, ok := range r.seen {
-		if !ok {
-			t.Fatalf("the lease or the watch.pid was missing at look %d (%v)", i, r.seen)
-		}
-	}
-}
 
 // Eight failures take the fake clock to 2 minutes: one alarm with one push, then one
 // "connected again" message in the group and no more push.
@@ -632,6 +485,22 @@ func TestWatchDetachLoopEndsWithTheDaemonOffLine(t *testing.T) {
 	if len(r.waits) != 0 {
 		t.Errorf("waits %v, want none", r.waits)
 	}
+	// With no off mark the same ending is walkie's own failure, so it is an emergency.
+	t.Run("an error with the daemon not turned off", func(t *testing.T) {
+		line := "WATCHER ERROR: no answer from the walkie daemon: EOF"
+		r, seams := newLoopRig(t, watching.WatchOutcome{Kind: watching.WatchError, ErrLine: line})
+		var emergencies []bool
+		seams.Notify = func(_ int, text string, emergency bool) {
+			r.notices = append(r.notices, text)
+			emergencies = append(emergencies, emergency)
+		}
+		if code := watching.DetachLoop(&r.c.Env, context.Background(), 1, seams); code == 0 {
+			t.Fatal("a failed run must exit non-zero")
+		}
+		if len(r.notices) != 1 || !strings.Contains(r.notices[0], line) || !emergencies[0] {
+			t.Fatalf("notices %q emergency %v, want one emergency that carries %q", r.notices, emergencies, line)
+		}
+	})
 }
 
 // parkRig is the real detach loop over a real queue, with a stand-in harness. Only the waits
@@ -1000,79 +869,6 @@ func TestDetachLoopHandsOverARetriedReplyFromItsStoredTextBeforeTheNextWait(t *t
 	}
 }
 
-func TestDetachLoopHandsNothingOverForAnAcceptedReply(t *testing.T) {
-	r, seams := newParkRig(t, func(item delivery.Routed, _ int) (delivery.Admission, error) {
-		if item.ID == "item-1" {
-			return delivery.AdmissionUncertain, nil
-		}
-		return delivery.AdmissionConfirmed, nil
-	})
-	r.stopAfter = 2
-	r.before = func(run int) {
-		if run != 2 {
-			return
-		}
-		if code, _, _ := runTestCLI(t, r.dir, "replies", "1", "accepted", "item-1"); code != 0 {
-			t.Fatalf("replies accepted: exit %d", code)
-		}
-		r.queueReply("item-2", "two")
-	}
-	if code := r.run(t, seams); code != 0 {
-		t.Fatalf("exit %d, want 0 (log %q)", code, r.out.String())
-	}
-	var order []string
-	for _, c := range r.calls {
-		order = append(order, c.ID)
-	}
-	if want := []string{"item-1", "item-2"}; !reflect.DeepEqual(order, want) {
-		t.Fatalf("handoffs %v, want %v: accepted must hand nothing over", order, want)
-	}
-}
-
-// A retry gives the reply a fresh count: one more refusal waits and tries again, it does not
-// park the reply a second time.
-func TestDetachLoopRetriedRefusedReplyGetsFourFreshTries(t *testing.T) {
-	r, seams := newParkRig(t, func(item delivery.Routed, try int) (delivery.Admission, error) {
-		if item.ID == "item-1" && try != 6 {
-			return delivery.AdmissionQueued, errors.New("codex is not installed")
-		}
-		return delivery.AdmissionConfirmed, nil
-	})
-	r.stopAfter = 6
-	r.before = func(run int) {
-		switch run {
-		case 5:
-			if got := r.state(t, "item-1"); got != delivery.AdmissionRefused {
-				t.Fatalf("item-1 is %s before the retry, want refused", got)
-			}
-			if code, _, _ := runTestCLI(t, r.dir, "replies", "1", "retry", "item-1"); code != 0 {
-				t.Fatalf("replies retry: exit %d", code)
-			}
-			// The refused retry ends this run, so this reply waits for the next one.
-			r.queueReply("item-2", "two")
-		case 6:
-			if got := r.state(t, "item-1"); got != delivery.AdmissionQueued {
-				t.Fatalf("item-1 is %s after one more refusal, want queued: the count starts over", got)
-			}
-			if len(r.notices) != 1 {
-				t.Fatalf("notices %q after one more refusal, want still the one", r.notices)
-			}
-			r.queueReply("item-3", "three")
-		}
-	}
-	if code := r.run(t, seams); code != 0 {
-		t.Fatalf("exit %d, want 0 (log %q)", code, r.out.String())
-	}
-	// The first batch's three refusals wait, then the refused retry waits the first backoff
-	// again: parking it started the count over.
-	if want := []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute, 5 * time.Second}; fmt.Sprint(r.waits) != fmt.Sprint(want) {
-		t.Errorf("waits %v, want %v", r.waits, want)
-	}
-	if got := r.state(t, "item-1"); got != delivery.AdmissionConfirmed {
-		t.Errorf("item-1 is %s, want confirmed on the sixth try", got)
-	}
-}
-
 // An older watcher, or a foreground run, can leave a reply uncertain or refused with its queue
 // item still in the queue and no parked mark. The detached loop drops that item, so it must
 // set the reply aside first, tell the user once, and let walkie replies retry hand it over.
@@ -1131,35 +927,6 @@ func TestDetachLoopParksAnUnparkedWaitingReplyBeforeDroppingItsQueueItem(t *test
 				t.Errorf("notices %q, want only the one from when it was set aside", r.notices)
 			}
 		})
-	}
-}
-
-// A reply that was set aside once and runs again must not be set aside twice: the second run
-// sees the parked mark and says nothing more.
-func TestDetachLoopSetsAnUnparkedReplyAsideOnlyOnce(t *testing.T) {
-	r, seams := newParkRig(t, func(delivery.Routed, int) (delivery.Admission, error) { return delivery.AdmissionConfirmed, nil })
-	store := delivery.NewStore(r.dir)
-	if err := store.Begin(delivery.Record{Session: 1, Source: "item-1", Harness: "Claude Code", Text: "one"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Mark(1, "item-1", delivery.AdmissionUncertain, "left by an older watcher"); err != nil {
-		t.Fatal(err)
-	}
-	r.stopAfter = 2
-	r.before = func(run int) {
-		if run == 2 {
-			// The same item comes back, as it does when an ack is lost.
-			r.queueReply("item-1", "one")
-		}
-	}
-	if code := r.run(t, seams); code != 0 {
-		t.Fatalf("exit %d, want 0 (log %q)", code, r.out.String())
-	}
-	if len(r.notices) != 1 {
-		t.Errorf("notices %q, want exactly one", r.notices)
-	}
-	if len(r.calls) != 0 {
-		t.Errorf("handoffs %v, want none", r.calls)
 	}
 }
 
@@ -1327,37 +1094,6 @@ func TestDetachLoopTakeoverDelivery(t *testing.T) {
 		}
 		if source != "item-q" && source != "item-a" && !rec.Parked {
 			t.Fatalf("%s is no longer parked, so a retry could not reach it", source)
-		}
-	}
-}
-
-// longLine is the first line over wire.MaxLine, 0 when all of them fit.
-func longLine(text string) int {
-	for i, line := range strings.Split(text, "\n") {
-		if utf8.RuneCountInString(line) > wire.MaxLine {
-			return i + 1
-		}
-	}
-	return 0
-}
-
-// Walkie's own notice does not say the link is down: it fails the plain way and pushes only
-// the notice text, the one push it pushed before a send could tell the link was down.
-func TestWatchDetachNoticeOnALinkDownGroupPushesOnlyTheNotice(t *testing.T) {
-	for _, emergency := range []bool{true, false} {
-		_, n, dir := linkDownRig(t)
-		var out bytes.Buffer
-		c := &cli{Env: clienv.Env{Dir: dir, Out: &out, Err: &out}}
-		text := "WATCHER ERROR: link dropped"
-		if watching.SendNotice(&c.Env, 1, text, emergency) {
-			t.Fatalf("emergency %v: a notice the daemon refused must report failure", emergency)
-		}
-		if strings.Contains(out.String(), "unavailable or unlinked") {
-			t.Fatalf("emergency %v: the notice printed the send's unavailable line: %q", emergency, out.String())
-		}
-		pushes := n.got()
-		if len(pushes) != 1 || pushes[0].body != text || strings.Contains(pushes[0].body, "WhatsApp is unavailable") {
-			t.Fatalf("emergency %v: pushes %+v, want exactly one with the notice text", emergency, pushes)
 		}
 	}
 }

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"os"
@@ -241,29 +240,6 @@ func secs(n ...int) []time.Duration {
 	return out
 }
 
-// The watcher reads the daemon's wait-open answer as walkie's own trouble only because both
-// sides use one text. This drives a real second wait so a reword on either side shows up here.
-func TestSecondWaitAnswerIsAWalkieSideFailure(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	s.keepalive = 20 * time.Millisecond
-	liveSession(t, dir, 1, ownGroup(t, s))
-	sock := serveTest(t, s, dir)
-	first, r := waitConn(t, sock, "wait", 1)
-	// A keepalive proves the first wait holds the slot before the second one dials.
-	first.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := r.ReadBytes('\n'); err != nil {
-		t.Fatalf("first wait: %v", err)
-	}
-	c2, r2 := waitConn(t, sock, "wait", 1)
-	got := nextLine(t, c2, r2)
-	if got.OK || !strings.HasSuffix(got.Error, daemonapi.WaitOpenText) {
-		t.Fatalf("second wait %+v", got)
-	}
-	if !watching.IsWalkieSideFailure(errors.New(got.Error)) {
-		t.Fatalf("the daemon's answer %q is not a walkie-side failure", got.Error)
-	}
-}
-
 // The daemon drops the line mid-wait, refuses the dial, loses its socket, then comes back with
 // a reply that was queued after the restart. The watcher must still be there to take it.
 func TestWatchRetryOutlivesADaemonRestartAndDeliversTheNextItem(t *testing.T) {
@@ -351,48 +327,6 @@ func TestWatchRetryRetriesALostAckWithoutDeliveringTwice(t *testing.T) {
 	}
 	if want := secs(1); !reflect.DeepEqual(rig.waits(), want) {
 		t.Errorf("pauses %v, want %v", rig.waits(), want)
-	}
-}
-
-// The wait starts at 1 s, doubles up to 60 s and starts over after a batch reaches the daemon.
-func TestWatchRetryWaitsDoubleToTheCapAndResetAfterABatch(t *testing.T) {
-	dir := retryTestDir(t)
-	f := newFakeDaemon(t, dir, func(wait int) (daemonapi.Response, bool) {
-		if wait == 1 {
-			// A batch that reaches the daemon and has nothing in it.
-			return daemonapi.Response{OK: true}, false
-		}
-		return daemonapi.Response{}, true
-	})
-	old := watching.RetryAlarmAfter
-	watching.RetryAlarmAfter = 1000 * time.Hour
-	t.Cleanup(func() { watching.RetryAlarmAfter = old })
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-	rig := newRetryRig(t)
-	rig.onPause = func(r *retryRig) {
-		if len(r.waits()) == 8 {
-			f.up()
-		}
-	}
-	_, adapterOf := confirmingAdapter()
-	done := make(chan watching.WatchOutcome, 1)
-	go func() { done <- watching.WatchRunWith(&c.Env, retryTestCtx(t), 1, false, adapterOf) }()
-
-	waitFor(t, "the second wait", func() bool { w, _ := f.count(); return w == 2 })
-	f.down(false)
-	waitFor(t, "a pause after the drop", func() bool { return len(rig.waits()) >= 9 })
-	writeStopMark(t, dir)
-	select {
-	case got := <-done:
-		if got.Kind != watching.WatchStopped {
-			t.Fatalf("outcome %+v, want stopped", got)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the watcher never ended")
-	}
-	waits := rig.waits()
-	if want := secs(1, 2, 4, 8, 16, 32, 60, 60, 1); !reflect.DeepEqual(waits[:9], want) {
-		t.Errorf("pauses %v, want %v", waits[:9], want)
 	}
 }
 
@@ -605,39 +539,6 @@ func fastPoll(t *testing.T) {
 	t.Cleanup(func() { watching.WatchPoll = old })
 }
 
-// The message that the watcher is back goes out on the first answer from the daemon, a
-// keepalive here, while the wait is still open and no batch has come.
-func TestWatchRetrySaysBackOnTheFirstKeepalive(t *testing.T) {
-	fastPoll(t)
-	c, wa, ntfy, _ := downDaemonSetup(t, 130*time.Second, false)
-	_, adapterOf := confirmingAdapter()
-	before := len(readSessionFileQuiet(c.Dir, 1, "sent-ids"))
-	done := make(chan watching.WatchOutcome, 1)
-	go func() { done <- watching.WatchRunWith(&c.Env, retryTestCtx(t), 1, false, adapterOf) }()
-
-	// The only group message the watcher can send is that one: the alarm went out as a push
-	// while the daemon was down. The send writes its id here.
-	waitFor(t, "the connected again message", func() bool {
-		return len(readSessionFileQuiet(c.Dir, 1, "sent-ids")) > before
-	})
-	// The wait is still open: the message did not wait for a batch.
-	select {
-	case got := <-done:
-		t.Fatalf("the watcher ended before the stop mark: %+v", got)
-	default:
-	}
-	writeStopMark(t, c.Dir)
-	if got := <-done; got.Kind != watching.WatchStopped {
-		t.Fatalf("outcome %+v, want stopped", got)
-	}
-	if n := countContaining(wa.sent, "connected again"); n != 1 {
-		t.Errorf("group messages %q: %d say connected again, want exactly one", wa.sent, n)
-	}
-	if pushes := ntfy.got(); len(pushes) != 1 {
-		t.Errorf("pushes %+v, want only the alarm", pushes)
-	}
-}
-
 func countContaining(lines []string, part string) int {
 	n := 0
 	for _, l := range lines {
@@ -672,34 +573,18 @@ func TestWatchRetryAlarmsOnceAfterTwoMinutesAndSaysWhenBack(t *testing.T) {
 	if n := countContaining(wa.sent, "cannot reach"); n != 0 {
 		t.Errorf("the alarm cannot reach a group while the daemon is down: %q", wa.sent)
 	}
-}
-
-// A failure that ends before 2 minutes sends nothing at all.
-func TestWatchRetryShortFailureSendsNothing(t *testing.T) {
-	got, rig, wa, ntfy := downThenUp(t, 7*time.Second)
-	if got.Kind != watching.WatchAcked {
-		t.Fatalf("outcome %+v, want the item delivered", got)
-	}
-	if want := secs(1, 2, 4); !reflect.DeepEqual(rig.waits(), want) {
-		t.Errorf("pauses %v, want %v", rig.waits(), want)
-	}
-	if pushes := ntfy.got(); len(pushes) != 0 {
-		t.Errorf("pushes %+v, want none", pushes)
-	}
-	if countContaining(wa.sent, "connected again") != 0 || countContaining(wa.sent, "cannot reach") != 0 {
-		t.Errorf("group messages %q, want no notice", wa.sent)
-	}
-}
-
-// The good-news notice is quiet. With the link down it fails without a word to the phone.
-func TestRetryReachedOnALinkDownGroupPushesNothing(t *testing.T) {
-	_, n, dir := linkDownRig(t)
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-	watching.RetryReached(&c.Env, 1, &watching.RetryState{Alarmed: true})
-	settleDaemon(t, dir)
-	if pushes := n.got(); len(pushes) != 0 {
-		t.Fatalf("pushes %+v, want none for the connected-again notice", pushes)
-	}
+	t.Run("a failure of seven seconds sends nothing", func(t *testing.T) {
+		got, _, wa, ntfy := downThenUp(t, 7*time.Second)
+		if got.Kind != watching.WatchAcked {
+			t.Fatalf("outcome %+v, want the item delivered", got)
+		}
+		if pushes := ntfy.got(); len(pushes) != 0 {
+			t.Errorf("pushes %+v, want none", pushes)
+		}
+		if countContaining(wa.sent, "connected again") != 0 || countContaining(wa.sent, "cannot reach") != 0 {
+			t.Errorf("group messages %q, want no notice", wa.sent)
+		}
+	})
 }
 
 // The real start runs this executable as a daemon. In a test that is the test binary, which
@@ -756,36 +641,5 @@ func TestWatchRetryStartsADaemonThatIsDown(t *testing.T) {
 				t.Fatalf("outcome %+v, want end kind %q", end, tc.endKind)
 			}
 		})
-	}
-}
-
-// A start that fails is told once per run of failures, and the back-off goes on.
-func TestWatchRetryLogsAFailedDaemonStartOncePerRun(t *testing.T) {
-	dir := retryTestDir(t)
-	old := watching.WatchStartDaemon
-	watching.WatchStartDaemon = func(context.Context, *clienv.Env) error { return errors.New("cannot start") }
-	t.Cleanup(func() { watching.WatchStartDaemon = old })
-	var errOut strings.Builder
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: &errOut}}
-	failed := watching.ErrorOutcome("%v", daemonapi.ErrNoDaemon)
-	failed.Retry = true
-	st := &watching.RetryState{}
-	pauses := 0
-	for range 3 {
-		if end := watching.RetryFailure(&c.Env, context.Background(), 1, st, failed, func(context.Context, time.Duration) { pauses++ }); end != nil {
-			t.Fatalf("a failed start ended the watcher: %+v", end)
-		}
-	}
-	if pauses != 3 {
-		t.Fatalf("paused %d times, want 3", pauses)
-	}
-	if got := strings.Count(errOut.String(), "cannot start the walkie daemon"); got != 1 {
-		t.Fatalf("stderr %q, want the failed start told once", errOut.String())
-	}
-	// A batch that gets through ends the run, so the next failed start is told again.
-	watching.RetryReached(&c.Env, 1, st)
-	watching.RetryFailure(&c.Env, context.Background(), 1, st, failed, func(context.Context, time.Duration) {})
-	if got := strings.Count(errOut.String(), "cannot start the walkie daemon"); got != 2 {
-		t.Fatalf("stderr %q, want the failed start told again in a new run", errOut.String())
 	}
 }

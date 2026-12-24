@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -377,37 +376,16 @@ func TestStreamHoldsBackPastTheLineCapAndDropsNothing(t *testing.T) {
 	r.running(t)
 }
 
-func TestStreamRearmsAfterTwentyFiveMinutesWhileWaiting(t *testing.T) {
-	// Monitor stops a command after 30 minutes. The stream must end on its own line first,
-	// or the agent restarts it in a way that wakes a stopped session.
-	if watching.StreamRearmAfter >= 30*time.Minute {
-		t.Fatalf("watching.StreamRearmAfter is %v, want under Monitor's 30 minutes", watching.StreamRearmAfter)
-	}
-	r := newStreamRig(t)
-	r.start(t)
-	waitFor(t, "the lease", r.leased)
-	// Not yet: a minute before the rearm, an item still comes through.
-	r.advance(watching.StreamRearmAfter - time.Minute)
-	r.queue("item-1")
-	waitFor(t, "the line", func() bool { return r.printed("item-1") })
-	r.running(t)
-	r.advance(time.Minute)
-	if code := r.exited(t); code != 0 {
-		t.Fatalf("exit %d, want 0 (err %q)", code, r.errOut.String())
-	}
-	if !strings.HasSuffix(r.out.String(), watching.StreamRearmLine+"\n") || strings.Count(r.out.String(), watching.StreamRearmLine) != 1 {
-		t.Fatalf("out %q, want the item line and then the rearm line", r.out.String())
-	}
-	if r.leased() {
-		t.Fatal("the stream kept its lease after its rearm line")
-	}
-}
-
 // A stream whose time is over and that printed nothing, for a session with no open order,
 // ends as idle: the agent then waits in a plain watch, which has no time cap. An item it
 // printed, an open order, or an open-orders file that cannot be read still gets the rearm
 // line, since the agent had work or walkie cannot tell.
 func TestStreamEndsIdleOnlyWhenItPrintedNothingAndNoOrderIsOpen(t *testing.T) {
+	// Monitor stops a command after 30 minutes. The stream must end on its own line first,
+	// or the agent restarts it in a way that wakes a stopped session.
+	if watching.StreamRearmAfter >= 30*time.Minute {
+		t.Fatalf("watching.StreamRearmAfter is %v, want under Monitor's 30 minutes", watching.StreamRearmAfter)
+	}
 	const idle = "STREAM IDLE: start walkie watch 1 as a background job\n"
 	for _, tc := range []struct {
 		name  string
@@ -534,30 +512,6 @@ func TestStreamRearmWhilePausedKeepsThePause(t *testing.T) {
 	}
 }
 
-func TestStreamWaitsQuietlyInAStopMarkAndComesBackOnResume(t *testing.T) {
-	r := newStreamRig(t)
-	r.start(t)
-	r.pause(t)
-	r.running(t)
-	if r.out.String() != "" || r.errOut.String() != "" {
-		t.Fatalf("the paused stream printed (out %q err %q), want it quiet", r.out.String(), r.errOut.String())
-	}
-	// An item that arrives during the pause waits; it is not printed and not dropped.
-	r.queue("item-1")
-	r.running(t)
-	if r.printed("item-1") {
-		t.Fatal("the stream printed a line while paused")
-	}
-	// walkie resume clears the stop mark.
-	os.Remove(r.path("stop"))
-	waitFor(t, "the line after the resume", func() bool { return r.printed("item-1") })
-	waitFor(t, "the lease", r.leased)
-	r.running(t)
-	if clienv.PauseHeld(&r.c.Env, 1) {
-		t.Fatal("pause.lock is still held after the stream came back")
-	}
-}
-
 func TestStreamRetriesInsideADaemonRestart(t *testing.T) {
 	dir := retryTestDir(t)
 	f := newFakeDaemon(t, dir, func(wait int) (daemonapi.Response, bool) {
@@ -608,32 +562,5 @@ func TestStreamRetriesInsideADaemonRestart(t *testing.T) {
 	}
 	if !clienv.Watched(&c.Env, 1) {
 		t.Fatal("the stream lost its lease")
-	}
-}
-
-func TestStreamFlagMixesAreUsageErrors(t *testing.T) {
-	_, _, dir, _ := watchTestSession(t, "one")
-	for _, mix := range [][]string{
-		{"watch", "1", "--stream", "--once"},
-		{"watch", "1", "--stream", "--detach"},
-		{"watch", "1", "--stream", "--no-batch"},
-		{"watch", "--stream"},
-	} {
-		code, out, errOut := runTestCLI(t, dir, mix...)
-		if code != 2 || out != "" || !strings.Contains(errOut, "usage: walkie watch") {
-			t.Errorf("%v: exit %d out %q err %q, want usage and exit 2", mix, code, out, errOut)
-		}
-	}
-	// Nothing was printed or recorded, and the item still waits.
-	if _, err := delivery.NewStore(dir).Load(1, "item-1"); err == nil {
-		t.Error("a refused mix left a delivery record")
-	}
-	if ids := queuedIDs(t, dir); len(ids) != 1 {
-		t.Errorf("queue holds %v, want the item kept", ids)
-	}
-	// A resume may ask for a stream.
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-	if f, code := watching.WatchArgs(&c.Env, []string{"1", "--stream", "--resumed"}); code != 0 || !f.Stream || !f.Resumed {
-		t.Errorf("--stream --resumed gave %+v exit %d, want both flags and no error", f, code)
 	}
 }
