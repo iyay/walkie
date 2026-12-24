@@ -45,6 +45,8 @@ func TestInstallAsksAboutTheLid(t *testing.T) {
 		lid                string // the answers to the lid question, empty when it is not asked
 		asked, held        bool
 		review             string
+		// declined answers no at the review, after the lid question.
+		declined bool
 	}{
 		{name: "Enter is yes", mac: true, lid: "\n", asked: true, held: true, review: "on "},
 		{name: "y is yes", mac: true, lid: "y\n", asked: true, held: true, review: "on "},
@@ -53,10 +55,15 @@ func TestInstallAsksAboutTheLid(t *testing.T) {
 		{name: "the hold is on already", mac: true, holdOn: true, review: "on "},
 		{name: "keep awake is off", mac: true, rerun: true, review: "off"},
 		{name: "not a Mac", mac: false},
+		{name: "a no at the review runs nothing", mac: true, lid: "y\n", asked: true, review: "on ", declined: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := newWizardHarness(t, "y\n\n"+tc.lid+"later\nlater\ny\n")
+			answer := "y\n"
+			if tc.declined {
+				answer = "n\n"
+			}
+			rec := newWizardHarness(t, "y\n\n"+tc.lid+"later\nlater\n"+answer)
 			// After the harness, which installs its own refusing stub.
 			ran := stubLid(t, false)
 			var out bytes.Buffer
@@ -78,10 +85,13 @@ func TestInstallAsksAboutTheLid(t *testing.T) {
 				}
 			}
 			got, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
-			if err != nil || !got.Applied {
-				t.Fatalf("install: %v\n%s", err, out.String())
+			if err != nil || got.Applied == tc.declined {
+				t.Fatalf("install: %v, applied %v\n%s", err, got.Applied, out.String())
 			}
 			text := out.String()
+			if tc.declined && upkeep.LidPreference(&clienv.Env{Dir: state}) {
+				t.Fatalf("the switch was saved after a no:\n%s", text)
+			}
 			if asked := strings.Contains(text, lidQuestion); asked != tc.asked {
 				t.Fatalf("asked %v, want %v:\n%s", asked, tc.asked, text)
 			}
@@ -137,20 +147,5 @@ func TestInstallLidFailureKeepsTheInstallGoing(t *testing.T) {
 	}
 	if !strings.Contains(text, "Keep agents running with the lid closed: walkie sleep lid on.") || !strings.Contains(text, "walkie is installed") {
 		t.Fatalf("no next step for the lid, or the install did not finish:\n%s", text)
-	}
-}
-
-// A yes to the lid is only a plan: a no at the review runs nothing and saves nothing.
-func TestInstallLidYesThenReviewNoRunsNothing(t *testing.T) {
-	rec := newWizardHarness(t, "y\n\n\nlater\nlater\nn\n")
-	// After the harness, which installs its own refusing stub.
-	ran := stubLid(t, false)
-	rec.wizard.LidSupported = func() bool { return true }
-	got, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true})
-	if err != nil || got.Applied {
-		t.Fatalf("a no at the review applied: %v %+v", err, got)
-	}
-	if len(*ran) != 0 || upkeep.LidPreference(&clienv.Env{Dir: rec.wizard.StateDir}) {
-		t.Fatalf("ran %q before a review yes", *ran)
 	}
 }

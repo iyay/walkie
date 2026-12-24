@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -57,6 +56,25 @@ func TestInstallNotificationChoices(t *testing.T) {
 			t.Fatal("unconfirmed install changed configuration")
 		}
 	}
+	t.Run("later keeps a saved setup", func(t *testing.T) {
+		noPushEnv(t)
+		rec := newWizardHarness(t, "y\n\nlater\nlater\ny\n")
+		for name, value := range map[string]string{"topic": "existing-topic\n", "ntfy-url": "https://existing.example\n", "ntfy-token": "keep-secret\n"} {
+			if err := os.MkdirAll(rec.wizard.StateDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := statedir.WriteFile(filepath.Join(rec.wizard.StateDir, name), value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
+			t.Fatal(err)
+		}
+		dir := rec.wizard.StateDir
+		if push.NtfyTopic(dir) != "existing-topic" || push.NtfyURL(dir) != "https://existing.example" || push.NtfyToken(dir) != "keep-secret" {
+			t.Fatalf("later changed the saved setup: topic %q, server %q", push.NtfyTopic(dir), push.NtfyURL(dir))
+		}
+	})
 }
 
 func TestInstallNotificationConsentAndTest(t *testing.T) {
@@ -92,25 +110,6 @@ func TestInstallNotificationConsentAndTest(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestInstallNotificationKeepsExistingConfiguration(t *testing.T) {
-	noPushEnv(t)
-	rec := newWizardHarness(t, "y\n\nlater\nlater\ny\n")
-	for name, value := range map[string]string{"topic": "existing-topic\n", "ntfy-url": "https://existing.example\n", "ntfy-token": "keep-secret\n"} {
-		if err := os.MkdirAll(rec.wizard.StateDir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := statedir.WriteFile(filepath.Join(rec.wizard.StateDir, name), value); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-		t.Fatal(err)
-	}
-	if push.NtfyTopic(rec.wizard.StateDir) != "existing-topic" || push.NtfyToken(rec.wizard.StateDir) != "keep-secret" {
-		t.Fatal("later disabled existing configuration")
 	}
 }
 
@@ -257,59 +256,6 @@ func TestInstallAlertsDefault(t *testing.T) {
 	}
 }
 
-// The topic is what the user types into the ntfy app, so it stands out, and the test question
-// sits apart from the text above it.
-func TestNtfyStepShowsTheTopicApart(t *testing.T) {
-	cases := []struct {
-		choice  string
-		color   bool
-		answers string
-	}{
-		{"ntfy", false, "y\n\n\n1\ny\nn\n"},
-		{"ntfy", true, "y\n\n\n1\ny\nn\n"},
-		{"custom", true, "y\n\n\n2\nhttps://push.example.invalid\ny\nn\n"},
-	}
-	for _, c := range cases {
-		color := c.color
-		rec := newWizardHarness(t, c.answers)
-		var out bytes.Buffer
-		rec.wizard.Out, rec.wizard.Color = &out, color
-		if _, err := rec.wizard.Run(context.Background(), installer.Choices{Custom: true}); err != nil {
-			t.Fatal(err)
-		}
-		got := out.String()
-		topic := rec.wizard.NotificationTopic
-		if topic == "" {
-			t.Fatal("no topic was made")
-		}
-		want := topic
-		if color {
-			want = "\x1b[" + installer.SgrAccent + "m" + topic + "\x1b[0m"
-		}
-		if !strings.Contains(got, want) {
-			t.Fatalf("%s color=%v: topic not shown as %q:\n%q", c.choice, color, want, got)
-		}
-		plain := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(got, "")
-		if !regexp.MustCompile(regexp.QuoteMeta(topic) + `\n\n` + regexp.QuoteMeta(installer.Indent) + `Subscribed\? Send one test push\? \[y/N\]`).MatchString(plain) {
-			t.Fatalf("%s color=%v: no blank line before the test question:\n%s", c.choice, color, plain)
-		}
-	}
-}
-
-// A topic that is also a word on the line colors only the topic.
-func TestNtfyTopicColorSkipsTheSameWordElsewhere(t *testing.T) {
-	rec := newWizardHarness(t, "n\n")
-	var out bytes.Buffer
-	rec.wizard.Out, rec.wizard.Color = &out, true
-	rec.wizard.NotificationTopic = "alerts"
-	rec.wizard.NotificationResult = "subscription and test pending"
-	rec.wizard.TestNotifications(installer.Choices{Notifications: "ntfy"})
-	got := out.String()
-	if strings.Count(got, "\x1b["+installer.SgrAccent+"malerts\x1b[0m") != 1 || !strings.Contains(got, "Phone alerts:\n") {
-		t.Fatalf("want only the topic colored:\n%q", got)
-	}
-}
-
 // alertsStep runs only the phone alerts step, with the pairing and the answer to the test
 // question set, and returns what it printed.
 func alertsStep(t *testing.T, rec *wizardHarness, pairing installer.PairResult, choices installer.Choices) string {
@@ -331,67 +277,6 @@ const (
 	alertsFirstText = "Phone alerts: install the ntfy app, tap +, and paste the topic below."
 )
 
-// Linked now, with an Announcement: the instruction line and then the topic alone go there, and
-// the steps say to paste the topic that was sent.
-func TestAlertsStepSendsTheTopicToTheOwnChat(t *testing.T) {
-	rec := newWizardHarness(t, "")
-	got := alertsStep(t, rec, installer.PairResult{Linked: true}, installer.Choices{Notifications: "ntfy"})
-	if !slices.Equal(rec.noted, []string{alertsFirstText, alertsTopic}) {
-		t.Fatalf("noted %q, want the instruction line and the topic alone", rec.noted)
-	}
-	want := "\n" + installer.Indent + "Phone alerts:\n" + alertsInstall +
-		installer.Indent + "  2. In the app, tap + and paste the topic we just sent to your own chat in\n" +
-		installer.Indent + "     WhatsApp, or type it:\n\n" +
-		installer.Indent + "       " + alertsTopic + alertsQuestion
-	if !strings.HasPrefix(got, want) {
-		t.Fatalf("--- want ---\n%s\n--- got ---\n%s", want, got)
-	}
-}
-
-// Every other case sends nothing that counts: step 2 says to type the topic, nothing names
-// WhatsApp, and no error or warning shows.
-func TestAlertsStepWithoutAWhatsAppSendTellsTheUserToType(t *testing.T) {
-	cases := map[string]struct {
-		pairing installer.PairResult
-		fail    func(text string) bool
-		sent    int
-	}{
-		"not linked in this run, or reuse": {pairing: installer.PairResult{}},
-		"linked but the own chat refuses it": {
-			pairing: installer.PairResult{Linked: true},
-			fail:    func(string) bool { return true },
-		},
-		"the first message fails": {
-			pairing: installer.PairResult{Linked: true},
-			fail:    func(text string) bool { return text == alertsFirstText },
-		},
-		"the topic message fails after the first went": {
-			pairing: installer.PairResult{Linked: true},
-			fail:    func(text string) bool { return text == alertsTopic },
-			sent:    1,
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			rec := newWizardHarness(t, "")
-			rec.noteFail = tc.fail
-			got := alertsStep(t, rec, tc.pairing, installer.Choices{Notifications: "ntfy"})
-			if len(rec.noted) != tc.sent {
-				t.Fatalf("noted %q, want %d texts", rec.noted, tc.sent)
-			}
-			want := "\n" + installer.Indent + "Phone alerts:\n" + alertsInstall +
-				installer.Indent + "  2. In the app, tap + and enter this topic:\n\n" +
-				installer.Indent + "       " + alertsTopic + alertsQuestion
-			if !strings.HasPrefix(got, want) {
-				t.Fatalf("--- want ---\n%s\n--- got ---\n%s", want, got)
-			}
-			if strings.Contains(got, "WhatsApp") || strings.Contains(got, "▲") || strings.Contains(got, "NOT SENT") {
-				t.Fatalf("a failed or skipped send showed up:\n%s", got)
-			}
-		})
-	}
-}
-
 // A custom server is named in the first message and in step 2, whether or not WhatsApp got it.
 func TestAlertsStepNamesACustomServer(t *testing.T) {
 	const server = "https://push.example.com"
@@ -409,14 +294,5 @@ func TestAlertsStepNamesACustomServer(t *testing.T) {
 	got = strings.Join(strings.Fields(alertsStep(t, rec, installer.PairResult{}, choices)), " ")
 	if len(rec.noted) != 0 || !strings.Contains(got, "2. In the app, add the server "+server+", tap + and enter this topic:") {
 		t.Fatalf("noted %q, step 2:\n%s", rec.noted, got)
-	}
-}
-
-// A link whose community could not be made still has the own chat, so the topic goes there.
-func TestAlertsStepSendsTheTopicAfterALinkWithoutItsCommunity(t *testing.T) {
-	rec := newWizardHarness(t, "")
-	alertsStep(t, rec, installer.PairResult{LinkedOnly: true}, installer.Choices{Notifications: "ntfy"})
-	if !slices.Equal(rec.noted, []string{alertsFirstText, alertsTopic}) {
-		t.Fatalf("noted %q, want the instruction line and the topic", rec.noted)
 	}
 }

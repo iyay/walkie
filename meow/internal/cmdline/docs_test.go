@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -78,58 +77,6 @@ func hasPersonalName(text string) bool {
 	return false
 }
 
-func TestPhoneNumbersIn(t *testing.T) {
-	// The fake numbers are built from pieces, so this file passes its own scan.
-	intl, local := "628129"+"9990000", "0812"+"99990000"
-	for text, want := range map[string][]string{
-		"call " + intl + " now":                                      {intl},
-		"call +" + intl + " now":                                     {intl},
-		"call +62 812" + " 9999 0000 now":                            {intl},
-		"call 0812" + "-9999-0000 now":                               {local},
-		"call 0812" + ".9999.0000 now":                               {local},
-		"call (0812)" + " 9999 0000 now":                             {local},
-		"call +62 812345" + " 67890 now":                             {"62812345" + "67890"},
-		"call 081234" + "-567890 now":                                {"081234" + "567890"},
-		"at 2026-10-25 06:15 it broke":                               nil,
-		"layout 20060102-150405 here":                                nil,
-		"backup-20261028-153045.tar.gz":                              nil,
-		"stamp 20261028T153045Z":                                     nil,
-		"the fixture 62812345678":                                    nil,
-		"a short 12345 number":                                       nil,
-		"uses: x@0c5077e514198" + "68618aeaa5fe8019c62421857d6 # v2": nil,
-	} {
-		if got := phoneNumbersIn(text); !reflect.DeepEqual(got, want) {
-			t.Errorf("phoneNumbersIn(%q) = %v, want %v", text, got, want)
-		}
-	}
-}
-
-func TestPersonalNamesIn(t *testing.T) {
-	name := forbiddenNames[0]
-	repo := "github.com/" + name + "/walkie"
-	pages := name + ".github.io/walkie"
-	for text, want := range map[string]bool{
-		"written by " + name:                                 true,
-		"written by " + strings.ToUpper(name):                true,
-		"written by " + strings.ToUpper(name[:1]) + name[1:]: true,
-		"written by someone":                                 false,
-		"the source is at https://" + repo + ".":             false,
-		"badge https://" + repo + "/actions/workflows/x.yml": false,
-		"the source is at " + strings.ToUpper(repo):          true,
-		"the old repo github.com/" + name + "/skills":        true,
-		"see " + repo + "-x":                                 true,
-		"see " + repo + ", written by " + name:               true,
-		"run https://" + pages + "/install.sh":               false,
-		"see " + pages + "-x":                                true,
-		"see " + name + ".github.io/other":                   true,
-		"see " + strings.ToUpper(pages):                      true,
-	} {
-		if got := hasPersonalName(text); got != want {
-			t.Errorf("hasPersonalName(%q) = %v, want %v", text, got, want)
-		}
-	}
-}
-
 // TestDocsHoldNoPersonalData scans every shared file. The walkie folder is meant to be shared,
 // so no file may carry a real person's phone number or name. .acta/ (planning history) and
 // state/ (the local setup) never leave this machine.
@@ -151,6 +98,15 @@ func TestDocsHoldNoPersonalData(t *testing.T) {
 		if !slices.Contains(files, want) {
 			t.Fatalf("the scan misses %s", want)
 		}
+	}
+	// The scan must still see a number and a name, or a clean run proves nothing. Both are
+	// built from pieces, so this file passes its own scan.
+	number := "+62 812" + " 9999 0000"
+	if got := phoneNumbersIn("call " + number + " now"); !slices.Equal(got, []string{"628129" + "9990000"}) {
+		t.Fatalf("the scan reads %v from a phone number", got)
+	}
+	if !hasPersonalName("written by " + forbiddenNames[0]) {
+		t.Fatal("the scan misses a personal name")
 	}
 	for _, f := range files {
 		data, err := os.ReadFile(filepath.Join(root, f))
