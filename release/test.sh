@@ -14,9 +14,9 @@
 #
 # It prints one ok or FAIL line per package, and the output of each failed test. It exits 0
 # only when every package passed, every test of internal/app has a result, and no passing
-# leaf test ran over 2 s unless the allowlist below names it or it ran within 2 s in one of
-# up to three runs alone. The JSON of every run is kept in a temp folder, and its path is
-# printed when the run fails.
+# leaf test ran over 2 s unless the allowlist below names it or one of up to three runs alone
+# passed within 2 s. The JSON of every run is kept in a temp folder, and its path is printed
+# when the run fails.
 set -eu
 
 # The app package, as the go command names it.
@@ -29,9 +29,9 @@ max_shards=4
 # The time one test binary may run. A shard that hangs ends here with a stack, and fails.
 shard_timeout=15m
 
-# A passing leaf test that runs longer than this many seconds, and again in each of three runs
-# alone, fails the run. One slow test hides well in a big package, and every slow one makes
-# each run of the suite slower.
+# A passing leaf test that runs longer than this many seconds fails the run, unless one of up
+# to three runs alone passes within them. One slow test hides well in a big package, and every
+# slow one makes each run of the suite slower.
 slow_limit=2
 
 # The tests that do heavy work on purpose, so the limit above skips them. One line each, the
@@ -236,6 +236,26 @@ slow=$(jq -rs --arg allow "$slow_allowlist" --argjson limit "$slow_limit" "$slow
 # passes would hide a test that fails now and then. An app test runs in the binary the shards
 # ran, the way they ran it. The JSON of these runs sits in its own folder, out of the reads
 # above.
+
+# time_alone runs one test by itself and prints how long the test took. It fails when the run
+# fails, which the pass event of the test cannot tell: its parent can fail after it, or the
+# process can end badly.
+# usage: time_alone <package> <test> <-run pattern> <file for the JSON>
+time_alone() {
+  if [ "$1" = "$app" ]; then
+    # The pipe hides how the binary ended, so a run that passed leaves a file.
+    (cd internal/app && { clean "$work/app.test" -test.v=test2json -test.paniconexit0 \
+      -test.timeout="$shard_timeout" -test.run "$3" 2>&1 && : > "$4.passed"; } |
+      clean go tool test2json -t -p "$app") > "$4" 2>&1 || return 1
+    [ -e "$4.passed" ] || return 1
+  else
+    # shellcheck disable=SC2086
+    clean go test -json -count=1 $race -timeout 15m -run "$3" "$1" > "$4" 2>&1 || return 1
+  fi
+  jq -rRn --arg pkg "$1" --arg name "$2" \
+    '[ inputs | fromjson? | select(.Package == $pkg and .Test == $name and .Action == "pass") | .Elapsed ] | .[0] // empty' "$4"
+}
+
 tab=$(printf '\t')
 still_slow=
 if [ -n "$slow" ]; then
@@ -246,17 +266,7 @@ if [ -n "$slow" ]; then
     fast=
     times=
     for try in 1 2 3; do
-      out=$work/alone/$i-$try.json
-      if [ "$pkg" = "$app" ]; then
-        (cd internal/app && { clean "$work/app.test" -test.v=test2json -test.paniconexit0 \
-          -test.timeout="$shard_timeout" -test.run "$pattern" 2>&1; } |
-          clean go tool test2json -t -p "$app") < /dev/null > "$out" 2>&1 || true
-      else
-        # shellcheck disable=SC2086
-        clean go test -json -count=1 $race -timeout 15m -run "$pattern" "$pkg" < /dev/null > "$out" 2>&1 || true
-      fi
-      alone=$(jq -rRn --arg pkg "$pkg" --arg name "$name" \
-        '[ inputs | fromjson? | select(.Package == $pkg and .Test == $name and .Action == "pass") | .Elapsed ] | .[0] // empty' "$out") || alone=
+      alone=$(time_alone "$pkg" "$name" "$pattern" "$work/alone/$i-$try.json" < /dev/null) || alone=
       if [ -z "$alone" ]; then
         times="$times no pass"
         break
@@ -279,7 +289,7 @@ EOF
 fi
 if [ -n "$still_slow" ]; then
   printf '%s' "$still_slow"
-  echo "FAIL a passing test ran over ${slow_limit}s, and alone it was slow three times, failed or could not be timed: make it faster, or add it with its reason to slow_allowlist in release/test.sh"
+  echo "FAIL a passing test ran over ${slow_limit}s, and no run alone passed within ${slow_limit}s: make it faster, or add it with its reason to slow_allowlist in release/test.sh. A line that ends with \"no pass\" means that a run alone failed or could not be timed: fix that first"
   failed=1
 fi
 

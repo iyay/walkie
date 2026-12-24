@@ -518,7 +518,8 @@ done
 ok "a test slow only under load passes on its first fast run alone, and is named"
 
 # 20. A slow test whose run alone fails cannot be timed, so it stays slow and fails the run.
-# It gets no other run alone: one that passes would hide a test that fails now and then.
+# It gets no other run alone: one that passes would hide a test that fails now and then. The
+# same holds when the slow test itself passes in that run and only its parent fails.
 cat > "$app/load_fail_test.go" <<'EOF2'
 package app
 
@@ -539,13 +540,48 @@ func TestSlowThenFail(t *testing.T) {
 	time.Sleep(2100 * time.Millisecond)
 }
 EOF2
+for pkg in app other; do
+  cat > "$t/walkie/meow/internal/$pkg/parent_fail_test.go" <<EOF2
+package $pkg
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The parent fails in its second run only, and the subtest is slow in the first two. So a
+// third run would be fast and pass.
+func TestParentFails(t *testing.T) {
+	noteRun(t)
+	log, err := os.ReadFile("run-log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := strings.Count(string(log), t.Name()+" ")
+	t.Run("inner", func(t *testing.T) {
+		if run < 3 {
+			time.Sleep(2100 * time.Millisecond)
+		}
+	})
+	if run == 2 {
+		t.Fatal("the parent fails when it runs again")
+	}
+}
+EOF2
+done
 run_script
-rm -f "$app/load_fail_test.go" "$app/once-fail"
+rm -f "$app/load_fail_test.go" "$app/once-fail" "$app/parent_fail_test.go" "$other/parent_fail_test.go"
 [ "$status" -ne 0 ] || not_ok "a slow test that fails alone still exits 0"
 grep -q '^slow test: walkie/internal/app TestSlowThenFail [0-9.]*s, alone no pass$' "$t/out" || not_ok "no slow test line for TestSlowThenFail that says its run alone did not pass"
 ! grep -q 'slow under load: walkie/internal/app TestSlowThenFail' "$t/out" || not_ok "a test that failed alone was called fast alone"
 [ "$(grep -c '^TestSlowThenFail ' "$app/run-log")" -eq 2 ] || not_ok "a test that failed alone was run again"
-ok "a slow test that fails when it runs alone stays slow and fails the run"
+for pkg in app other; do
+  grep -q "^slow test: walkie/internal/$pkg TestParentFails/inner [0-9.]*s, alone no pass\$" "$t/out" ||
+    not_ok "a slow test of $pkg whose parent failed alone did not stay slow after that one run"
+done
+ok "a slow test whose run alone fails stays slow and fails the run"
 
 cleanup
 echo "all $count test.sh checks passed"
