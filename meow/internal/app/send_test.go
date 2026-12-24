@@ -487,21 +487,6 @@ func TestFileThatMayHaveGoneOutKeepsItsID(t *testing.T) {
 	}
 }
 
-// linkDownRig is a state folder whose daemon refuses every send as unlinked, with a push topic
-// and a push server, and a session #1 with a group.
-func linkDownRig(t *testing.T) (*sendLogDaemon, *noticeServer, string) {
-	t.Helper()
-	noPushEnv(t)
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	n := newNoticeServer(t)
-	d, dir := serveSendLog(t, daemonapi.Response{Error: "NOT SENT: no account is linked", Status: "unlinked"})
-	topicState(t, dir, "walkie-abc")
-	if err := os.WriteFile(filepath.Join(dir, "ntfy-url"), []byte(n.URL+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return d, n, dir
-}
-
 // progressBase is a fixed time, so a boundary test never depends on the wall clock.
 var progressBase = time.Date(2026, 11, 8, 11, 0, 0, 0, time.UTC)
 
