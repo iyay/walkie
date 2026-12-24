@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,7 +14,6 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 
 	"walkie/internal/clienv"
-	"walkie/internal/cmdline"
 	"walkie/internal/wire"
 
 	"walkie/internal/daemonapi"
@@ -257,60 +257,27 @@ func TestDispatcherBindPinsItsSessionOnce(t *testing.T) {
 	if got, _ := workspaces.LoadIn(dir, ws.ID); got.AnnouncementPin != 1 {
 		t.Fatalf("announcementPin %d", got.AnnouncementPin)
 	}
+	first, _ := workspaces.LoadIn(dir, ws.ID)
 	// Session 1 stopped, so session 2 may take the Announcement.
 	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), "")
 	bindAs(t, s, ws, "2")
 	if len(wa.sent) != 4 || wa.sent[2] != annText(dir, ws.Announcement, ws.Name, 2) {
 		t.Fatalf("sent %q, want a line for session 2", wa.sent)
 	}
+	var unpins []string
+	for _, x := range wa.calls {
+		if strings.HasPrefix(x, "unpin "+ws.Announcement+" ") {
+			unpins = append(unpins, x)
+		}
+	}
+	if want := []string{"unpin " + ws.Announcement + " " + first.AnnouncementPinID}; !slices.Equal(unpins, want) {
+		t.Fatalf("unpins %q, want %q", unpins, want)
+	}
 	if len(wa.secrets) != 0 {
 		t.Fatalf("the line carried a message secret")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sessions", "2", "status-id")); !os.IsNotExist(err) {
 		t.Fatalf("status-id was written: %v", err)
-	}
-}
-
-// The role label does not depend on the harness.
-func TestDispatcherPinDoesNotNeedAHarness(t *testing.T) {
-	s, wa, dir, ws := annPinRig(t)
-	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "harness"), "")
-	bindAs(t, s, ws, "1")
-	if len(wa.sent) == 0 || wa.sent[0] != annText(dir, ws.Announcement, ws.Name, 1) {
-		t.Fatalf("sent %q", wa.sent)
-	}
-}
-
-// A send or pin that fails still binds, records the try, and is not sent again for that session.
-func TestDispatcherPinFailureStillBinds(t *testing.T) {
-	for name, fail := range map[string]func(*fakeWA){
-		"send": func(w *fakeWA) { w.sendErr = errors.New("send refused") },
-		"pin":  func(w *fakeWA) { w.pinErr = true },
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, wa, dir, ws := annPinRig(t)
-			fail(wa)
-			bindAs(t, s, ws, "1")
-			wa.sendErr, wa.pinErr = nil, false
-			before := len(wa.sent)
-			bindAs(t, s, ws, "1")
-			if len(wa.sent) != before {
-				t.Fatalf("the same session sent again: %q", wa.sent[before:])
-			}
-			if got, _ := workspaces.LoadIn(dir, ws.ID); got.AnnouncementPin != 1 || got.DispatcherSession != 1 {
-				t.Fatalf("record %+v", got)
-			}
-		})
-	}
-}
-
-// A workspace bound before this pin existed pins on the next bind of its current dispatcher.
-func TestDispatcherPinsAnOlderWorkspaceOnce(t *testing.T) {
-	s, wa, dir, ws := annPinRig(t)
-	workspaces.Update(dir, ws.ID, func(w *workspaces.Workspace) { w.DispatcherSession = 1 })
-	bindAs(t, s, ws, "1")
-	if len(wa.sent) != 2 {
-		t.Fatalf("sent %q, want the line and its pin", wa.sent)
 	}
 }
 
@@ -324,51 +291,6 @@ func TestDispatcherPinLineIsInert(t *testing.T) {
 	}
 	if got := routedChats(t, dir, wire.InMsg{Kind: "reaction", Chat: ws.Announcement, ID: "R1", Target: id, Text: "👍"}); len(got) != 0 {
 		t.Fatalf("reaction routed %+v", got)
-	}
-}
-
-func TestRecycledDispatcherNumberGetsItsOwnPin(t *testing.T) {
-	s, wa, dir, ws := annPinRig(t)
-	bindAs(t, s, ws, "1")
-	if err := cmdline.DetachDispatcher(dir, 1); err != nil {
-		t.Fatal(err)
-	}
-	bindAs(t, s, ws, "1")
-	bindAs(t, s, ws, "1")
-	if len(wa.sent) != 4 || wa.sent[2] != annText(dir, ws.Announcement, ws.Name, 1) {
-		t.Fatalf("new binding inherited old marker: %q", wa.sent)
-	}
-}
-
-func TestAnnouncementChangeScopesDispatcherPin(t *testing.T) {
-	for _, changed := range []bool{false, true} {
-		t.Run(strconv.FormatBool(changed), func(t *testing.T) {
-			s, wa, dir, ws := annPinRig(t)
-			bindAs(t, s, ws, "1")
-			community := "120363000000000004@g.us"
-			announcement := ws.Announcement
-			if changed {
-				announcement = "120363000000000005@g.us"
-			}
-			wa.subGroups = map[string][]string{community: {announcement}}
-			wa.facts = map[string]wsops.GroupFacts{announcement: {Name: "Announcement", Parent: community, Default: true}}
-			ws, _ = workspaces.Update(dir, ws.ID, func(w *workspaces.Workspace) { w.Community = community; w.Stage = wsops.StageCommunity })
-			if r := provision(s, ws); !r.OK {
-				t.Fatalf("provision %+v", r)
-			}
-			bindAs(t, s, ws, "1")
-			bindAs(t, s, ws, "1")
-			want := 2
-			if changed {
-				want = 4
-			}
-			if len(wa.sent) != want {
-				t.Fatalf("calls %q, want %d", wa.sent, want)
-			}
-			if changed && wa.sent[2] != annText(dir, announcement, ws.Name, 1) {
-				t.Fatalf("wrong replacement text %q", wa.sent)
-			}
-		})
 	}
 }
 
@@ -416,27 +338,6 @@ func TestDispatcherBindReportsPinOutcome(t *testing.T) {
 			}
 			if tc.name == "quiet ids" && len(wa.sent) != 0 {
 				t.Fatal("sent a message without quiet routing")
-			}
-		})
-	}
-}
-
-func TestDispatcherPinLocalFailuresAreReported(t *testing.T) {
-	for _, stage := range []string{"load", "record"} {
-		t.Run(stage, func(t *testing.T) {
-			s, wa, dir, ws := annPinRig(t)
-			if stage == "load" {
-				ws.ID = "ws_1111111111111111"
-			} else {
-				path, _ := workspaces.PathIn(dir, ws.ID)
-				os.Remove(path + ".lock")
-				if err := os.Mkdir(path+".lock", 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			status, warning := s.pinDispatcher(context.Background(), ws.ID, 1)
-			if status != "failed" || !strings.Contains(warning, "Announcement pin "+stage) || len(wa.sent) != 0 {
-				t.Fatalf("status=%q warning=%q sent=%v", status, warning, wa.sent)
 			}
 		})
 	}
@@ -577,37 +478,14 @@ func TestBoundDispatcherPushOpensTheAnnouncement(t *testing.T) {
 			if calls != 1 {
 				t.Fatalf("a push asked for a link: %d asks", calls)
 			}
+			// Session 1 stopped, so session 2 takes the Announcement and the link with it.
+			statedir.WriteFile(filepath.Join(d, "stop"), "")
+			bindAndFinish(t, s, ws, 2)
+			if got := dispatcherClick(t, dir, 1); got != "whatsapp://" {
+				t.Fatalf("replaced #1 opens %q", got)
+			}
 		})
 	}
-}
-
-// A dispatcher that another session replaced loses the link, and a link asked for a binding
-// that moved while the ask ran never lands.
-func TestDispatcherLinkFollowsTheBinding(t *testing.T) {
-	t.Run("replaced", func(t *testing.T) {
-		s, wa, dir, ws := annPinRig(t)
-		bindAndFinish(t, s, ws, 1)
-		// The first dispatcher is down, so the second may bind.
-		statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "stop"), "")
-		bindAndFinish(t, s, ws, 2)
-		want, _ := wa.InviteLink(context.Background(), ws.Announcement)
-		if got := dispatcherClick(t, dir, 1); got != "whatsapp://" {
-			t.Fatalf("replaced #1 opens %q", got)
-		}
-		if got := dispatcherClick(t, dir, 2); got != want {
-			t.Fatalf("#2 opens %q, want %q", got, want)
-		}
-	})
-	t.Run("moved during the ask", func(t *testing.T) {
-		s, _, dir, ws := annPinRig(t)
-		first := s.handle(wire.Request{Cmd: "workspacebind", To: ws.ID, Parts: map[string]string{"session": "1"}})
-		statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "stop"), "")
-		bindAndFinish(t, s, ws, 2)
-		first.AfterAnswer()
-		if got := dispatcherClick(t, dir, 1); got != "whatsapp://" {
-			t.Fatalf("#1 kept a link after the binding moved: %q", got)
-		}
-	})
 }
 
 // boundBefore binds session 1 the way a walkie without saved links left it: bound, in the

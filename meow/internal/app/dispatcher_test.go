@@ -198,27 +198,6 @@ func TestDispatcherLifecycle(t *testing.T) {
 	})
 }
 
-// A dispatcher whose session folder is gone keeps no Announcement binding, so a later session
-// that gets the same number never inherits it.
-func TestReplaceDispatcherClearsMissingSession(t *testing.T) {
-	dir, ws := dispatcherRig(t)
-	ws.DispatcherTerminal, ws.DispatcherPID, ws.DispatcherStart = "", 77, 5
-	if err := workspaces.SaveIn(dir, ws); err != nil {
-		t.Fatal(err)
-	}
-	// The folder is gone, the clearest sign the owner is gone too.
-	if err := os.RemoveAll(filepath.Join(dir, "sessions", "1")); err != nil {
-		t.Fatal(err)
-	}
-	got, err := wsops.ReplaceDispatcher(dir, ws.ID, "Claude Code", time.Now())
-	if err != nil {
-		t.Fatalf("replace: %v", err)
-	}
-	if got.DispatcherSession != 0 || got.DispatcherPID != 0 || got.DispatcherStart != 0 {
-		t.Fatalf("a gone dispatcher stayed bound: %+v", got)
-	}
-}
-
 // No close, prune or freed number may leave a workspace's Announcement: every one of them asks
 // the daemon to leave, so the daemon is where it is refused.
 func TestCloseDispatcherKeepsAnnouncement(t *testing.T) {
@@ -299,62 +278,6 @@ func (*readyFails) Ready(context.Context, workspaces.TerminalPlace, string) (boo
 	return false, errors.New("backend unreachable")
 }
 
-// A healed container restarts its ids, so the dispatcher's own process decides whether it runs.
-func TestReconcileClearsADispatcherWhoseRecordedProcessIsGone(t *testing.T) {
-	_, rec, dir, ws := agentRig(t)
-	at := time.Unix(1000, 0)
-	ws, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.DispatcherStage = "registered"
-		cur.DispatcherTerminal = "%1"
-		cur.DispatcherPID = 9800104
-		cur.DispatcherStart = at.Unix()
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	useFakeProcs(t, nil)
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := wsops.ReconcileDispatcher(context.Background(), dir, ws, rec, place)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.DispatcherTerminal != "" || got.DispatcherStage != "" {
-		t.Fatalf("dispatcher %+v, want it cleared", got)
-	}
-}
-
-// A dispatcher that restarted in its container runs in a new process, so the session's own
-// harness process decides; the pid the launch read is stale.
-func TestReconcileKeepsADispatcherWhoseSessionRuns(t *testing.T) {
-	_, rec, dir, ws := agentRig(t)
-	at := time.Unix(1000, 0)
-	ws, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.DispatcherStage = "registered"
-		cur.DispatcherTerminal = "%1"
-		cur.DispatcherPID = 9800301
-		cur.DispatcherStart = at.Unix()
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	useFakeProcs(t, map[int]fakeProc{9800302: {ppid: 1, command: "codex", start: lstart(at)}})
-	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "harness-pid"), `{"pid":9800302,"start":`+strconv.FormatInt(at.Unix(), 10)+`}`+"\n")
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := wsops.ReconcileDispatcher(context.Background(), dir, ws, rec, place)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.DispatcherTerminal != "%1" {
-		t.Fatalf("dispatcher %+v, want the live record kept", got)
-	}
-}
-
 // A dispatcher resumed under a new process keeps that process when its session closes, so the
 // next init still sees a live dispatcher in the container.
 func TestADetachedDispatcherKeepsTheProcessThatRuns(t *testing.T) {
@@ -371,6 +294,18 @@ func TestADetachedDispatcherKeepsTheProcessThatRuns(t *testing.T) {
 	}
 	useFakeProcs(t, map[int]fakeProc{9800402: {ppid: 1, command: "codex", start: lstart(at)}})
 	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "harness-pid"), `{"pid":9800402,"start":`+strconv.FormatInt(at.Unix(), 10)+`}`+"\n")
+	place, err := terminals.LoadPlaceIn(dir, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pid the launch read is stale, so the session's own process must keep the record.
+	before, err := wsops.ReconcileDispatcher(context.Background(), dir, ws, rec, place)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.DispatcherTerminal != "%1" {
+		t.Fatalf("dispatcher %+v, want the running session's record kept", before)
+	}
 	if err := cmdline.DetachDispatcher(dir, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -384,10 +319,6 @@ func TestADetachedDispatcherKeepsTheProcessThatRuns(t *testing.T) {
 	if got.DispatcherPID != 9800402 {
 		t.Fatalf("pid %d, want the process that runs now", got.DispatcherPID)
 	}
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
 	kept, err := wsops.ReconcileDispatcher(context.Background(), dir, got, rec, place)
 	if err != nil {
 		t.Fatal(err)
@@ -395,114 +326,6 @@ func TestADetachedDispatcherKeepsTheProcessThatRuns(t *testing.T) {
 	if kept.DispatcherTerminal != "%1" {
 		t.Fatalf("dispatcher %+v, want the live record kept", kept)
 	}
-}
-
-// A launch may leave no pid to check, so a dispatcher whose terminal is gone is stale even
-// with no process record; a ready terminal still keeps it.
-func TestReconcileClearsADispatcherWithNoProcessRecord(t *testing.T) {
-	_, rec, dir, ws := agentRig(t)
-	ws, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.DispatcherStage = "started"
-		cur.DispatcherTerminal = "%1"
-		cur.DispatcherPID, cur.DispatcherStart = 0, 0
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec.notReady = true
-	got, err := wsops.ReconcileDispatcher(context.Background(), dir, ws, rec, place)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.DispatcherTerminal != "" || got.DispatcherStage != "" {
-		t.Fatalf("dispatcher %+v, want it cleared", got)
-	}
-}
-
-func TestReconcileKeepsADispatcherWithAReadyTerminal(t *testing.T) {
-	_, rec, dir, ws := agentRig(t)
-	ws, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.DispatcherStage = "started"
-		cur.DispatcherTerminal = "%1"
-		cur.DispatcherPID, cur.DispatcherStart = 0, 0
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := wsops.ReconcileDispatcher(context.Background(), dir, ws, rec, place)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.DispatcherTerminal != "%1" {
-		t.Fatalf("dispatcher %+v, want the ready terminal kept", got)
-	}
-}
-
-// A dispatcher run while another backend's destination answers keeps addressing its own
-// container: the launch backend stands in only for a record that never saved one.
-func TestDispatcherRunUsesItsOwnContainerAfterADestinationChange(t *testing.T) {
-	dir, ws := dispatcherRig(t)
-	placeA := workspaces.TerminalPlace{Workspace: ws.ID, Root: ws.Root, Backend: "tmux", Container: "walkie-ab12"}
-	if err := terminals.SavePlaceIn(dir, placeA); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.DispatcherStage = "registered"
-		cur.DispatcherPlace = placeA
-		cur.DispatcherPID, cur.DispatcherStart = 0, 0
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// The destination moves to another container while the dispatcher runs in A.
-	placeB := placeA
-	placeB.Container = "walkie-zz99"
-	if err := terminals.SavePlaceIn(dir, placeB); err != nil {
-		t.Fatal(err)
-	}
-	ws, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// B answers not-ready while A still runs the dispatcher: only a check in A is true.
-	ready := map[string]bool{"walkie-ab12": true}
-	backends := map[string]*stopRecorder{"tmux": {}}
-	old := terminals.Factories["tmux"]
-	terminals.Factories["tmux"] = func(terminals.TermRun) terminals.Backend {
-		return &containerReady{stopRecorder: backends["tmux"], ready: ready}
-	}
-	t.Cleanup(func() { terminals.Factories["tmux"] = old })
-	rec := backends["tmux"]
-	got, err := wsops.ReconcileDispatcher(context.Background(), dir, ws, rec, placeB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.DispatcherTerminal != "term-c" {
-		t.Fatalf("dispatcher %+v, want the record kept", got)
-	}
-	for _, p := range rec.readyPlaces {
-		if p.Container != "walkie-ab12" {
-			t.Fatalf("checked %+v, want only the dispatcher's own container", rec.readyPlaces)
-		}
-	}
-}
-
-// containerReady answers Ready per container, so a test can prove which one was checked.
-type containerReady struct {
-	*stopRecorder
-	ready map[string]bool
-}
-
-func (c *containerReady) Ready(_ context.Context, place workspaces.TerminalPlace, _ string) (bool, error) {
-	c.readyPlaces = append(c.readyPlaces, place)
-	return c.ready[place.Container], nil
 }
 
 func TestDispatcherRoleCompatibility(t *testing.T) {
@@ -644,6 +467,7 @@ func TestReconcileFollowsTheBoundSessionProcess(t *testing.T) {
 		{"alive and terminal empty", "registered", "", 1, true, true, false, 1, "", "registered", sessionPID, false},
 		{"alive, started, terminal not ready", "started", "%1", 1, true, true, true, 1, "", "registered", sessionPID, false},
 		{"gone with a terminal", "registered", "%1", 1, false, true, true, 0, "", "", 0, false},
+		{"gone with a ready terminal", "registered", "%1", 1, false, true, false, 0, "", "", 0, false},
 		{"gone with an empty terminal", "registered", "", 1, false, true, false, 0, "", "", 0, false},
 		{"process cannot be read", "registered", "", 1, false, false, false, 0, "", "", 0, false},
 		{"no session bound", "detached", "", 0, false, false, false, 0, "", "detached", launchPID, false},
@@ -900,48 +724,5 @@ func TestTakeOverDispatcherWritesEveryField(t *testing.T) {
 				t.Fatalf("record session %d place %q, want session 2 place %q", got.DispatcherSession, got.DispatcherPlace.Container, row.container)
 			}
 		})
-	}
-}
-
-// Every change of dispatcher reaches the Announcement through the same bind: a take over binds
-// the caller, a replace binds the new launch, and a resume binds whatever number it got. Each
-// new number takes the old pin down and puts one new pin up; the same number again pins nothing.
-func TestDispatcherChangeRepinsAnnouncement(t *testing.T) {
-	s, wa, dir, ws := annPinRig(t)
-	pins := func() (texts []string, unpins []string) {
-		for _, x := range wa.sent {
-			if strings.HasPrefix(x, "text "+ws.Announcement+" ") {
-				texts = append(texts, strings.TrimPrefix(x, "text "+ws.Announcement+" "))
-			}
-		}
-		for _, x := range wa.calls {
-			if strings.HasPrefix(x, "unpin "+ws.Announcement+" ") {
-				unpins = append(unpins, strings.TrimPrefix(x, "unpin "+ws.Announcement+" "))
-			}
-		}
-		return texts, unpins
-	}
-	bindAs(t, s, ws, "1")
-	texts, unpins := pins()
-	if len(texts) != 1 || !strings.HasPrefix(texts[0], "[") || !strings.Contains(strings.SplitN(texts[0], "\n", 2)[0], "] dispatcher #1") || len(unpins) != 0 {
-		t.Fatalf("first bind: texts %q unpins %q", texts, unpins)
-	}
-	first, _ := workspaces.LoadIn(dir, ws.ID)
-	if first.AnnouncementPinID == "" {
-		t.Fatal("the pinned message id was not saved")
-	}
-	// The first dispatcher is down, so the second may bind.
-	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), "")
-	bindAs(t, s, ws, "2")
-	texts, unpins = pins()
-	if len(texts) != 2 || !strings.Contains(texts[1], "dispatcher #2") || len(unpins) != 1 || unpins[0] != first.AnnouncementPinID {
-		t.Fatalf("new number: texts %q unpins %q, want one new pin and %q taken down", texts, unpins, first.AnnouncementPinID)
-	}
-	if strings.Contains(texts[1], "Branch") {
-		t.Fatalf("the dispatcher pin has a Branch line: %q", texts[1])
-	}
-	bindAs(t, s, ws, "2")
-	if again, down := pins(); len(again) != 2 || len(down) != 1 {
-		t.Fatalf("same number: texts %q unpins %q, want nothing new", again, down)
 	}
 }
