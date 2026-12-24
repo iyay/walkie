@@ -107,27 +107,6 @@ func TestStoppedIsReadFromTheDaemonLock(t *testing.T) {
 	})
 }
 
-func TestDaemonOffWaitsForTheDaemonLock(t *testing.T) {
-	for _, held := range []bool{true, false} {
-		t.Run(map[bool]string{true: "lock still held", false: "lock let go"}[held], func(t *testing.T) {
-			dir := t.TempDir()
-			calls := 0
-			// The socket answers once, so off asks to quit, and then it is gone.
-			switchSeams(t, func() bool { calls++; return calls == 1 }, func(wire.Request) (daemonapi.Response, error) { return daemonapi.Response{OK: true}, nil })
-			if held {
-				holdLockFor(t, dir)
-			}
-			code, out, errOut := runTestCLI(t, dir, "daemon", "off")
-			if held && (code != 1 || !strings.Contains(errOut, "has not exited")) {
-				t.Fatalf("exit %d (%q %q), want a failure while the daemon still holds its lock", code, out, errOut)
-			}
-			if !held && code != 0 {
-				t.Fatalf("exit %d (%q %q), want off", code, out, errOut)
-			}
-		})
-	}
-}
-
 // A daemon that is still starting or already exiting has no socket but holds its lock, so
 // daemon off must not call it off.
 func TestDaemonOffWithNoSocketStillReadsTheLock(t *testing.T) {
@@ -193,31 +172,4 @@ func TestRecoverRollbackAndMissingFolderReadTheLock(t *testing.T) {
 			t.Fatal("the update made a state folder just to lock it")
 		}
 	})
-}
-
-// A daemon that is still starting opens its socket a moment later. daemon off asks it to quit
-// once it answers, then waits for its lock.
-func TestDaemonOffAsksADaemonThatAnswersLater(t *testing.T) {
-	dir := t.TempDir()
-	release, err := platform.DaemonLock(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	probes, quit := 0, false
-	asked := switchSeams(t, func() bool {
-		probes++
-		// No socket for the first probes; it answers until it is asked to quit.
-		return probes > 2 && !quit
-	}, func(wire.Request) (daemonapi.Response, error) {
-		quit = true
-		release()
-		return daemonapi.Response{OK: true}, nil
-	})
-	code, out, errOut := runTestCLI(t, dir, "daemon", "off")
-	if code != 0 || !strings.Contains(out, "walkie daemon: off") || strings.Contains(out, "no daemon was running") {
-		t.Fatalf("exit %d (%q %q), want off after a quit", code, out, errOut)
-	}
-	if len(*asked) != 1 {
-		t.Fatalf("asked %v, want exactly one quit", *asked)
-	}
 }

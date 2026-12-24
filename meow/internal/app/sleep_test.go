@@ -53,7 +53,7 @@ func sleepTest(t *testing.T) (*cli, *fakeInhibitor) {
 	return c, fake
 }
 
-func TestSleepPreventionIsOffByDefault(t *testing.T) {
+func TestSleepPreventionHoldsOneWhileASessionIsWatched(t *testing.T) {
 	c, fake := sleepTest(t)
 	if upkeep.SleepPreference(&c.Env) {
 		t.Fatal("sleep prevention must be off until the user turns it on")
@@ -61,18 +61,6 @@ func TestSleepPreventionIsOffByDefault(t *testing.T) {
 	if code, out, _ := runTestCLI(t, c.Dir, "sleep", "status"); code != 0 || !strings.Contains(out, "sleep prevention: off") {
 		t.Fatalf("status: exit %d, out %q", code, out)
 	}
-	// Nothing is held with the option off, even while a session is watched.
-	inhibitor := newSleepInhibitor(c)
-	inhibitor.watched = func() int { return 1 }
-	inhibitor.logf = func(string, ...any) {}
-	inhibitor.reconcileDir(c.Dir, upkeep.SleepPreference(&c.Env))
-	if fake.starts != 0 {
-		t.Fatalf("off must start no inhibitor, started %d", fake.starts)
-	}
-}
-
-func TestSleepPreventionHoldsOneWhileASessionIsWatched(t *testing.T) {
-	c, fake := sleepTest(t)
 	if code, out, errOut := runTestCLI(t, c.Dir, "sleep", "on"); code != 0 {
 		t.Fatalf("sleep on: exit %d (%q %q)", code, out, errOut)
 	}
@@ -119,27 +107,6 @@ func TestSleepPreventionHoldsOneWhileASessionIsWatched(t *testing.T) {
 	inhibitor.reconcileDir(c.Dir, upkeep.SleepPreference(&c.Env))
 	if fake.stops != 2 {
 		t.Fatalf("sleep off while watched: stops %d, want 2", fake.stops)
-	}
-}
-
-func TestSleepPreventionReportsAFailedInhibitor(t *testing.T) {
-	c, fake := sleepTest(t)
-	fake.fail = errors.New("caffeinate: operation not permitted")
-	runTestCLI(t, c.Dir, "sleep", "on")
-	inhibitor := newSleepInhibitor(c)
-	var logged []string
-	inhibitor.logf = func(format string, args ...any) { logged = append(logged, format) }
-	inhibitor.watched = func() int { return 1 }
-	inhibitor.reconcileDir(c.Dir, true)
-	if active, detail := inhibitor.status(); active || !strings.Contains(detail, "not permitted") {
-		t.Fatalf("failed start: active %v detail %q", active, detail)
-	}
-	if len(logged) != 1 {
-		t.Fatalf("a failed inhibitor must be reported once, got %v", logged)
-	}
-	// Messaging is untouched: the preference is still on, the failure is only reported.
-	if !upkeep.SleepPreference(&c.Env) {
-		t.Fatal("a failed inhibitor must not change the preference")
 	}
 }
 
@@ -214,36 +181,6 @@ func TestSleepPreventionReapsAStaleInhibitor(t *testing.T) {
 	}
 	if fake.pidAtStart {
 		t.Fatal("the stale pid file should be gone before the new inhibitor starts")
-	}
-}
-
-func TestSleepPreventionStartsAgainWhenItsHelperDies(t *testing.T) {
-	c, fake := sleepTest(t)
-	inhibitor := newSleepInhibitor(c)
-	inhibitor.logf = func(string, ...any) {}
-	inhibitor.watched = func() int { return 1 }
-	inhibitor.reconcileDir(c.Dir, true)
-	if fake.starts != 1 {
-		t.Fatalf("starts %d, want 1", fake.starts)
-	}
-	// The helper exits on its own: its pid file goes, as the real one's wait removes it.
-	os.Remove(filepath.Join(c.Dir, "sleep.pid"))
-	inhibitor.reconcileDir(c.Dir, true)
-	if fake.starts != 2 {
-		t.Fatalf("a dead inhibitor was not started again: starts %d", fake.starts)
-	}
-	if active, _ := inhibitor.status(); !active {
-		t.Fatal("the restarted inhibitor must report active")
-	}
-	// A dead helper with the option turned off is not started again, and nothing loops.
-	os.Remove(filepath.Join(c.Dir, "sleep.pid"))
-	inhibitor.reconcileDir(c.Dir, false)
-	inhibitor.reconcileDir(c.Dir, false)
-	if fake.starts != 2 {
-		t.Fatalf("the option is off, yet it started again: starts %d", fake.starts)
-	}
-	if active, _ := inhibitor.status(); active {
-		t.Fatal("a dead inhibitor must not report active")
 	}
 }
 

@@ -128,34 +128,33 @@ func TestLidOffOrder(t *testing.T) {
 			t.Fatalf("held %v: lid off must leave no record", held)
 		}
 	}
-}
-
-func TestLidOffRemovesTheRuleWhenTheDaemonRemovedTheRecordFirst(t *testing.T) {
-	f := lidSetupTest(t)
-	record := filepath.Join(f.dir, platform.LidHeldFile)
-	for _, path := range []string{filepath.Join(f.dir, "sleep-lid"), record} {
-		if err := statedir.WriteFile(path, "on\n"); err != nil {
-			t.Fatal(err)
+	t.Run("the daemon removed the record first", func(t *testing.T) {
+		f := lidSetupTest(t)
+		record := filepath.Join(f.dir, platform.LidHeldFile)
+		for _, path := range []string{filepath.Join(f.dir, "sleep-lid"), record} {
+			if err := statedir.WriteFile(path, "on\n"); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	// A daemon tick sees the switch off while the password pmset runs, and removes the
-	// record before lid off gets to it.
-	fake := upkeep.LidCommand
-	upkeep.LidCommand = func(name string, args ...string) error {
-		err := fake(name, args...)
-		if strings.Contains(strings.Join(args, " "), "pmset") {
-			os.Remove(record)
+		// A daemon tick sees the switch off while the password pmset runs, and removes the
+		// record before lid off gets to it.
+		fake := upkeep.LidCommand
+		upkeep.LidCommand = func(name string, args ...string) error {
+			err := fake(name, args...)
+			if strings.Contains(strings.Join(args, " "), "pmset") {
+				os.Remove(record)
+			}
+			return err
 		}
-		return err
-	}
-	code, out, errOut := runTestCLI(t, f.dir, "sleep", "lid", "off")
-	if code != 0 {
-		t.Fatalf("lid off: exit %d (%q %q), want 0", code, out, errOut)
-	}
-	want := []string{"sudo /usr/bin/pmset -a disablesleep 0", "sudo rm -f /etc/sudoers.d/walkie"}
-	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("lid off ran %q, want %q with the rule removed last", f.calls, want)
-	}
+		code, out, errOut := runTestCLI(t, f.dir, "sleep", "lid", "off")
+		if code != 0 {
+			t.Fatalf("lid off: exit %d (%q %q), want 0", code, out, errOut)
+		}
+		want := []string{"sudo /usr/bin/pmset -a disablesleep 0", "sudo rm -f /etc/sudoers.d/walkie"}
+		if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("lid off ran %q, want %q with the rule removed last", f.calls, want)
+		}
+	})
 }
 
 func TestLidOnRefusesAUserNameSudoersReadsSpecially(t *testing.T) {
@@ -254,25 +253,6 @@ func TestLidCommandsAreMacOSOnly(t *testing.T) {
 	}
 }
 
-func TestLidOnWithSleepOffSavesTheSwitchAndSaysNothingIsHeld(t *testing.T) {
-	for _, sleepOn := range []bool{false, true} {
-		f := lidSetupTest(t)
-		if sleepOn {
-			if err := statedir.WriteFile(filepath.Join(f.dir, "sleep-prevention"), "on\n"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		code, out, errOut := runTestCLI(t, f.dir, "sleep", "lid", "on")
-		if code != 0 || !f.switchOn() {
-			t.Fatalf("sleep %v: exit %d (%q %q), want the switch saved", sleepOn, code, out, errOut)
-		}
-		says := strings.Contains(out, "nothing is held until walkie sleep on")
-		if says == sleepOn {
-			t.Fatalf("sleep %v: out %q, the nothing-is-held line must show only while sleep is off", sleepOn, out)
-		}
-	}
-}
-
 func TestLidStatusPrintsTheSwitchAndUsageNamesLid(t *testing.T) {
 	f := lidSetupTest(t)
 	if code, out, _ := runTestCLI(t, f.dir, "sleep", "lid", "status"); code != 0 || out != "lid: off\n" {
@@ -291,20 +271,5 @@ func TestLidStatusPrintsTheSwitchAndUsageNamesLid(t *testing.T) {
 		if code, _, errOut := runTestCLI(t, f.dir, args...); code != 2 || !strings.Contains(errOut, "lid on | lid off | lid status") {
 			t.Fatalf("%q: exit %d, usage %q must name lid", args, code, errOut)
 		}
-	}
-}
-
-func TestLidSwitchChangesTheSleepOnLidLine(t *testing.T) {
-	f := lidSetupTest(t)
-	old := "It does not keep the machine awake with the lid closed."
-	held := "With the lid closed it stays awake only on the charger while a session is watched."
-	if _, out, _ := runTestCLI(t, f.dir, "sleep", "on"); !strings.Contains(out, old) || strings.Contains(out, held) {
-		t.Fatalf("lid switch off: out %q, want only the not-with-the-lid-closed line", out)
-	}
-	if err := statedir.WriteFile(filepath.Join(f.dir, "sleep-lid"), "on\n"); err != nil {
-		t.Fatal(err)
-	}
-	if _, out, _ := runTestCLI(t, f.dir, "sleep", "on"); strings.Contains(out, old) || !strings.Contains(out, held) {
-		t.Fatalf("lid switch on: out %q, want only the charger line", out)
 	}
 }

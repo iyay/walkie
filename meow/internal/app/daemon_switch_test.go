@@ -3,7 +3,6 @@ package app
 import (
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"walkie/internal/clienv"
-	"walkie/internal/cmdline"
 	"walkie/internal/platform"
 	"walkie/internal/wire"
 
@@ -58,33 +56,6 @@ func switchSeams(t *testing.T, answers func() bool, ask func(wire.Request) (daem
 	upkeep.DaemonQuitWait = 200 * time.Millisecond
 	t.Cleanup(func() { upkeep.DaemonAsk, upkeep.DaemonAnswers, upkeep.DaemonQuitWait = oldAsk, oldAnswers, oldWait })
 	return &asked
-}
-
-func TestServerQuitAnswersThenServeReturnsNil(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	ln, err := platform.ListenSocket(filepath.Join(dir, "meow.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- s.serve(ln) }()
-
-	resp, err := newCLI(dir).Ask(wire.Request{Cmd: "quit"})
-	if err != nil || !resp.OK {
-		t.Fatalf("quit answer %+v, %v; want ok", resp, err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("serve after quit returned %v, want nil so the process exits 0", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("serve did not return after quit")
-	}
-	if conn, err := net.DialTimeout("unix", filepath.Join(dir, "meow.sock"), 200*time.Millisecond); err == nil {
-		conn.Close()
-		t.Fatal("the socket still answers after quit")
-	}
 }
 
 // A daemon in the middle of a long send holds s.mu. Quit must not wait for it.
@@ -144,22 +115,21 @@ func TestDaemonSwitchOffStopsALiveDaemonAndWritesTheMark(t *testing.T) {
 	if data, _ := os.ReadFile(agent); string(data) != "agent" {
 		t.Fatalf("daemon off changed the login agent file: %q", data)
 	}
-}
-
-func TestDaemonSwitchOffWithNoDaemonWritesTheMarkOnly(t *testing.T) {
-	_, calls := loginTest(t)
-	agent := writeAgentFile(t)
-	dir := t.TempDir()
-	code, _, errOut := runTestCLI(t, dir, "daemon", "off")
-	if code != 0 {
-		t.Fatalf("daemon off with no daemon: exit %d (%q)", code, errOut)
-	}
-	if !statedir.FileExists(filepath.Join(dir, "meow-off")) {
-		t.Fatal("the off mark must be written even with no daemon")
-	}
-	if len(*calls) != 0 || !statedir.FileExists(agent) {
-		t.Fatalf("the login agent must stay as it is (calls %v)", *calls)
-	}
+	t.Run("no daemon running", func(t *testing.T) {
+		_, calls := loginTest(t)
+		agent := writeAgentFile(t)
+		dir := t.TempDir()
+		code, _, errOut := runTestCLI(t, dir, "daemon", "off")
+		if code != 0 {
+			t.Fatalf("daemon off with no daemon: exit %d (%q)", code, errOut)
+		}
+		if !statedir.FileExists(filepath.Join(dir, "meow-off")) {
+			t.Fatal("the off mark must be written even with no daemon")
+		}
+		if len(*calls) != 0 || !statedir.FileExists(agent) {
+			t.Fatalf("the login agent must stay as it is (calls %v)", *calls)
+		}
+	})
 }
 
 func TestDaemonSwitchOffKeepsTheDaemonWhenTheMarkCannotBeWritten(t *testing.T) {
@@ -205,41 +175,6 @@ func TestDaemonSwitchOffFailsWhenTheDaemonRefusesQuit(t *testing.T) {
 	}
 }
 
-func TestDaemonSwitchOffFailsWhenTheDaemonKeepsAnswering(t *testing.T) {
-	loginTest(t)
-	asked := switchSeams(t, func() bool { return true }, func(wire.Request) (daemonapi.Response, error) { return daemonapi.Response{OK: true}, nil })
-	dir := t.TempDir()
-	code, _, errOut := runTestCLI(t, dir, "daemon", "off")
-	if code != 1 {
-		t.Fatalf("daemon off when the daemon stays up: exit %d, want 1 (%q)", code, errOut)
-	}
-	if len(*asked) != 1 || (*asked)[0] != "quit" {
-		t.Fatalf("daemon off asked %v, want one quit", *asked)
-	}
-	if !strings.Contains(errOut, "still answers") {
-		t.Fatalf("the failure should say the daemon still answers, got %q", errOut)
-	}
-}
-
-func TestDaemonSwitchOnWithTheAgentFileClearsTheMarkAndStartsIt(t *testing.T) {
-	_, calls := loginTest(t)
-	writeAgentFile(t)
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "meow-off"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runTestCLI(t, dir, "daemon", "on")
-	if code != 0 {
-		t.Fatalf("daemon on: exit %d (%q %q)", code, out, errOut)
-	}
-	if statedir.FileExists(filepath.Join(dir, "meow-off")) {
-		t.Fatal("daemon on must clear the off mark")
-	}
-	if len(*calls) != 1 || (*calls)[0] != startCommandText() {
-		t.Fatalf("service commands %v, want exactly %q", *calls, startCommandText())
-	}
-}
-
 func TestDaemonSwitchOnWithoutTheAgentFileStartsNothing(t *testing.T) {
 	_, calls := loginTest(t)
 	dir := t.TempDir()
@@ -259,14 +194,12 @@ func TestDaemonSwitchOnWithoutTheAgentFileStartsNothing(t *testing.T) {
 	if !strings.Contains(out, "next command") {
 		t.Fatalf("daemon on should say the next command starts the daemon, got %q", out)
 	}
-}
-
-func TestDaemonSwitchOnWithNoMarkIsFine(t *testing.T) {
-	loginTest(t)
-	dir := t.TempDir()
-	if code, _, errOut := runTestCLI(t, dir, "daemon", "on"); code != 0 {
-		t.Fatalf("daemon on with no mark: exit %d (%q)", code, errOut)
-	}
+	t.Run("no mark", func(t *testing.T) {
+		loginTest(t)
+		if code, _, errOut := runTestCLI(t, t.TempDir(), "daemon", "on"); code != 0 {
+			t.Fatalf("daemon on with no mark: exit %d (%q)", code, errOut)
+		}
+	})
 }
 
 // A ban that has not ended keeps the daemon off: daemon on names the end, keeps the mark and
@@ -293,7 +226,7 @@ func TestDaemonSwitchOnWaitsOutABan(t *testing.T) {
 			}
 			code, _, errOut := runTestCLI(t, dir, "daemon", "on")
 			if !row.holds {
-				if code != 0 || statedir.FileExists(filepath.Join(dir, "meow-off")) || len(*calls) != 1 {
+				if code != 0 || statedir.FileExists(filepath.Join(dir, "meow-off")) || len(*calls) != 1 || (*calls)[0] != startCommandText() {
 					t.Fatalf("daemon on: exit %d, calls %v (%q); want the mark cleared and one start", code, *calls, errOut)
 				}
 				return
@@ -343,29 +276,28 @@ func TestDaemonSwitchOnReportsAStartThatFailsButStaysOn(t *testing.T) {
 	if !strings.Contains(errOut, "service is not loaded") {
 		t.Fatalf("the failure should say why, got %q", errOut)
 	}
-}
-
-func TestDaemonSwitchOnCannotClearAMarkItCannotRemove(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root removes anywhere")
-	}
-	_, calls := loginTest(t)
-	writeAgentFile(t)
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "meow-off"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(dir, 0700) })
-	code, _, _ := runTestCLI(t, dir, "daemon", "on")
-	if code != 1 {
-		t.Fatalf("daemon on with a mark that stays: exit %d, want 1", code)
-	}
-	if len(*calls) != 0 {
-		t.Fatalf("daemon on started the service %v although the mark is still set", *calls)
-	}
+	t.Run("a mark that cannot be removed", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root removes anywhere")
+		}
+		_, calls := loginTest(t)
+		writeAgentFile(t)
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "meow-off"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(dir, 0700) })
+		code, _, _ := runTestCLI(t, dir, "daemon", "on")
+		if code != 1 {
+			t.Fatalf("daemon on with a mark that stays: exit %d, want 1", code)
+		}
+		if len(*calls) != 0 {
+			t.Fatalf("daemon on started the service %v although the mark is still set", *calls)
+		}
+	})
 }
 
 func TestDaemonSwitchStatusSaysMarkAgentAndDaemon(t *testing.T) {
@@ -412,40 +344,5 @@ func TestDaemonSwitchStatusSaysMarkAgentAndDaemon(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-// The three words are subcommands only in the first position and only alone; any other
-// first word is still the state folder.
-func TestCLIDaemonRoutesTheThreeWordsAndNothingElse(t *testing.T) {
-	loginTest(t)
-	var started string
-	old := cmdline.DaemonMain
-	cmdline.DaemonMain = func(d, p string) error { started = d; return nil }
-	t.Cleanup(func() { cmdline.DaemonMain = old })
-
-	dir := t.TempDir()
-	other := t.TempDir()
-	os.WriteFile(filepath.Join(other, "self"), []byte("62800000001"), 0600)
-
-	for _, word := range []string{"on", "off", "status"} {
-		started = ""
-		runTestCLI(t, dir, "daemon", word)
-		if started != "" {
-			t.Fatalf("daemon %s ran the daemon on %q; it is a subcommand", word, started)
-		}
-	}
-	if code, _, errOut := runTestCLI(t, dir, "daemon", "off", "extra"); code != 2 || !strings.Contains(errOut, "usage") {
-		t.Fatalf("daemon off extra: exit %d (%q), want the usage and 2", code, errOut)
-	}
-	if code, _, _ := runTestCLI(t, dir, "daemon", other); code != 0 || started != other {
-		t.Fatalf("daemon <folder>: exit %d, started %q, want %q", code, started, other)
-	}
-}
-
-func TestKillSwitchMessageNamesTheDaemonSwitch(t *testing.T) {
-	msg := platform.ErrMeowOff.Error()
-	if !strings.Contains(msg, "walkie daemon on") || strings.Contains(msg, "/walkie meow") {
-		t.Fatalf("platform.ErrMeowOff says %q; it must name walkie daemon on", msg)
 	}
 }

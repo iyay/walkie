@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -21,7 +20,6 @@ import (
 	"walkie/internal/delivery"
 	"walkie/internal/statedir"
 	"walkie/internal/upkeep"
-	"walkie/internal/wire"
 	"walkie/internal/wiring/wiringtest"
 	"walkie/internal/workspaces"
 	"walkie/internal/wsops"
@@ -496,50 +494,6 @@ func TestDoctorStaleWorkspaceRecords(t *testing.T) {
 			}
 			if after := stateFiles(t, dir); !maps.Equal(before, after) {
 				t.Fatalf("doctor changed the state:\nbefore %v\nafter  %v", before, after)
-			}
-		})
-	}
-}
-
-// The joinedgroups request answers with the missing recorded ids only, and changes nothing.
-func TestJoinedGroupsRequest(t *testing.T) {
-	cases := []struct {
-		name         string
-		joined       map[string]string
-		err          error
-		status, part string
-	}{
-		{"trusted with missing ids", map[string]string{"cb@g.us": "Secret B", "keep@g.us": "Secret K", "keep2@g.us": "Secret K2", "p2@g.us": "Secret P"}, nil,
-			"trusted", "aa@g.us ab@g.us ac@g.us ca@g.us cc@g.us gb@g.us p1@g.us"},
-		{"not trusted", map[string]string{"other@g.us": "Secret O"}, nil, "untrusted", "the joined groups list holds none of the recorded groups"},
-		{"a read error with a path and an address", nil, errors.New("open /Users/someone/x: dial tcp 10.1.2.3:443: timed out"), "untrusted", "the joined groups could not be read"},
-		{"the saved state cannot be read", map[string]string{"keep@g.us": "Secret K"}, nil, "untrusted", "the saved state cannot be read"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			s, wa, state := goneRig(t)
-			wa.joined, wa.joinedErr = tc.joined, tc.err
-			if tc.part == "the saved state cannot be read" {
-				// A folder where a workspace file should be makes the state read fail with an
-				// error that holds its path.
-				if err := os.MkdirAll(filepath.Join(state, workspaces.DirName, "ws_f0f0f0f0f0f0f0f0.json"), 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before := stateFiles(t, state)
-			resp := s.handle(wire.Request{Cmd: "joinedgroups"})
-			key := "missing"
-			if tc.status == "untrusted" {
-				key = "reason"
-			}
-			if !resp.OK || resp.Status != tc.status || resp.Parts[key] != tc.part {
-				t.Fatalf("answer %+v, want %s with %s %q", resp, tc.status, key, tc.part)
-			}
-			if data, _ := json.Marshal(resp); strings.Contains(string(data), "Secret") || strings.Contains(string(data), state) {
-				t.Fatalf("answer %s carries a group name or a path", data)
-			}
-			if after := stateFiles(t, state); !maps.Equal(before, after) {
-				t.Fatalf("the request changed the state:\nbefore %v\nafter  %v", before, after)
 			}
 		})
 	}

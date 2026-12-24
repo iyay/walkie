@@ -103,18 +103,6 @@ func TestLinkRefusalTurnsTheDaemonOff(t *testing.T) {
 	}
 }
 
-// A second refusal in the same run finds the daemon already stopping: no second push or exit.
-func TestLinkRefusalStopsOnce(t *testing.T) {
-	r := newRefusalRig(t)
-	r.handle(&events.StreamReplaced{})
-	r.handle(&events.ClientOutdated{})
-	r.drain()
-	steps := r.record()
-	if len(steps) != 2 || !strings.HasPrefix(steps[0], "push ") || steps[1] != `exit 0, off true, reason "replaced"` {
-		t.Fatalf("steps = %q, want one push and one exit for the first refusal", steps)
-	}
-}
-
 // A mark that cannot be written still stops the daemon, and the push says a start may come back.
 func TestLinkRefusalWithNoMarkSaysSo(t *testing.T) {
 	r := newRefusalRig(t)

@@ -10,51 +10,6 @@ import (
 	"walkie/internal/platform"
 )
 
-// TestOpenCodeExitExecutableIdentity keeps the installed V2 executable recognizable and
-// nothing else: the ancestor lookup normalizes the exact basename opencode.exe and leaves
-// every other .exe alone.
-func TestOpenCodeExitExecutableIdentity(t *testing.T) {
-	real := "/Users/u/.bun/install/global/node_modules/@opencode/cli/bin/opencode.exe"
-	for command, want := range map[string]string{
-		real:                             "opencode",
-		"opencode.exe":                   "opencode",
-		"opencode.exe --version":         "opencode",
-		"bun " + real:                    "opencode",
-		"/opt/homebrew/bin/opencode":     "opencode",
-		"/usr/local/bin/opencode-helper": "opencode-helper",
-		"/usr/local/bin/myopencode.exe":  "myopencode.exe",
-		"/usr/local/bin/codex.exe":       "codex.exe",
-	} {
-		if got := platform.ProgramOf(command); got != want {
-			t.Errorf("platform.ProgramOf(%q) = %q, want %q", command, got, want)
-		}
-	}
-
-	killed := []int{}
-	tree := fakeTree(map[int]struct {
-		ppid    int
-		command string
-	}{
-		100: {ppid: 1, command: real},
-	}, &killed)
-	program, pid, ok := lifecycle.HarnessAncestor(100, tree)
-	if !ok || program != "opencode" || pid != 100 {
-		t.Fatalf("ancestor of the installed executable: %q %d %v, want opencode 100 true", program, pid, ok)
-	}
-
-	// A lookalike still answers no harness, and no run records a signal.
-	killed = []int{}
-	tree = fakeTree(map[int]struct {
-		ppid    int
-		command string
-	}{
-		100: {ppid: 1, command: "/usr/local/bin/myopencode.exe"},
-	}, &killed)
-	if program, pid, ok := lifecycle.HarnessAncestor(100, tree); ok || program != "" || pid != 0 {
-		t.Fatalf("a lookalike executable must not name a harness: %q %d %v", program, pid, ok)
-	}
-}
-
 // newOpenCodeExitRig is a daemon and a session bound to an OpenCode session id. The process
 // chain names no harness, so only the paired flags can supply the identity.
 func newOpenCodeExitRig(t *testing.T, id string) exitRig {

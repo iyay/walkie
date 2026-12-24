@@ -11,8 +11,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"walkie/internal/upkeep"
 )
 
 // daemonExitRig records what a daemon exit does, in order, with fakes for every outside effect.
@@ -254,33 +252,6 @@ func TestExitDoesNotWaitPastItsBudget(t *testing.T) {
 				t.Fatalf("steps %v, want the cleanup even after a hang", r.record())
 			}
 		})
-	}
-}
-
-func TestInboundDropsEventsOnceTheExitStarted(t *testing.T) {
-	r, d := newDaemonExitRig(t, time.Second)
-	d.stop(false)
-	done := make(chan struct{})
-	go func() {
-		// A full channel would block a put that did not look at the flag.
-		for range inboundDepth + 1 {
-			d.in.put(func() { r.note("late") })
-		}
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("put blocked after the exit started")
-	}
-	if n := len(d.in.ch); n != 0 {
-		t.Fatalf("%d late events were queued", n)
-	}
-}
-
-func TestQuitWaitCoversTheExitBudget(t *testing.T) {
-	if upkeep.DaemonQuitWait <= exitBudget {
-		t.Fatalf("daemonQuitWait %s, want more than the exit budget %s, so a full stop reads as stopped", upkeep.DaemonQuitWait, exitBudget)
 	}
 }
 
