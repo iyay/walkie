@@ -5,7 +5,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // A push token is a secret between the user and one server. No other server may get it,
@@ -64,6 +66,59 @@ func TestNtfyKeepsTheSavedTokenFromAnotherServer(t *testing.T) {
 	if len(tokens) != 1 || tokens[0] != "" {
 		t.Errorf("the other server got tokens %q, want one push with none", tokens)
 	}
+}
+
+// A server may send a push on to another address. The token goes along only when that is the same
+// server, since whoever runs another one could read it and use it.
+func TestATokenStaysWithItsServerOnARedirect(t *testing.T) {
+	const own = "https://own.example/walkie-abc"
+	cases := []struct {
+		name, from, to string
+		along          bool
+	}{
+		{"another path", own, "https://own.example/moved", true},
+		{"from plain http to https", "http://own.example/walkie-abc", own, true},
+		{"from https to plain http", own, "http://own.example/walkie-abc", false},
+		{"another port", own, "https://own.example:8443/walkie-abc", false},
+		{"a name under the host", own, "https://push.own.example/walkie-abc", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, tc.from, strings.NewReader("hello"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer file-token")
+			network := &redirectOnce{to: tc.to}
+			client := Client(time.Second)
+			client.Transport = network
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if len(network.tokens) != 2 || (network.tokens[1] != "") != tc.along {
+				t.Errorf("the requests carried the tokens %q, want two requests and the token in the second: %v", network.tokens, tc.along)
+			}
+		})
+	}
+}
+
+// redirectOnce stands in for the network. It sends the first request on to an address, takes the
+// next one, and keeps the token of each.
+type redirectOnce struct {
+	to     string
+	tokens []string
+}
+
+func (r *redirectOnce) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.tokens = append(r.tokens, req.Header.Get("Authorization"))
+	answer := httptest.NewRecorder()
+	if len(r.tokens) == 1 {
+		answer.Header().Set("Location", r.to)
+		answer.WriteHeader(http.StatusTemporaryRedirect)
+	}
+	return answer.Result(), nil
 }
 
 // stateFolder makes a state folder that holds these files.

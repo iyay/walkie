@@ -135,6 +135,19 @@ func TestDoctorPush(t *testing.T) {
 			t.Fatalf("lines %q posts %d", lines, p.posts)
 		}
 	})
+	t.Run("the health check takes no token to another port", func(t *testing.T) {
+		_, _, dir := newTestServer(t)
+		other := pushTo(t, dir)
+		own := httptest.NewServer(http.RedirectHandler(other.URL+"/v1/health", http.StatusTemporaryRedirect))
+		t.Cleanup(own.Close)
+		statedir.WriteFile(filepath.Join(dir, "ntfy-url"), own.URL+"\n")
+		statedir.WriteFile(filepath.Join(dir, "ntfy-token"), "file-token\n")
+		_, lines, _ := doctorLines(t, dir)
+		got := other.got()
+		if doctorLine(lines, "ok push: the push server answers") == "" || len(got) != 1 || got[0].token != "" {
+			t.Fatalf("lines %q, the other port got %+v, want one request with no token", lines, got)
+		}
+	})
 	t.Run("--push sends exactly one test push", func(t *testing.T) {
 		_, _, dir := newTestServer(t)
 		p, _ := newPushServer(t, dir, http.StatusOK)

@@ -102,7 +102,7 @@ func pushHealth(server, token string) (int, error) {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := (&http.Client{Timeout: doctorHealthTimeout}).Do(req)
+	resp, err := push.Client(doctorHealthTimeout).Do(req)
 	if err != nil {
 		return 0, err
 	}

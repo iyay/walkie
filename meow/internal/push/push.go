@@ -67,12 +67,19 @@ func Client(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, CheckRedirect: checkRedirect}
 }
 
-// checkRedirect follows a redirect only when the message goes along. After a 301, 302 or 303 a
-// client asks again with GET and no message, and the 200 for that would pass for a sent push.
-// A redirect that is not followed comes back to the caller as the answer, with its own status.
+// checkRedirect follows a redirect only when the message goes along, and lets the token go no
+// further than its own server. After a 301, 302 or 303 a client asks again with GET and no
+// message, and the 200 for that would pass for a sent push. A redirect that is not followed comes
+// back to the caller as the answer, with its own status.
 func checkRedirect(next *http.Request, via []*http.Request) error {
 	if next.Method != via[0].Method || len(via) >= maxRedirects {
 		return http.ErrUseLastResponse
+	}
+	// The token is only for the server it was sent to. Go looks at the host name alone, so it
+	// would hand the token to another port, to a name under the host, and over plain http.
+	own, to := via[0].URL, next.URL
+	if to.Host != own.Host || (own.Scheme == "https" && to.Scheme != "https") {
+		next.Header.Del("Authorization")
 	}
 	return nil
 }
