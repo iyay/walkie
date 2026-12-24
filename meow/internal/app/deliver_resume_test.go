@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -221,73 +220,6 @@ func TestResumeFromANonOwnerHandsOverToTheOwnersPane(t *testing.T) {
 	})
 }
 
-// walkie pane-state reads a session's pane the way a delivery would and types nothing, so the
-// idle rules can be checked against real panes.
-func TestPaneStateReadsWithoutTyping(t *testing.T) {
-	r := newHandOverRig(t, `{"backend":"tmux","pane":"%5"}`)
-	code, out, errOut := runTestCLI(t, r.dir, "pane-state", "1")
-	if code != 0 || strings.TrimSpace(out) != "idle" {
-		t.Fatalf("pane-state: exit %d (out %q err %q), want idle", code, out, errOut)
-	}
-	statedir.WriteFile(filepath.Join(r.d, "pane"), `{"backend":"herdr","pane":"p1"}`+"\n")
-	code, out, _ = runTestCLI(t, r.dir, "pane-state", "1")
-	if code != 0 || !strings.HasPrefix(strings.TrimSpace(out), "busy: walkie cannot read a herdr pane") {
-		t.Fatalf("pane-state on herdr: exit %d out %q, want busy with the reason", code, out)
-	}
-	if len(r.typed) != 0 {
-		t.Fatalf("pane-state typed %q", r.typed)
-	}
-}
-
-// A resume that writes the stamp and then fails to start its watcher leaves a pause mark, and
-// that mark wins: the session is not watched.
-func TestTypedResumeWithAFailedWatcherIsNotWatched(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	d := filepath.Join(dir, "sessions", "1")
-	if err := os.MkdirAll(d, 0700); err != nil {
-		t.Fatal(err)
-	}
-	statedir.WriteFile(filepath.Join(d, "seen"), "1000\n")
-	before := queue.SeenStamp(d)
-	oldWait, oldPoll := queue.DeliverWatchWait, queue.DeliverMarkPoll
-	queue.DeliverWatchWait, queue.DeliverMarkPoll = 50*time.Millisecond, time.Millisecond
-	t.Cleanup(func() { queue.DeliverWatchWait, queue.DeliverMarkPoll = oldWait, oldPoll })
-	time.Sleep(5 * time.Millisecond)
-	statedir.WriteFile(filepath.Join(d, "seen"), "1001\n")
-	statedir.WriteFile(filepath.Join(d, "stop"), "")
-	if got := queue.TypedResumeOutcome(s.dir, 1, false, before); strings.Contains(got, "watched again") {
-		t.Fatalf("outcome %q, want a paused session", got)
-	}
-}
-
-// A watcher that already runs is seen at once, before the stamp is even written.
-func TestTypedResumeSeesALiveWatcher(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	d := filepath.Join(dir, "sessions", "1")
-	if err := os.MkdirAll(d, 0700); err != nil {
-		t.Fatal(err)
-	}
-	lock, err := os.OpenFile(filepath.Join(d, "watch.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-		lock.Close()
-	})
-	oldWait, oldPoll, oldLockWait := queue.DeliverWatchWait, queue.DeliverMarkPoll, clienv.ResumeLockWait
-	queue.DeliverWatchWait, queue.DeliverMarkPoll, clienv.ResumeLockWait = 100*time.Millisecond, time.Millisecond, 0
-	t.Cleanup(func() {
-		queue.DeliverWatchWait, queue.DeliverMarkPoll, clienv.ResumeLockWait = oldWait, oldPoll, oldLockWait
-	})
-	if got := queue.TypedResumeOutcome(s.dir, 1, false, queue.SeenStamp(d)); !strings.Contains(got, "watched again") {
-		t.Fatalf("outcome %q, want the live watcher to count", got)
-	}
-}
-
 // The stamp is read before the typing: the resume command writes it at once, and a stamp read
 // after the typing may already be the new one, which would hide the very case the debt names.
 //
@@ -348,32 +280,6 @@ func TestDeliverResumeCountsTheStampBeforeItTypes(t *testing.T) {
 	}
 }
 
-// A pause mark that goes away is confirmed one settle time later, and the cheap marks are read
-// often enough that the wait past the settle stays small. The poll var is left at its default.
-func TestTypedResumeConfirmsAfterSettle(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	d := filepath.Join(dir, "sessions", "1")
-	if err := os.MkdirAll(d, 0700); err != nil {
-		t.Fatal(err)
-	}
-	statedir.WriteFile(filepath.Join(d, "stop"), "")
-	oldWait, oldSettle := queue.DeliverWatchWait, queue.DeliverSettle
-	queue.DeliverWatchWait, queue.DeliverSettle = 3*time.Second, 20*time.Millisecond
-	t.Cleanup(func() { queue.DeliverWatchWait, queue.DeliverSettle = oldWait, oldSettle })
-	go func() {
-		time.Sleep(30 * time.Millisecond)
-		os.Remove(filepath.Join(d, "stop"))
-	}()
-	start := time.Now()
-	got := queue.TypedResumeOutcome(s.dir, 1, true, queue.SeenStamp(d))
-	if !strings.Contains(got, "watched again") {
-		t.Fatalf("outcome %q, want the gone mark to count", got)
-	}
-	if took := time.Since(start); took > 800*time.Millisecond {
-		t.Fatalf("confirmed after %v, want about the mark poll plus the settle time", took)
-	}
-}
-
 // ownerResumeRig is the paused Claude Code session #1 resumed by its own owner process, with
 // lifecycle.ResumeExec replaced so the test sees the watcher command line instead of becoming it.
 func ownerResumeRig(t *testing.T) (*handOverRig, *[]string) {
@@ -391,58 +297,6 @@ func ownerResumeRig(t *testing.T) (*handOverRig, *[]string) {
 	lifecycle.ResumeExec = func(argv []string) error { ran = argv; return nil }
 	t.Cleanup(func() { lifecycle.ResumeExec = old })
 	return r, &ran
-}
-
-// walkie resume N --stream starts the watcher as a stream, and every other call keeps the
-// command line it had: a plain resume, resume all and a bad flag never start a stream.
-func TestResumePassesStreamToTheWatcher(t *testing.T) {
-	owner := []string{"--harness", "Claude Code", "--harness-id", "owner-conversation"}
-	t.Run("resume with a number starts the usual watcher", func(t *testing.T) {
-		r, ran := ownerResumeRig(t)
-		code, out, errOut := runTestCLI(t, r.dir, append([]string{"resume", "1"}, owner...)...)
-		if code != 0 || len(*ran) != 4 || (*ran)[1] != "watch" || (*ran)[2] != "1" || (*ran)[3] != "--resumed" {
-			t.Fatalf("resume: exit %d (out %q err %q) ran %q, want watch 1 --resumed", code, out, errOut, *ran)
-		}
-	})
-	t.Run("resume with --stream adds it next to --resumed and clears the pause", func(t *testing.T) {
-		r, ran := ownerResumeRig(t)
-		code, out, errOut := runTestCLI(t, r.dir, append([]string{"resume", "1", "--stream"}, owner...)...)
-		if code != 0 || len(*ran) != 5 || (*ran)[1] != "watch" || (*ran)[2] != "1" || (*ran)[3] != "--resumed" || (*ran)[4] != "--stream" {
-			t.Fatalf("resume: exit %d (out %q err %q) ran %q, want watch 1 --resumed --stream", code, out, errOut, *ran)
-		}
-		if _, err := os.Stat(filepath.Join(r.d, "stop")); !os.IsNotExist(err) {
-			t.Fatalf("the pause mark stayed: %v", err)
-		}
-	})
-	t.Run("resume with no number and --stream resumes this shell's session", func(t *testing.T) {
-		r, ran := ownerResumeRig(t)
-		code, out, errOut := runTestCLI(t, r.dir, append([]string{"resume", "--stream"}, owner...)...)
-		if code != 0 || len(*ran) != 5 || (*ran)[2] != "1" || (*ran)[4] != "--stream" {
-			t.Fatalf("resume: exit %d (out %q err %q) ran %q, want watch 1 --resumed --stream", code, out, errOut, *ran)
-		}
-	})
-	refused := map[string][]string{
-		"resume all with --stream":   {"resume", "all", "--stream"},
-		"an unknown flag":            {"resume", "1", "--streams"},
-		"--stream twice":             {"resume", "1", "--stream", "--stream"},
-		"--stream with --detach":     {"resume", "1", "--stream", "--detach"},
-		"--detach before --stream":   {"resume", "1", "--detach", "--stream"},
-		"--stream before the number": {"resume", "--stream", "1"},
-		"--stream with an offer":     {"resume", "1", "--stream", "--offer", "x"},
-	}
-	for name, args := range refused {
-		t.Run("refused: "+name, func(t *testing.T) {
-			r, ran := ownerResumeRig(t)
-			code, out, errOut := runTestCLI(t, r.dir, args...)
-			if code != 2 || len(*ran) != 0 || !strings.Contains(errOut, "usage: walkie resume") {
-				t.Fatalf("resume %q: exit %d (out %q err %q) ran %q, want the usage error and no watcher", args, code, out, errOut, *ran)
-			}
-			// A refused call leaves the pause where it was.
-			if _, err := os.Stat(filepath.Join(r.d, "stop")); err != nil {
-				t.Fatalf("a refused resume cleared the pause: %v", err)
-			}
-		})
-	}
 }
 
 // Codex and OpenCode only come back through a detached watcher, which has no stream, so

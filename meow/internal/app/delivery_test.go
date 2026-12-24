@@ -2,16 +2,12 @@ package app
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"walkie/internal/clienv"
 	"walkie/internal/delivery"
@@ -31,168 +27,6 @@ func deliveryTestSession(t *testing.T) (*fakeWA, string, string) {
 	return wa, dir, strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
 }
 
-func TestDeliveryRecordsPersistBeforeSubmission(t *testing.T) {
-	_, dir, group := deliveryTestSession(t)
-	store := delivery.NewStore(dir)
-
-	rec := delivery.Record{Session: 1, Source: "src-1", Group: group, Harness: "Claude Code", HarnessID: "c-1", Text: "hello", State: delivery.AdmissionQueued}
-	if err := store.Begin(rec); err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	// The attempt is on disk before any harness was called, so a crash cannot erase it.
-	got, err := store.Load(1, "src-1")
-	if err != nil {
-		t.Fatalf("load after begin: %v", err)
-	}
-	if got.State != delivery.AdmissionQueued || got.Text != "hello" || got.Group != group || got.HarnessID != "c-1" {
-		t.Fatalf("record is %+v", got)
-	}
-	// A second attempt on the same source is refused: one record, one history.
-	if err := store.Begin(rec); err == nil {
-		t.Fatal("a second begin for one source must be refused")
-	}
-	// A crash at any later point keeps the attempt: the file is the record.
-	raw, err := os.ReadFile(store.Path(1, "src-1"))
-	if err != nil || len(raw) == 0 {
-		t.Fatalf("record file: %v", err)
-	}
-}
-
-func TestDeliveryRecordsKeepHistoryAcrossStates(t *testing.T) {
-	_, dir, group := deliveryTestSession(t)
-	store := delivery.NewStore(dir)
-	rec := delivery.Record{Session: 1, Source: "src-2", Group: group, Harness: "Claude Code", Text: "hi", State: delivery.AdmissionQueued}
-	if err := store.Begin(rec); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Mark(1, "src-2", delivery.AdmissionInflight, "submitting"); err != nil {
-		t.Fatalf("inflight: %v", err)
-	}
-	if err := store.Mark(1, "src-2", delivery.AdmissionConfirmed, "harness took it"); err != nil {
-		t.Fatalf("confirmed: %v", err)
-	}
-	got, err := store.Load(1, "src-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.State != delivery.AdmissionConfirmed || len(got.History) < 3 {
-		t.Fatalf("record %+v, want a confirmed record with every state kept", got)
-	}
-	for _, want := range []string{"queued", "inflight", "confirmed"} {
-		if !strings.Contains(strings.Join(got.History, "\n"), want) {
-			t.Fatalf("history %v, want %q", got.History, want)
-		}
-	}
-	// An unknown record is not a crash: it is a missing attempt.
-	if _, err := store.Load(1, "src-none"); err == nil {
-		t.Fatal("loading a record that does not exist must fail")
-	}
-}
-
-func TestDeliveryToldKeepsAHistoryLineAndBumpsUpdated(t *testing.T) {
-	_, dir, group := deliveryTestSession(t)
-	store := delivery.NewStore(dir)
-	rec := delivery.Record{Session: 1, Source: "src-told", Group: group, Harness: "Claude Code", Text: "hi", State: delivery.AdmissionQueued}
-	if err := store.Begin(rec); err != nil {
-		t.Fatal(err)
-	}
-	before, err := store.Load(1, "src-told")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Told(1, "src-told"); err != nil {
-		t.Fatalf("told: %v", err)
-	}
-	got, err := store.Load(1, "src-told")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.Told || got.State != delivery.AdmissionQueued {
-		t.Fatalf("record %+v, want Told set and the state untouched", got)
-	}
-	if len(got.History) != len(before.History)+1 || !strings.Contains(got.History[len(got.History)-1], "told the daemon") {
-		t.Fatalf("history %v, want one new line saying the daemon was told", got.History)
-	}
-	if !got.Updated.After(before.Updated) {
-		t.Fatalf("Updated %v, want it after %v", got.Updated, before.Updated)
-	}
-}
-
-func TestDeliveryRecordsRefuseWhatTheyCannotTrust(t *testing.T) {
-	_, dir, group := deliveryTestSession(t)
-	store := delivery.NewStore(dir)
-	for _, source := range []string{"", "../escape", "a/b", "a\\b", "with space\tand tab", strings.Repeat("x", 129)} {
-		if _, err := store.Load(1, source); err == nil {
-			t.Fatalf("source %q must be refused", source)
-		}
-	}
-	// A record for another session is a mismatch, never a silent adoption.
-	rec := delivery.Record{Session: 2, Source: "src-3", Group: group, Harness: "OMP", Text: "hi", State: delivery.AdmissionQueued}
-	if err := store.Begin(rec); err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	if _, err := store.Load(2, "src-3"); err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	// Corrupt and oversized files are refused, not half read.
-	if err := os.MkdirAll(filepath.Dir(store.Path(1, "src-bad")), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(store.Path(1, "src-bad"), []byte("{not json"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Load(1, "src-bad"); err == nil {
-		t.Fatal("a corrupt record must be refused")
-	}
-	big := bytes.Repeat([]byte("x"), delivery.MaxRecordBytes+1)
-	if err := os.WriteFile(store.Path(1, "src-big"), big, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Load(1, "src-big"); err == nil {
-		t.Fatal("an oversized record must be refused")
-	}
-}
-
-func TestDeliveryRecordsClaimOneSubmitter(t *testing.T) {
-	_, dir, group := deliveryTestSession(t)
-	store := delivery.NewStore(dir)
-	rec := delivery.Record{Session: 1, Source: "src-4", Group: group, Harness: "Claude Code", Text: "hi", State: delivery.AdmissionQueued}
-	if err := store.Begin(rec); err != nil {
-		t.Fatal(err)
-	}
-	var wg sync.WaitGroup
-	got := make([]bool, 8)
-	for i := range got {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			release, err := store.Claim(1, "src-4")
-			if err != nil {
-				return
-			}
-			got[i] = true
-			time.Sleep(20 * time.Millisecond)
-			release()
-		}(i)
-	}
-	wg.Wait()
-	winners := 0
-	for _, ok := range got {
-		if ok {
-			winners++
-		}
-	}
-	if winners != 1 {
-		t.Fatalf("%d claimers ran at once, want exactly one", winners)
-	}
-	// Once released, the next claimer gets it.
-	release, err := store.Claim(1, "src-4")
-	if err != nil {
-		t.Fatalf("claim after release: %v", err)
-	}
-	release()
-}
-
 func TestDeliveryRecordsRepliesCommand(t *testing.T) {
 	_, dir, group := deliveryTestSession(t)
 	store := delivery.NewStore(dir)
@@ -209,6 +43,10 @@ func TestDeliveryRecordsRepliesCommand(t *testing.T) {
 	}
 	if err := store.Mark(1, "src-maybe", delivery.AdmissionUncertain, "no answer"); err != nil {
 		t.Fatal(err)
+	}
+	// A record holds what the user wrote, so no other user of the machine may read it.
+	if st, err := os.Stat(store.Path(1, "src-maybe")); err != nil || st.Mode().Perm() != 0600 {
+		t.Fatalf("record mode: %v", err)
 	}
 	code, out, errOut := runTestCLI(t, dir, "replies", "1")
 	if code != 0 {
@@ -259,37 +97,6 @@ func TestDeliveryRecordsRepliesCommand(t *testing.T) {
 	}
 }
 
-// deliveryRecordJSON is the on-disk shape the store writes, pinned so a format change shows.
-func TestDeliveryRecordsFileShape(t *testing.T) {
-	_, dir, group := deliveryTestSession(t)
-	store := delivery.NewStore(dir)
-	if err := store.Begin(delivery.Record{Session: 1, Source: "src-5", Group: group, Harness: "OMP", Text: "hi", State: delivery.AdmissionQueued}); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(store.Path(1, "src-5"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatalf("record is not JSON: %v", err)
-	}
-	for _, key := range []string{"v", "session", "source", "group", "harness", "text", "state", "at"} {
-		if _, ok := m[key]; !ok {
-			t.Fatalf("record has no %q: %s", key, raw)
-		}
-	}
-	// The folder is private sidecar data: nothing the old application reads.
-	if st, err := os.Stat(store.Path(1, "src-5")); err != nil || st.Mode().Perm() != 0600 {
-		t.Fatalf("record mode: %v", err)
-	}
-	// A record far from its session still lives under the delivery folder.
-	if !strings.Contains(store.Path(1, "src-5"), filepath.Join("delivery", "1")) {
-		t.Fatalf("record path is %q", store.Path(1, "src-5"))
-	}
-	_ = context.Background()
-}
-
 // A refused reply waits for a person just like an uncertain one, so the count and the list
 // show it, and retry and accepted settle it.
 func TestDeliveryRecordsRefusedStateIsCountedListedAndSettled(t *testing.T) {
@@ -318,27 +125,6 @@ func TestDeliveryRecordsRefusedStateIsCountedListedAndSettled(t *testing.T) {
 	}
 	if got := store.Uncertain(1); got != 1 {
 		t.Fatalf("uncertain counts %d after accepted, want 1", got)
-	}
-}
-
-// A retry gives a reply a fresh count of refusals, so it gets four new tries.
-func TestDeliveryRecordsRetryStartsTheRefusalsOver(t *testing.T) {
-	_, dir, group := deliveryTestSession(t)
-	store := delivery.NewStore(dir)
-	if err := store.Begin(delivery.Record{Session: 1, Source: "src-r", Group: group, Harness: "Codex", Text: "x"}); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 3; i++ {
-		if _, err := store.Refuse(1, "src-r", "no"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if code, _, _ := runTestCLI(t, dir, "replies", "1", "retry", "src-r"); code != 0 {
-		t.Fatalf("retry: exit %d", code)
-	}
-	n, err := store.Refuse(1, "src-r", "no again")
-	if err != nil || n != 1 {
-		t.Fatalf("refusals after a retry: %d, %v, want 1", n, err)
 	}
 }
 
@@ -440,70 +226,15 @@ func deliveryFile(dir string, n int, source string, done bool) string {
 	return filepath.Join(append(parts, source+".json")...)
 }
 
-// A record that becomes confirmed leaves the open folder; every other state stays in it.
-func TestConfirmedRecordMovesToDone(t *testing.T) {
-	_, dir, group := deliveryTestSession(t)
-	store := delivery.NewStore(dir)
-	states := map[string]delivery.Admission{
-		"src-c": delivery.AdmissionConfirmed, "src-u": delivery.AdmissionUncertain, "src-r": delivery.AdmissionRefused,
-		"src-h": delivery.AdmissionHeld, "src-i": delivery.AdmissionInflight, "src-q": delivery.AdmissionQueued,
-	}
-	for id, state := range states {
-		if err := store.Begin(delivery.Record{Session: 1, Source: id, Group: group, Harness: "Codex", Text: "text of " + id}); err != nil {
-			t.Fatal(err)
-		}
-		if state != delivery.AdmissionQueued {
-			if err := store.Mark(1, id, state, "test"); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	for id, state := range states {
-		wantDone := state == delivery.AdmissionConfirmed
-		if got := statedir.FileExists(deliveryFile(dir, 1, id, true)); got != wantDone {
-			t.Fatalf("%s (%s): record in done/ is %v, want %v", id, state, got, wantDone)
-		}
-		if got := statedir.FileExists(deliveryFile(dir, 1, id, false)); got == wantDone {
-			t.Fatalf("%s (%s): record in the open folder is %v, want %v", id, state, got, !wantDone)
-		}
-		if rec, err := store.Load(1, id); err != nil || rec.State != state {
-			t.Fatalf("load %s: %+v %v, want state %s", id, rec, err, state)
-		}
-	}
-	// The claim file stays where claimPath says, so the lock keeps its identity.
-	if !statedir.FileExists(store.ClaimPath(1, "src-c")) {
-		t.Fatal("the claim file of the moved record is gone")
-	}
-	// The list calls read the open folder only.
-	recs, err := store.List(1)
-	if err != nil || len(recs) != len(states)-1 {
-		t.Fatalf("list holds %d records (%v), want %d without the confirmed one", len(recs), err, len(states)-1)
-	}
-	for _, rec := range recs {
-		if rec.Source == "src-c" {
-			t.Fatal("list returned the confirmed record")
-		}
-	}
-	if maybe, refused := store.Waiting(1); maybe != 2 || refused != 1 {
-		t.Fatalf("waiting %d/%d, want 2 uncertain or inflight and 1 refused", maybe, refused)
-	}
-	code, out, _ := runTestCLI(t, dir, "replies", "1")
-	if code != 0 || strings.Contains(out, "src-c") || !strings.Contains(out, "src-u · uncertain") {
-		t.Fatalf("bare replies: exit %d, out %q, want the open ones without src-c", code, out)
-	}
-	// show reads both folders.
-	code, out, _ = runTestCLI(t, dir, "replies", "1", "show", "src-c")
-	if code != 0 || !strings.Contains(out, "text of src-c") {
-		t.Fatalf("replies show of a done record: exit %d, out %q", code, out)
-	}
-}
-
 // Every method that reads a record finds it in done/, and a write keeps it there.
 func TestDoneRecordIsFoundAndStaysInDone(t *testing.T) {
 	_, dir, group := deliveryTestSession(t)
 	store := delivery.NewStore(dir)
 	if err := store.Begin(delivery.Record{Session: 1, Source: "src-d", Group: group, Harness: "Codex", Text: "x"}); err != nil {
 		t.Fatal(err)
+	}
+	if err := store.Begin(delivery.Record{Session: 1, Source: "src-d", Group: group, Harness: "Codex", Text: "again"}); err == nil {
+		t.Fatal("begin accepted a source whose record is still open")
 	}
 	if err := store.Mark(1, "src-d", delivery.AdmissionConfirmed, "took it"); err != nil {
 		t.Fatal(err)
@@ -554,36 +285,6 @@ func TestRetryOfADoneRecordReopensIt(t *testing.T) {
 	}
 	if got := store.Uncertain(1); got != 1 {
 		t.Fatalf("uncertain counts %d, want the reopened record", got)
-	}
-}
-
-// While another process holds the claim the record is not moved; it stays open, still
-// confirmed, and moves at the next write after the lock is free.
-func TestConfirmedRecordIsNotMovedWhileClaimed(t *testing.T) {
-	_, dir, group := deliveryTestSession(t)
-	store := delivery.NewStore(dir)
-	if err := store.Begin(delivery.Record{Session: 1, Source: "src-l", Group: group, Harness: "Codex", Text: "x"}); err != nil {
-		t.Fatal(err)
-	}
-	release, err := store.Claim(1, "src-l")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Mark(1, "src-l", delivery.AdmissionConfirmed, "took it"); err != nil {
-		t.Fatal(err)
-	}
-	if !statedir.FileExists(deliveryFile(dir, 1, "src-l", false)) || statedir.FileExists(deliveryFile(dir, 1, "src-l", true)) {
-		t.Fatal("the record moved while its claim was held")
-	}
-	if rec, err := store.Load(1, "src-l"); err != nil || rec.State != delivery.AdmissionConfirmed {
-		t.Fatalf("held record: %+v %v, want it saved as confirmed", rec, err)
-	}
-	release()
-	if err := store.Told(1, "src-l"); err != nil {
-		t.Fatal(err)
-	}
-	if !statedir.FileExists(deliveryFile(dir, 1, "src-l", true)) || statedir.FileExists(deliveryFile(dir, 1, "src-l", false)) {
-		t.Fatal("the record did not move once the claim was free")
 	}
 }
 

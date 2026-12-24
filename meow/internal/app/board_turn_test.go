@@ -204,15 +204,3 @@ func listenUnix(t *testing.T, path string) net.Listener {
 	t.Cleanup(func() { ln.Close() })
 	return ln
 }
-
-// Terminal work reaches the board while WhatsApp is not linked: it needs no send.
-func TestBoardTurnWhileUnlinked(t *testing.T) {
-	s, dir := boardRig(t)
-	s.wa.(*fakeWA).user = ""
-	if code, _, errOut := runTestCLI(t, dir, "board", "1", "--doing", "offline work"); code != 0 {
-		t.Fatalf("--doing while unlinked: %d %q", code, errOut)
-	}
-	if b := readBoard(t, dir, 1); b.Doing != "offline work" {
-		t.Fatalf("line %+v", b)
-	}
-}

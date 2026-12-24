@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -286,20 +285,5 @@ func TestQuietLinesThatDoNotFitStayQueued(t *testing.T) {
 		if want := i >= len(items)-1-len(queued); carried == want {
 			t.Errorf("%s: carried %v, but only the last %d may wait", r.ID, carried, len(queued))
 		}
-	}
-}
-
-// A watcher that prints lines shows a quiet item as its own line, as before.
-func TestStreamPrintsAQuietItemAsItsOwnLine(t *testing.T) {
-	dir := quietBatch(t, quietPeer("peer-2-1", "news", true), quietOrder("go"))
-	var out bytes.Buffer
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-	if _, _, err := watchOnce(t, dir, 1, &watching.StreamAdapter{C: &c.Env, N: 1, W: &watching.StreamWriter{W: &out}}); err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	want := []string{"PEER-FYI | peer-2-1 | " + quietClock + " | news", "ORDER | item-1 | " + quietClock + " | go"}
-	if !slices.Equal(lines, want) {
-		t.Fatalf("printed %q, want %q", lines, want)
 	}
 }

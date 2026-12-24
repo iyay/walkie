@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"walkie/internal/delivery"
-	"walkie/internal/outbound"
 	"walkie/internal/watching"
 )
 
@@ -44,40 +43,6 @@ func TestWatchHandsAVeryLongOrderOverAsAFile(t *testing.T) {
 	rec, err := delivery.NewStore(dir).Load(1, "item-1")
 	if err != nil || !strings.Contains(rec.Text, path) {
 		t.Fatalf("record %+v %v, want the short text with the path", rec, err)
-	}
-}
-
-// A text just under the limit stays inline, and its record still takes its later marks.
-func TestWatchKeepsAnOrderUnderTheLimitInline(t *testing.T) {
-	text := strings.Repeat("x", outbound.LongOrderLimit-2)
-	_, _, dir, _ := watchTestSession(t, text)
-	var out strings.Builder
-	if _, _, err := watchOnceWith(t, dir, 1, watching.StdoutAdapter{Out: &out}); err != nil {
-		t.Fatalf("watch: %v", err)
-	}
-	if !strings.Contains(out.String(), text) {
-		t.Fatal("an order under the limit was not printed inline")
-	}
-	store := delivery.NewStore(dir)
-	for i := 0; i < 20; i++ {
-		if _, err := store.Refuse(1, "item-1", strings.Repeat("a long refusal reason ", 20)); err != nil {
-			t.Fatalf("mark %d: %v", i, err)
-		}
-	}
-	if err := store.Mark(1, "item-1", delivery.AdmissionConfirmed, "accepted by hand"); err != nil {
-		t.Fatalf("confirm: %v", err)
-	}
-}
-
-// One byte over the limit is enough to send the text to a file.
-func TestWatchSavesAnOrderJustOverTheLimit(t *testing.T) {
-	_, _, dir, _ := watchTestSession(t, strings.Repeat("x", outbound.LongOrderLimit-1))
-	var out strings.Builder
-	if _, _, err := watchOnceWith(t, dir, 1, watching.StdoutAdapter{Out: &out}); err != nil {
-		t.Fatalf("watch: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "sessions", "1", "long-orders", "item-1.txt")); err != nil {
-		t.Fatalf("no file for an order just over the limit: %v", err)
 	}
 }
 

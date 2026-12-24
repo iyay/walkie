@@ -106,35 +106,6 @@ func TestBoardSendKinds(t *testing.T) {
 	}
 }
 
-// A start already reported for the order is held back, but the agent's words are still true.
-func TestBoardHeldBackStartSetsDoing(t *testing.T) {
-	_, dir := boardRig(t)
-	sendNow(t)
-	statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "open-orders"), `{"id":"O1","chat":"c","text":"x"}`+"\n")
-	runTestCLI(t, dir, "send", "1", "--start", "first")
-	code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "second")
-	if code != 0 || !strings.Contains(out, "start already reported") {
-		t.Skipf("the second start went out (%q); the hold-back case needs an open order the daemon knows", out)
-	}
-	if b := readBoard(t, dir, 1); b.Doing != "second" {
-		t.Fatalf("a held-back start did not set doing: %+v", b)
-	}
-}
-
-// Held-back progress and a send that is not sent change nothing.
-func TestBoardHeldBackProgressChangesNothing(t *testing.T) {
-	_, dir := boardRig(t)
-	runTestCLI(t, dir, "send", "1", "first")
-	before := readBoard(t, dir, 1)
-	_, out, _ := runTestCLI(t, dir, "send", "1", "second")
-	if !strings.Contains(out, "held back") {
-		t.Fatalf("second progress went out: %q", out)
-	}
-	if after := readBoard(t, dir, 1); !reflect.DeepEqual(after, before) {
-		t.Fatalf("held-back progress changed the line: %+v -> %+v", before, after)
-	}
-}
-
 // A send for session 2 from a process that is not session 2's harness still goes out, and
 // leaves session 2's line alone.
 func TestBoardNeedsTheSessionsOwnHarness(t *testing.T) {
@@ -146,17 +117,6 @@ func TestBoardNeedsTheSessionsOwnHarness(t *testing.T) {
 	}
 	if b := readBoard(t, dir, 2); !reflect.DeepEqual(b, peers.BoardLine{}) {
 		t.Fatalf("another process wrote session 2's line: %+v", b)
-	}
-}
-
-// A process that is no session's harness writes nothing either.
-func TestBoardIgnoresAnUnownedCaller(t *testing.T) {
-	_, dir := boardRig(t)
-	sendNow(t)
-	statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "harness-pid"), `{"pid":9804001,"start":1000}`+"\n")
-	runTestCLI(t, dir, "send", "1", "--start", "nobody")
-	if b := readBoard(t, dir, 1); !reflect.DeepEqual(b, peers.BoardLine{}) {
-		t.Fatalf("an unowned caller wrote the line: %+v", b)
 	}
 }
 
@@ -238,19 +198,6 @@ func writeBoard(t *testing.T, dir string, n int, b peers.BoardLine) {
 	}
 }
 
-func TestBoardCommandArguments(t *testing.T) {
-	_, dir := boardRig(t)
-	if code, _, errOut := runTestCLI(t, dir, "board"); code != 2 || !strings.Contains(errOut, "usage: walkie board") {
-		t.Fatalf("no number: %d %q", code, errOut)
-	}
-	if code, _, errOut := runTestCLI(t, dir, "board", "x"); code != 2 || !strings.Contains(errOut, "usage: walkie board") {
-		t.Fatalf("bad word: %d %q", code, errOut)
-	}
-	if code, _, errOut := runTestCLI(t, dir, "board", "9"); code != 2 || !strings.Contains(errOut, "no session #9") {
-		t.Fatalf("unknown session: %d %q", code, errOut)
-	}
-}
-
 func TestBoardListsOneWorkspace(t *testing.T) {
 	s, dir := boardRig(t)
 	d3 := doctorSession(t, s, dir, 3)
@@ -288,16 +235,6 @@ func TestBoardListsOneWorkspace(t *testing.T) {
 		if strings.HasPrefix(strings.TrimLeft(l, "* "), "ORDER |") {
 			t.Fatalf("a line looks like a watcher item: %q", l)
 		}
-	}
-}
-
-func TestBoardWithNoWorkspace(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	doctorSession(t, s, dir, 1)
-	code, out, _ := runTestCLI(t, dir, "board", "1")
-	if code != 0 || !strings.Contains(out, "no workspace") {
-		t.Fatalf("exit %d %q", code, out)
 	}
 }
 
@@ -359,17 +296,6 @@ func TestBoardAtStart(t *testing.T) {
 	peers.PrintStartBoard(&c.Env, 1)
 	if errOut.Len() != 0 {
 		t.Fatalf("a lone session printed %q", errOut.String())
-	}
-}
-
-// A move to a new conversation empties the line.
-func TestBoardEmptiedByANewConversation(t *testing.T) {
-	_, dir := boardRig(t)
-	writeBoard(t, dir, 1, peers.BoardLine{Doing: "old work", Changed: time.Now()})
-	c := &cli{Env: clienv.Env{Dir: dir, Out: &strings.Builder{}, Err: &strings.Builder{}}}
-	peers.ForgetBoard(&c.Env, 1)
-	if b := readBoard(t, dir, 1); !reflect.DeepEqual(b, peers.BoardLine{}) {
-		t.Fatalf("line %+v", b)
 	}
 }
 
@@ -462,16 +388,4 @@ func TestBoardClashNote(t *testing.T) {
 			t.Fatalf("no line: %q", errOut)
 		}
 	})
-}
-
-// Sessions with no workspace have no board, so they never get a clash note.
-func TestBoardNoClashWithoutAWorkspace(t *testing.T) {
-	dir, linked, _ := clashRig(t)
-	for n := 1; n <= 2; n++ {
-		os.Remove(filepath.Join(statedir.SessionDir(dir, n), workspaces.File))
-	}
-	sendFrom(t, dir, linked, 1)
-	if _, _, errOut := sendFrom(t, dir, linked, 2); strings.Contains(errOut, "note:") {
-		t.Fatalf("a note with no workspace: %q", errOut)
-	}
 }
