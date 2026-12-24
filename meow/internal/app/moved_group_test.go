@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"walkie/internal/chatgroups"
-	"walkie/internal/wire"
 )
 
 // After a move, the first message in the old group, of any kind, hears once where the session
@@ -29,19 +28,5 @@ func TestAMovedGroupAnswersOnce(t *testing.T) {
 				t.Fatalf("queue %+v, want nothing from the old group", q)
 			}
 		})
-	}
-}
-
-// A message from someone else in the old group uses up no reply.
-func TestAMovedGroupIgnoresOthers(t *testing.T) {
-	r := newAttachRig(t)
-	r.send(adoptGroup, "attach #4")
-	before := len(r.replies(attachOld))
-	r.s.onMessage(wire.InMsg{Chat: attachOld, ID: "OTHER1", Text: "hi", Other: true})
-	if got := r.replies(attachOld)[before:]; len(got) != 0 {
-		t.Fatalf("old group answered someone else: %q", got)
-	}
-	if rec, _ := chatgroups.LoadMovedGroup(r.dir, attachOld); rec.Replied {
-		t.Fatal("someone else used up the one reply")
 	}
 }

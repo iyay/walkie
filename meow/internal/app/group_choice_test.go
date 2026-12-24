@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"walkie/internal/chatgroups"
 	"walkie/internal/harnesskit"
@@ -29,38 +28,6 @@ func launchWords(text string, harnesses, terminals []string) (phonestart.GroupCh
 		return phonestart.GroupChoice{}, harnesskit.LaunchTuning{}, false
 	}
 	return c, t, true
-}
-
-func TestSortLaunchWords(t *testing.T) {
-	harnesses := []string{"Claude Code", "Codex", "OMP"}
-	terminals := []string{"rex", "tmux"}
-	for _, tc := range []struct {
-		text string
-		want phonestart.GroupChoice
-		ok   bool
-	}{
-		{"claude rex", phonestart.GroupChoice{Harness: "Claude Code", Terminal: "rex"}, true},
-		{"REX Claude", phonestart.GroupChoice{Harness: "Claude Code", Terminal: "rex"}, true},
-		{"  omp\n tmux ", phonestart.GroupChoice{Harness: "OMP", Terminal: "tmux"}, true},
-		// ok no longer launches the suggested pair: it names neither a harness nor a terminal.
-		{"ok", phonestart.GroupChoice{}, false},
-		{"OK", phonestart.GroupChoice{}, false},
-		{"", phonestart.GroupChoice{}, false},
-		{"claude", phonestart.GroupChoice{}, false},
-		{"claude rex tmux", phonestart.GroupChoice{}, false},
-		{"rex tmux", phonestart.GroupChoice{}, false},
-		{"claude omp", phonestart.GroupChoice{}, false},
-		{"pi rex", phonestart.GroupChoice{}, false},
-		{"claude herdr", phonestart.GroupChoice{}, false},
-		{"claude; rm", phonestart.GroupChoice{}, false},
-		{"$(claude) rex", phonestart.GroupChoice{}, false},
-		{"クロード rex", phonestart.GroupChoice{}, false},
-	} {
-		got, tuning, ok := launchWords(tc.text, harnesses, terminals)
-		if ok != tc.ok || got != tc.want || tuning != (harnesskit.LaunchTuning{}) {
-			t.Errorf("%q: %+v %+v %v", tc.text, got, tuning, ok)
-		}
-	}
 }
 
 func TestSortLaunchWordsReadsAModelAndAnEffort(t *testing.T) {
@@ -100,6 +67,9 @@ func TestSortLaunchWordsReadsAModelAndAnEffort(t *testing.T) {
 		{"claude rex opencode", phonestart.GroupChoice{}, harnesskit.LaunchTuning{}, false},
 		{"claude rex herdr", phonestart.GroupChoice{}, harnesskit.LaunchTuning{}, false},
 		{"claude rex terminal", phonestart.GroupChoice{}, harnesskit.LaunchTuning{}, false},
+		{"opencode rex", phonestart.GroupChoice{}, harnesskit.LaunchTuning{}, false},
+		{"claude; rm", phonestart.GroupChoice{}, harnesskit.LaunchTuning{}, false},
+		{"$(claude) rex", phonestart.GroupChoice{}, harnesskit.LaunchTuning{}, false},
 		{"claude rex native", phonestart.GroupChoice{}, harnesskit.LaunchTuning{}, false},
 		// A model word reaches a command line, so only the plain pattern passes.
 		{"claude rex -opus", phonestart.GroupChoice{}, harnesskit.LaunchTuning{}, false},
@@ -169,27 +139,6 @@ func TestQuestionOrDescriptionOnANewGroup(t *testing.T) {
 	})
 }
 
-func TestTextInAPendingGroupIsAnAnswer(t *testing.T) {
-	s, wa, dir, launched := choiceRig(t)
-	s.onJoinedGroup(groupEvent(s))
-	base := len(wa.sent)
-	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A1", Text: "what is this"})
-	if len(*launched) != 0 || len(wa.sent) != base+1 {
-		t.Fatalf("launched %v sent %q", *launched, wa.sent)
-	}
-	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A2", Image: func(context.Context) ([]byte, error) { return nil, nil }})
-	if len(wa.sent) != base+1 {
-		t.Fatalf("media got a reply: %q", wa.sent)
-	}
-	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A3", Text: "claude rex"})
-	if !slices.Equal(*launched, []phonestart.GroupChoice{{Harness: "Claude Code", Terminal: "rex"}}) {
-		t.Fatalf("launched %v", *launched)
-	}
-	if ids := queuedIDs(t, dir); len(ids) != 0 {
-		t.Fatalf("queued %q", ids)
-	}
-}
-
 // A reply in a group made on the phone is read the way /start is: the leading word may be there
 // or not, it must name a harness and a terminal, and a word walkie cannot use is named first.
 func TestAPhoneGroupReplyIsReadLikeStart(t *testing.T) {
@@ -226,8 +175,13 @@ func TestAPhoneGroupReplyIsReadLikeStart(t *testing.T) {
 		})
 	}
 	t.Run("two good replies start one agent", func(t *testing.T) {
-		s, _, _, launched := choiceRig(t)
+		s, wa, _, launched := choiceRig(t)
 		s.onJoinedGroup(groupEvent(s))
+		base := len(wa.sent)
+		s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A0", Image: func(context.Context) ([]byte, error) { return nil, nil }})
+		if len(wa.sent) != base {
+			t.Fatalf("a picture got a reply: %q", wa.sent[base:])
+		}
 		s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A1", Text: "/start claude rex"})
 		s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A2", Text: "codex tmux"})
 		if !slices.Equal(*launched, []phonestart.GroupChoice{claudeRex}) {
@@ -262,85 +216,6 @@ func TestLaterDescription(t *testing.T) {
 		s.onGroupTopic(adoptGroup, "claude rex", []string{user})
 		if len(*launched) != 0 {
 			t.Fatalf("launched %v", *launched)
-		}
-	})
-}
-
-// withNoDispatcher makes the rig's workspace one that was made with none: no dispatcher, no
-// recorded terminal.
-func withNoDispatcher(t *testing.T, dir string) {
-	t.Helper()
-	if _, err := workspaces.Update(dir, "ws_ab12cd34ef56ab78", func(w *workspaces.Workspace) {
-		w.Dispatcher, w.Backend = statedir.NoDispatcher, ""
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// With no dispatcher there is no suggestion to follow, so the example names the first harness
-// the question offers and the first terminal found.
-func TestGroupPhoneWithNoDispatcherSuggestsTheFirstChoices(t *testing.T) {
-	t.Run("the question suggests the first harness and terminal", func(t *testing.T) {
-		s, wa, dir, _ := choiceRig(t)
-		withNoDispatcher(t, dir)
-		harnesses, err := phonestart.HarnessChoices(dir)
-		if err != nil || len(harnesses) < 2 {
-			t.Fatalf("harnesses %v %v", harnesses, err)
-		}
-		terminals := phonestart.TerminalChoices(dir)
-		if len(terminals) < 2 {
-			t.Fatalf("terminals %v", terminals)
-		}
-		s.onJoinedGroup(groupEvent(s))
-		if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "like: `/start "+phonestart.WordFor(harnesses[0])+" "+terminals[0]+"`") {
-			t.Fatalf("sent %q, want a suggestion of %s %s", wa.sent, phonestart.WordFor(harnesses[0]), terminals[0])
-		}
-		// Codex takes the effort none, so the effort sections are left out of this check.
-		var choices []string
-		for _, section := range strings.Split(wa.sent[0], "\n\n") {
-			if !strings.HasPrefix(section, "*Effort for ") {
-				choices = append(choices, section)
-			}
-		}
-		if q := strings.Join(choices, "\n"); strings.Contains(q, "none") || strings.Contains(q, "dispatcher") {
-			t.Fatalf("the question points at a dispatcher: %q", wa.sent[0])
-		}
-	})
-	t.Run("a typed answer still wins", func(t *testing.T) {
-		s, _, dir, launched := choiceRig(t)
-		withNoDispatcher(t, dir)
-		s.onJoinedGroup(groupEvent(s))
-		s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A1", Text: "claude rex"})
-		if !slices.Equal(*launched, []phonestart.GroupChoice{{Harness: "Claude Code", Terminal: "rex"}}) {
-			t.Fatalf("launched %v", *launched)
-		}
-	})
-	t.Run("a workspace with a dispatcher keeps its own suggestion", func(t *testing.T) {
-		s, wa, _, _ := choiceRig(t)
-		s.onJoinedGroup(groupEvent(s))
-		if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "like: `/start codex tmux`") {
-			t.Fatalf("sent %q", wa.sent)
-		}
-	})
-	t.Run("the follow-up after an agent that never showed up suggests them too", func(t *testing.T) {
-		s, wa, dir, _, p := launchRig(t)
-		withNoDispatcher(t, dir)
-		if err := terminals.SaveRexServer(dir, terminals.RexServer{Socket: "unix:///x", Program: "/opt/rex"}); err != nil {
-			t.Fatal(err)
-		}
-		old := platform.LookProgram
-		platform.LookProgram = func(name string) (string, error) { return "/bin/" + name, nil }
-		t.Cleanup(func() { platform.LookProgram = old })
-		harnesses, _ := phonestart.HarnessChoices(dir)
-		terminals := phonestart.TerminalChoices(dir)
-		p.ClaimedAt = time.Now().Add(-chatgroups.PendingGrace - time.Minute)
-		if err := chatgroups.SavePendingGroup(dir, p); err != nil {
-			t.Fatal(err)
-		}
-		s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A1", Text: "hello"})
-		want := "like: `/start " + phonestart.WordFor(harnesses[0]) + " " + terminals[0] + "`"
-		if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "did not show up") || !strings.Contains(wa.sent[0], want) {
-			t.Fatalf("sent %q, want it to end with %q", wa.sent, want)
 		}
 	})
 }

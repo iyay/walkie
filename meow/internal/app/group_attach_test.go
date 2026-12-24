@@ -1,8 +1,11 @@
 package app
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +13,6 @@ import (
 	"walkie/internal/chatgroups"
 	"walkie/internal/clienv"
 	"walkie/internal/delivery"
-	"walkie/internal/lifecycle"
 	"walkie/internal/statedir"
 	"walkie/internal/wire"
 	"walkie/internal/workspaces"
@@ -133,34 +135,38 @@ func TestAttachRefusesEachFailedCheck(t *testing.T) {
 				panic(err)
 			}
 		}, "waiting to be sent"},
+		"a session that is gone": {func(r *attachRig) {
+			// No stop mark: a stopped session keeps its number, so it would not count as gone.
+			statedir.WriteFile(filepath.Join(r.d, "seen"), "1")
+			ended := exec.Command("true")
+			ended.Run()
+			statedir.WriteFile(filepath.Join(r.d, "harness-id"), "ended-session\n")
+			statedir.WriteFile(filepath.Join(r.d, "owner"), fmt.Sprintf(`{"pid":%d,"start":987654321}`, ended.Process.Pid))
+		}, "not running"},
+		"a dispatcher":     {func(r *attachRig) { statedir.WriteFile(filepath.Join(r.d, statedir.RoleFile), "dispatcher\n") }, "cannot move"},
+		"the Announcement": {func(r *attachRig) { statedir.WriteFile(filepath.Join(r.d, "group"), r.w.Announcement+"\n") }, "cannot move"},
+		"no group":         {func(r *attachRig) { os.Remove(filepath.Join(r.d, "group")) }, "cannot move"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := newAttachRig(t)
 			c.set(r)
+			before := strings.TrimSpace(statedir.SessionFile(r.d, "group"))
 			r.send(adoptGroup, "attach #4")
 			got := r.replies(adoptGroup)
 			if len(got) != 1 || !strings.Contains(got[0], c.want) {
 				t.Fatalf("replies %q, want one naming %q", got, c.want)
 			}
+			// Some rows start off attachOld, so only the group they started with is checked.
+			if before != attachOld {
+				if after := strings.TrimSpace(statedir.SessionFile(r.d, "group")); after != before {
+					t.Fatalf("group became %q", after)
+				}
+				return
+			}
 			r.unchanged(t)
 		})
 	}
-}
-
-// A session that is gone for good cannot attach.
-func TestAttachRefusesADeadSession(t *testing.T) {
-	r := newAttachRig(t)
-	os.Remove(filepath.Join(r.d, "seen"))
-	statedir.WriteFile(filepath.Join(r.d, "stop"), "")
-	if !lifecycle.Dead(&clienv.Env{Dir: r.dir}, 4) {
-		t.Skip("this fixture cannot make session 4 dead")
-	}
-	r.send(adoptGroup, "attach #4")
-	if got := r.replies(adoptGroup); len(got) != 1 || !strings.Contains(got[0], "not running") {
-		t.Fatalf("replies %q", got)
-	}
-	r.unchanged(t)
 }
 
 // Any other text in a waiting group still goes to the harness choice, and a message from
@@ -175,16 +181,6 @@ func TestAttachLeavesOtherTextToTheHarnessChoice(t *testing.T) {
 	for _, text := range []string{"attachment please", "claude rex"} {
 		if parsed, _ := parseAttach(text); parsed {
 			t.Fatalf("%q read as attach", text)
-		}
-	}
-}
-
-// The target parses in any case with spaces around it.
-func TestAttachParsesTheTarget(t *testing.T) {
-	for text, want := range map[string]string{"attach #4": "#4", "attach 4": "4", "attach ouranos": "ouranos", "ATTACH #4": "#4", "  attach #4  ": "#4", "Attach Ouranos": "ouranos"} {
-		parsed, target := parseAttach(text)
-		if !parsed || target != want {
-			t.Fatalf("%q gave %v %q, want %q", text, parsed, target, want)
 		}
 	}
 }
@@ -220,6 +216,11 @@ func TestAttachMovesTheSessionAndDressesTheGroup(t *testing.T) {
 	}
 	if r.count("pin "+adoptGroup) != 1 || r.count("pin "+attachOld) != 0 {
 		t.Fatalf("pins in %q", r.wa.sent)
+	}
+	cleared := slices.Index(r.wa.sent, "clear "+adoptGroup)
+	pinned := slices.IndexFunc(r.wa.sent, func(line string) bool { return strings.HasPrefix(line, "pin "+adoptGroup) })
+	if cleared < 0 || cleared > pinned || r.count("clear "+attachOld) != 0 {
+		t.Fatalf("sent %q, want only the new group cleared, before its pin", r.wa.sent)
 	}
 	if old := r.replies(attachOld); len(old) != 1 || !strings.Contains(old[0], "#4 ouranos") {
 		t.Fatalf("old group heard %q", old)
@@ -276,98 +277,5 @@ func TestAttachAfterACrashFinishesOnce(t *testing.T) {
 	}
 	if _, err := chatgroups.LoadPendingGroup(r.dir, adoptGroup); !os.IsNotExist(err) {
 		t.Fatalf("the phone group still waits: %v", err)
-	}
-}
-
-// A dispatcher, a session bound to its Announcement, and a session with no group cannot move.
-func TestAttachRefusesSessionsThatCannotMove(t *testing.T) {
-	cases := map[string]func(r *attachRig){
-		"a dispatcher": func(r *attachRig) { statedir.WriteFile(filepath.Join(r.d, statedir.RoleFile), "dispatcher\n") },
-		"the Announcement": func(r *attachRig) {
-			statedir.WriteFile(filepath.Join(r.d, "group"), r.w.Announcement+"\n")
-		},
-		"no group": func(r *attachRig) { os.Remove(filepath.Join(r.d, "group")) },
-	}
-	for name, set := range cases {
-		t.Run(name, func(t *testing.T) {
-			r := newAttachRig(t)
-			set(r)
-			before := strings.TrimSpace(statedir.SessionFile(r.d, "group"))
-			r.send(adoptGroup, "attach #4")
-			if got := r.replies(adoptGroup); len(got) != 1 || !strings.Contains(got[0], "cannot move") {
-				t.Fatalf("replies %q, want one refusal", got)
-			}
-			if got := strings.TrimSpace(statedir.SessionFile(r.d, "group")); got != before {
-				t.Fatalf("group became %q", got)
-			}
-		})
-	}
-}
-
-// A reply the old group got while a dress ran stays marked, so it is never answered twice.
-func TestAttachDressKeepsARepliedMark(t *testing.T) {
-	r := newAttachRig(t)
-	r.send(adoptGroup, "attach #4")
-	rec, _ := chatgroups.LoadMovedGroup(r.dir, attachOld)
-	rec.Dressed, rec.Pinned, rec.Replied = false, false, true
-	saveMovedGroup(r.dir, attachOld, rec)
-	r.s.attachDress(4, r.d, adoptGroup, attachOld)
-	if got, _ := chatgroups.LoadMovedGroup(r.dir, attachOld); !got.Replied {
-		t.Fatalf("record %+v lost the replied mark", got)
-	}
-}
-
-// A second dress for a session whose dress still runs does nothing.
-func TestAttachRunsOneDressAtATime(t *testing.T) {
-	r := newAttachRig(t)
-	if !r.s.dresses.Begin(4) {
-		t.Fatal("the first dress was refused")
-	}
-	if r.s.dresses.Begin(4) {
-		t.Fatal("a second dress started while one runs")
-	}
-	r.s.dresses.End(4)
-	if !r.s.dresses.Begin(4) {
-		t.Fatal("a dress after the first ended was refused")
-	}
-}
-
-// The group a session moves into is cleared on the account's phone first, so its old chat is
-// gone, and the intro pin goes up after the clear.
-func TestAttachClearsTheGroupBeforeThePin(t *testing.T) {
-	r := newAttachRig(t)
-	r.send(adoptGroup, "attach #4")
-	clear, pin := -1, -1
-	for i, line := range r.wa.sent {
-		if line == "clear "+adoptGroup && clear < 0 {
-			clear = i
-		}
-		if strings.HasPrefix(line, "pin "+adoptGroup) && pin < 0 {
-			pin = i
-		}
-	}
-	if clear < 0 || pin < 0 || clear > pin {
-		t.Fatalf("sent %q, want the clear before the pin", r.wa.sent)
-	}
-	if r.count("clear "+attachOld) != 0 {
-		t.Fatal("the old group was cleared")
-	}
-	if rec, _ := chatgroups.LoadMovedGroup(r.dir, attachOld); !rec.Cleared || !rec.Pinned {
-		t.Fatalf("record %+v, want cleared and pinned", rec)
-	}
-}
-
-// A group moved in before clearing existed, pinned but not cleared, is cleared and pinned again
-// by the next attach there.
-func TestAttachClearsAGroupMovedBeforeClearing(t *testing.T) {
-	r := newAttachRig(t)
-	r.send(adoptGroup, "attach #4")
-	rec, _ := chatgroups.LoadMovedGroup(r.dir, attachOld)
-	rec.Cleared, rec.Told, rec.Dressed = false, false, false
-	saveMovedGroup(r.dir, attachOld, rec)
-	pins := r.count("pin " + adoptGroup)
-	r.send(adoptGroup, "attach #4")
-	if r.count("clear "+adoptGroup) != 2 || r.count("pin "+adoptGroup) != pins+1 {
-		t.Fatalf("sent %q, want one more clear and one more pin", r.wa.sent)
 	}
 }

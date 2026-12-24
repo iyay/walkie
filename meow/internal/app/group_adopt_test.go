@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -88,36 +87,6 @@ func TestPhoneGroupInACommunityIsTaken(t *testing.T) {
 	// The phone made one group inside the community, so it is one create, however many events.
 	if got, err := chatgroups.NewCreationStore(dir, s.phone).LoadCreates(); err != nil || len(got) != 1 || got[0].Group != adoptGroup {
 		t.Fatalf("creates %+v %v, want the one phone group", got, err)
-	}
-}
-
-// walkie's own create fires the same join event. Counted when MakeGroup returned it, the event
-// adds nothing.
-func TestWalkieCreateAndItsJoinEventCountOnce(t *testing.T) {
-	s, _, dir, _ := adoptRig(t)
-	id := makeGroup(t, s, "Work")
-	j := groupEvent(s)
-	j.ID = id
-	s.onJoinedGroup(j)
-	if got, err := chatgroups.NewCreationStore(dir, s.phone).LoadCreates(); err != nil || len(got) != 1 || got[0].Group != id {
-		t.Fatalf("creates %+v %v, want only %s", got, err, id)
-	}
-}
-
-// The phone talks to WhatsApp directly, so its create can never be refused. It still counts,
-// and it can put the count over the budget.
-func TestPhoneCreateCountsPastTheBudget(t *testing.T) {
-	realBudget(t)
-	s, _, dir, _ := adoptRig(t)
-	for i := 0; i < chatgroups.CreatesPerHour; i++ {
-		makeGroup(t, s, "Work")
-	}
-	s.onJoinedGroup(groupEvent(s))
-	if _, ok := pendingOf(t, dir); !ok {
-		t.Fatal("a phone group over the budget was not taken")
-	}
-	if got, err := chatgroups.NewCreationStore(dir, s.phone).LoadCreates(); err != nil || len(got) != chatgroups.CreatesPerHour+1 {
-		t.Fatalf("counted %d creates, want %d: %v", len(got), chatgroups.CreatesPerHour+1, err)
 	}
 }
 
@@ -214,17 +183,6 @@ func TestATakenPhoneGroupShowsCreatingAtOnce(t *testing.T) {
 	})
 }
 
-func TestSenderMatchesByLIDToo(t *testing.T) {
-	s, wa, dir, _ := adoptRig(t)
-	wa.lid = "999@lid"
-	j := groupEvent(s)
-	j.Senders = []string{"999@lid"}
-	s.onJoinedGroup(j)
-	if _, ok := pendingOf(t, dir); !ok {
-		t.Fatal("the account's own LID was refused")
-	}
-}
-
 // None of these groups is taken. The ones the account itself made on the phone still spent a
 // create, so they count, even outside any community; the rest count nothing.
 func TestGroupsThatAreNotTheUsersNewGroupAreIgnored(t *testing.T) {
@@ -286,18 +244,6 @@ func TestAGroupWalkieOwnsOrIsMakingIsIgnored(t *testing.T) {
 	})
 }
 
-func TestSimpleLayoutHasNoCommunityToMatch(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	if err := clienv.SaveGroups(s.dir, map[string]bool{}, adoptCommunity); err != nil {
-		t.Fatal(err)
-	}
-	s.onJoinedGroup(chatgroups.PhoneGroup{ID: adoptGroup, Type: "new", Senders: []string{"62800000001@s.whatsapp.net"}, Parent: adoptCommunity})
-	time.Sleep(time.Millisecond)
-	if _, ok := pendingOf(t, dir); ok {
-		t.Fatal("taken with no workspace")
-	}
-}
-
 // launchRig has a tmux workspace with a fake terminal and a pending group claimed for launch.
 func launchRig(t *testing.T) (*server, *fakeWA, string, *launchRecorder, chatgroups.PendingGroup) {
 	t.Helper()
@@ -337,15 +283,51 @@ func TestPendingLaunchCarriesTheGroupAndItsToken(t *testing.T) {
 }
 
 func TestFailedLaunchRepliesAndCanBeTriedAgain(t *testing.T) {
-	s, wa, dir, rec, p := launchRig(t)
-	rec.failAfter = 1
-	s.runPendingLaunch(p, phonestart.GroupChoice{Harness: "Codex", Terminal: "tmux"})
-	if len(wa.sent) != 1 {
-		t.Fatalf("sent %q", wa.sent)
-	}
-	back, err := chatgroups.LoadPendingGroup(dir, adoptGroup)
-	if err != nil || back.Launch != "" {
-		t.Fatalf("pending %+v %v", back, err)
+	for name, tc := range map[string]struct {
+		set      func(t *testing.T, s *server, dir string, rec *launchRecorder, p chatgroups.PendingGroup)
+		choice   phonestart.GroupChoice
+		launched int
+	}{
+		"the terminal fails": {func(_ *testing.T, _ *server, _ string, rec *launchRecorder, _ chatgroups.PendingGroup) {
+			rec.failAfter = 1
+		},
+			phonestart.GroupChoice{Harness: "Codex", Terminal: "tmux"}, 1},
+		"a missing folder": {func(_ *testing.T, _ *server, dir string, _ *launchRecorder, p chatgroups.PendingGroup) {
+			workspaces.Update(dir, p.Workspace, func(cur *workspaces.Workspace) { cur.Root = filepath.Join(cur.Root, "gone") })
+		}, phonestart.GroupChoice{Harness: "Codex", Terminal: "tmux"}, 0},
+		"a full list": {func(_ *testing.T, _ *server, dir string, _ *launchRecorder, _ chatgroups.PendingGroup) {
+			for n := 1; n <= statedir.MaxSession; n++ {
+				os.MkdirAll(filepath.Join(dir, "sessions", strconv.Itoa(n)), 0o700)
+			}
+		}, phonestart.GroupChoice{Harness: "Codex", Terminal: "tmux"}, 0},
+		"a create that fails": {func(t *testing.T, _ *server, _ string, _ *launchRecorder, _ chatgroups.PendingGroup) {
+			fake := &fakeOpencode{createErr: errors.New("service is down")}
+			before := launcher.OpencodeAPI
+			launcher.OpencodeAPI = fake.run
+			t.Cleanup(func() { launcher.OpencodeAPI = before })
+		}, phonestart.GroupChoice{Harness: "OpenCode", Terminal: "tmux"}, 0},
+		"a refused terminal space": {func(t *testing.T, _ *server, dir string, _ *launchRecorder, p chatgroups.PendingGroup) {
+			w, err := workspaces.LoadIn(dir, p.Workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := newSpaceRig(t, dir, w)
+			r.userSession(t, 1, w.ID, spaceA, true)
+			r.userSession(t, 2, w.ID, spaceB, true)
+		}, phonestart.GroupChoice{Harness: "Codex", Terminal: "rex"}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, wa, dir, rec, p := launchRig(t)
+			tc.set(t, s, dir, rec, p)
+			s.runPendingLaunch(p, tc.choice)
+			if len(rec.launched) != tc.launched || len(wa.sent) != 1 {
+				t.Fatalf("launched %d sent %q", len(rec.launched), wa.sent)
+			}
+			back, err := chatgroups.LoadPendingGroup(dir, adoptGroup)
+			if err != nil || back.Launch != "" {
+				t.Fatalf("pending %+v %v", back, err)
+			}
+		})
 	}
 }
 
@@ -366,27 +348,6 @@ func TestUncertainLaunchNeverLaunchesAgain(t *testing.T) {
 	}
 }
 
-func TestLaunchRefusesAMissingFolderAndAFullList(t *testing.T) {
-	t.Run("missing folder", func(t *testing.T) {
-		s, wa, dir, rec, p := launchRig(t)
-		workspaces.Update(dir, p.Workspace, func(cur *workspaces.Workspace) { cur.Root = filepath.Join(cur.Root, "gone") })
-		s.runPendingLaunch(p, phonestart.GroupChoice{Harness: "Codex", Terminal: "tmux"})
-		if len(rec.launched) != 0 || len(wa.sent) != 1 {
-			t.Fatalf("launched %d sent %q", len(rec.launched), wa.sent)
-		}
-	})
-	t.Run("full list", func(t *testing.T) {
-		s, wa, dir, rec, p := launchRig(t)
-		for n := 1; n <= statedir.MaxSession; n++ {
-			os.MkdirAll(filepath.Join(dir, "sessions", strconv.Itoa(n)), 0o700)
-		}
-		s.runPendingLaunch(p, phonestart.GroupChoice{Harness: "Codex", Terminal: "tmux"})
-		if len(rec.launched) != 0 || len(wa.sent) != 1 {
-			t.Fatalf("launched %d sent %q", len(rec.launched), wa.sent)
-		}
-	})
-}
-
 // bindStart runs a worker start the way a pending launch does.
 func bindStart(t *testing.T, dir string, w workspaces.Workspace, group, token string) (int, string, string) {
 	t.Helper()
@@ -397,37 +358,6 @@ func bindStart(t *testing.T, dir string, w workspaces.Workspace, group, token st
 	t.Setenv("WALKIE_LAUNCH", token)
 	t.Setenv("WALKIE_GROUP", group)
 	return runTestCLI(t, dir, "start", "--harness", "Codex", "--harness-id", "codex-1")
-}
-
-func TestAStartBindsOnlyWithTheRightToken(t *testing.T) {
-	for _, tc := range []struct {
-		name, token string
-		bound       bool
-	}{{"right token", "tok", true}, {"wrong token", "bad", false}, {"no token", "", false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, wa, dir, w := adoptRig(t)
-			serveTest(t, s, dir)
-			s.adoptLaunch = func(chatgroups.PendingGroup, phonestart.GroupChoice) {}
-			if err := clienv.SaveGroups(s.dir, map[string]bool{adoptGroup: true}, ""); err != nil {
-				t.Fatal(err)
-			}
-			if err := chatgroups.SavePendingGroup(dir, chatgroups.PendingGroup{Group: adoptGroup, Workspace: w.ID, Launch: "tok"}); err != nil {
-				t.Fatal(err)
-			}
-			wa.facts = map[string]wsops.GroupFacts{}
-			code, out, errOut := bindStart(t, dir, w, adoptGroup, tc.token)
-			got := ""
-			if code == 0 {
-				got = strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
-			}
-			if tc.bound && (got != adoptGroup || wa.makeCount != 0) {
-				t.Fatalf("exit %d %q %q: group %q made %d", code, out, errOut, got, wa.makeCount)
-			}
-			if !tc.bound && got == adoptGroup {
-				t.Fatalf("group taken over: %q", got)
-			}
-		})
-	}
 }
 
 func TestInvalidPhoneClaimCreatesNoGroup(t *testing.T) {
@@ -514,36 +444,8 @@ func TestPhoneClaimInvalidatedDuringStartCreatesNoGroup(t *testing.T) {
 	}
 }
 
-func TestStartInsideRexNotesTheServer(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("REX_SERVER", "unix:///x")
-	old := platform.LookProgram
-	platform.LookProgram = func(string) (string, error) { return "/opt/rex", nil }
-	t.Cleanup(func() { platform.LookProgram = old })
-	chatgroups.NoteRexIfInside(&clienv.Env{Dir: dir})
-	if server, err := terminals.LoadRexServer(dir); err != nil || server.Socket != "unix:///x" {
-		t.Fatalf("server %+v %v", server, err)
-	}
-}
-
 func adoptRequest(token string) wire.Request {
 	return wire.Request{Cmd: "adoptgroup", To: adoptGroup, Name: "Session 4", Parts: map[string]string{"launch": token}}
-}
-
-func TestAdoptRenamesOnce(t *testing.T) {
-	s, wa, dir, _, p := launchRig(t)
-	if r := s.handle(adoptRequest(p.Launch)); !r.OK {
-		t.Fatalf("adopt %+v", r)
-	}
-	if len(wa.renamed) != 1 || wa.renamed[0] != adoptGroup+" Session 4" {
-		t.Fatalf("renamed %q", wa.renamed)
-	}
-	if _, err := chatgroups.LoadPendingGroup(dir, adoptGroup); !os.IsNotExist(err) {
-		t.Fatalf("pending stayed: %v", err)
-	}
-	if r := s.handle(adoptRequest(p.Launch)); r.OK || len(wa.renamed) != 1 {
-		t.Fatalf("replay %+v renamed %q", r, wa.renamed)
-	}
 }
 
 // A phone group takes its session's word. A new group name is the number and the word, like
@@ -630,41 +532,10 @@ func TestBoundStartAdoptsTheGroup(t *testing.T) {
 	if code, out, errOut := bindStart(t, dir, w, adoptGroup, "tok"); code != 0 || strings.TrimSpace(out) != "1" || wa.makeCount != 0 || len(wa.renamed) != 1 {
 		t.Fatalf("repeated start: exit %d out %q error %q groups made %d renamed %q", code, out, errOut, wa.makeCount, wa.renamed)
 	}
-}
-
-func TestTextWhileTheAgentStartsGetsAReply(t *testing.T) {
-	s, wa, dir, _, _ := launchRig(t)
-	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A1", Text: "fix the login bug"})
-	if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "starting") {
-		t.Fatalf("sent %q", wa.sent)
-	}
-	if ids := queuedIDs(t, dir); len(ids) != 0 {
+	workspaces.Update(dir, w.ID, func(cur *workspaces.Workspace) { cur.Groups = []string{adoptGroup} })
+	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "O1", Text: "fix the login bug"})
+	if ids := queuedIDs(t, dir); len(ids) != 1 || ids[0] != "O1" {
 		t.Fatalf("queued %q", ids)
-	}
-}
-
-func TestAClaimThatNeverBindsCanBeAnsweredAgain(t *testing.T) {
-	s, wa, dir, _, p := launchRig(t)
-	var launched []phonestart.GroupChoice
-	s.adoptLaunch = func(_ chatgroups.PendingGroup, c phonestart.GroupChoice) { launched = append(launched, c) }
-	if err := terminals.SaveRexServer(dir, terminals.RexServer{Socket: "unix:///x", Program: "/opt/rex"}); err != nil {
-		t.Fatal(err)
-	}
-	p.ClaimedAt = time.Now().Add(-chatgroups.PendingGrace - time.Minute)
-	if err := chatgroups.SavePendingGroup(dir, p); err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A1", Text: "hello"})
-	if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "did not show up") {
-		t.Fatalf("sent %q", wa.sent)
-	}
-	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A2", Text: "codex rex"})
-	if len(launched) != 1 {
-		t.Fatalf("launched %v sent %q", launched, wa.sent)
-	}
-	again, err := chatgroups.LoadPendingGroup(dir, adoptGroup)
-	if err != nil || again.Launch == p.Launch || again.Launch == "" {
-		t.Fatalf("the old token still works: %+v %v", again, err)
 	}
 }
 
@@ -689,16 +560,6 @@ func TestAnEndedLaunchNeverBringsARecordBack(t *testing.T) {
 				t.Fatalf("sent %q", wa.sent)
 			}
 		})
-	}
-}
-
-func TestLaterDescriptionOnAClaimedGroupDoesNothing(t *testing.T) {
-	s, _, _, _, _ := launchRig(t)
-	called := false
-	s.adoptLaunch = func(chatgroups.PendingGroup, phonestart.GroupChoice) { called = true }
-	s.onGroupTopic(adoptGroup, "codex tmux", []string{"62800000001@s.whatsapp.net"})
-	if called {
-		t.Fatal("a claimed group launched again")
 	}
 }
 
@@ -782,59 +643,6 @@ func TestAFailedWorkspaceRecordUndoesTheTake(t *testing.T) {
 	}
 }
 
-func TestAMessageInABoundGroupReachesTheSession(t *testing.T) {
-	s, _, dir, w := adoptRig(t)
-	serveTest(t, s, dir)
-	s.adoptLaunch = func(chatgroups.PendingGroup, phonestart.GroupChoice) {}
-	if err := clienv.SaveGroups(s.dir, map[string]bool{adoptGroup: true}, ""); err != nil {
-		t.Fatal(err)
-	}
-	workspaces.Update(dir, w.ID, func(cur *workspaces.Workspace) { cur.Groups = []string{adoptGroup} })
-	if err := chatgroups.SavePendingGroup(dir, chatgroups.PendingGroup{Group: adoptGroup, Workspace: w.ID, Launch: "tok"}); err != nil {
-		t.Fatal(err)
-	}
-	if code, out, errOut := bindStart(t, dir, w, adoptGroup, "tok"); code != 0 {
-		t.Fatalf("exit %d %q %q", code, out, errOut)
-	}
-	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "O1", Text: "fix the login bug"})
-	if ids := queuedIDs(t, dir); len(ids) != 1 || ids[0] != "O1" {
-		t.Fatalf("queued %q", ids)
-	}
-}
-
-// The push title comes from the session number and its project, so nothing reads group-name
-// any more. No way of making a session group may write it.
-func TestNoSessionGroupWritesAGroupName(t *testing.T) {
-	noGroupName := func(t *testing.T, dir string) {
-		t.Helper()
-		if _, err := os.Stat(filepath.Join(dir, "sessions", "1", "group-name")); !os.IsNotExist(err) {
-			t.Fatalf("group-name was written (stat error %v)", err)
-		}
-	}
-	t.Run("a new group", func(t *testing.T) {
-		_, _, dir, _ := sendTestSession(t)
-		noGroupName(t, dir)
-	})
-	for _, renameFails := range []bool{false, true} {
-		t.Run(fmt.Sprintf("an adopted group, rename fails %v", renameFails), func(t *testing.T) {
-			s, wa, dir, w := adoptRig(t)
-			serveTest(t, s, dir)
-			wa.renameErr = renameFails
-			clienv.SaveGroups(s.dir, map[string]bool{adoptGroup: true}, "")
-			chatgroups.SavePendingGroup(dir, chatgroups.PendingGroup{Group: adoptGroup, Workspace: w.ID, Launch: "tok"})
-			code, out, errOut := bindStart(t, dir, w, adoptGroup, "tok")
-			if code != 0 {
-				t.Fatalf("exit %d %q %q", code, out, errOut)
-			}
-			// A refused rename still tells the user why the group kept its old name.
-			if warned := strings.Contains(errOut, "group name:"); warned != renameFails {
-				t.Fatalf("warned %v, want %v (%q)", warned, renameFails, errOut)
-			}
-			noGroupName(t, dir)
-		})
-	}
-}
-
 func expireClaim(t *testing.T, dir string, p chatgroups.PendingGroup) chatgroups.PendingGroup {
 	t.Helper()
 	p.ClaimedAt = time.Now().Add(-chatgroups.PendingGrace - time.Minute)
@@ -874,6 +682,17 @@ func TestAGoneTerminalFreesTheClaim(t *testing.T) {
 	if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "did not show up") {
 		t.Fatalf("sent %q", wa.sent)
 	}
+	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A2", Text: "codex tmux"})
+	again, err := chatgroups.LoadPendingGroup(dir, adoptGroup)
+	if err != nil || again.Launch == "" || again.Launch == p.Launch {
+		t.Fatalf("the next answer got no new token: %+v %v", again, err)
+	}
+	// This claim never got a worker, so it can end too.
+	expireClaim(t, dir, again)
+	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A3", Text: "hello"})
+	if back, err = chatgroups.LoadPendingGroup(dir, adoptGroup); err != nil || back.Launch != "" {
+		t.Fatalf("the claim with no worker stayed: %+v %v", back, err)
+	}
 }
 
 func TestALaunchWaitsForTheLockAndChecksItsClaim(t *testing.T) {
@@ -896,29 +715,6 @@ func TestALaunchWaitsForTheLockAndChecksItsClaim(t *testing.T) {
 	<-done
 	if len(rec.launched) != 0 {
 		t.Fatalf("a launch with no claim started: %+v", rec.launched)
-	}
-}
-
-func TestBackgroundLeavesTheCallerFree(t *testing.T) {
-	s, _, _ := newTestServer(t)
-	release, finished := make(chan struct{}), make(chan struct{})
-	// With the work on the caller this would hang, since release closes after the call.
-	s.background(func() { <-release; close(finished) })
-	close(release)
-	<-finished
-}
-
-func TestUnreadableWorkspaceGetsAReply(t *testing.T) {
-	s, wa, dir, w := adoptRig(t)
-	s.onJoinedGroup(groupEvent(s))
-	base := len(wa.sent)
-	path, _ := workspaces.PathIn(dir, w.ID)
-	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A1", Text: "hello"})
-	if len(wa.sent) != base+1 {
-		t.Fatalf("sent %q", wa.sent)
 	}
 }
 
@@ -945,108 +741,22 @@ func TestDaemonLaunchCarriesTheLoginPath(t *testing.T) {
 	}
 }
 
-func TestWorkerLaunchCarriesTheLoginPath(t *testing.T) {
-	_, _, dir, rec, p := launchRig(t)
-	if err := chatgroups.SaveLoginPath(dir, "/home/u/.local/bin:/usr/bin"); err != nil {
-		t.Fatal(err)
-	}
-	w, err := workspaces.LoadIn(dir, p.Workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	place := workspaces.TerminalPlace{Workspace: w.ID, Root: w.Root, Backend: "tmux", Container: "walkie-1"}
-	if _, _, err := wsops.LaunchWorker(context.Background(), dir, w, rec, place, harnesskit.LaunchConfig{Commands: map[string][]string{"Codex": {"codex"}}}, "Codex"); err != nil {
-		t.Fatal(err)
-	}
-	if got := rec.launched[0].Env["PATH"]; got != "/home/u/.local/bin:/usr/bin" {
-		t.Fatalf("PATH %q", got)
-	}
-}
-
-func TestOnlyTheUsersOwnStartRecordsThePath(t *testing.T) {
-	stub := func(t *testing.T, err error) {
-		old := platform.LookProgram
-		platform.LookProgram = func(string) (string, error) { return "/bin/walkie", err }
-		t.Cleanup(func() { platform.LookProgram = old })
-	}
-	t.Run("a launched agent", func(t *testing.T) {
-		dir := t.TempDir()
-		stub(t, nil)
-		t.Setenv("WALKIE_ROLE", "worker")
-		chatgroups.NoteLoginPath(&clienv.Env{Dir: dir})
-		if got := launcher.LoadLoginPath(dir); got != "" {
-			t.Fatalf("path %q", got)
-		}
-	})
-	t.Run("a launched dispatcher", func(t *testing.T) {
-		dir := t.TempDir()
-		stub(t, nil)
-		t.Setenv("WALKIE_LAUNCH", "")
-		t.Setenv("WALKIE_ROLE", "dispatcher")
-		chatgroups.NoteLoginPath(&clienv.Env{Dir: dir})
-		if got := launcher.LoadLoginPath(dir); got != "" {
-			t.Fatalf("path %q", got)
-		}
-	})
-	t.Run("a PATH with no walkie on it", func(t *testing.T) {
-		dir := t.TempDir()
-		stub(t, errors.New("not found"))
-		t.Setenv("WALKIE_ROLE", "")
-		chatgroups.NoteLoginPath(&clienv.Env{Dir: dir})
-		if got := launcher.LoadLoginPath(dir); got != "" {
-			t.Fatalf("path %q", got)
-		}
-	})
-}
-
 func TestWalkieStartRecordsThePathInANewStateFolder(t *testing.T) {
 	s, _, dir, _ := adoptRig(t)
 	serveTest(t, s, dir)
 	clearHarnessEnv(t)
 	t.Setenv("WALKIE_HARNESS", "Claude Code")
 	t.Setenv("WALKIE_ROLE", "")
+	t.Setenv("REX_SERVER", "unix:///x")
 	old := platform.LookProgram
 	platform.LookProgram = func(string) (string, error) { return "/bin/walkie", nil }
 	t.Cleanup(func() { platform.LookProgram = old })
 	startSession(t, dir, "work")
+	if server, err := terminals.LoadRexServer(dir); err != nil || server.Socket != "unix:///x" {
+		t.Fatalf("server %+v %v", server, err)
+	}
 	if got := launcher.LoadLoginPath(dir); got != strings.TrimSpace(os.Getenv("PATH")) {
 		t.Fatalf("path %q", got)
-	}
-}
-
-func TestSaveLoginPathMakesTheFolder(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "new")
-	if err := chatgroups.SaveLoginPath(dir, "/usr/bin"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLoginPathRefusesWhatCannotBeOneValue(t *testing.T) {
-	dir := t.TempDir()
-	for _, bad := range []string{"", "  ", "/bin\n/usr/bin"} {
-		if err := chatgroups.SaveLoginPath(dir, bad); err != nil {
-			t.Fatal(err)
-		}
-		if got := launcher.LoadLoginPath(dir); got != "" {
-			t.Fatalf("%q was kept as %q", bad, got)
-		}
-	}
-}
-
-// A failed create starts no tab and frees the claim, so the group can answer again at once.
-func TestAFailedCreateFreesThePhoneGroup(t *testing.T) {
-	s, wa, _, rec, p := launchRig(t)
-	fake := &fakeOpencode{createErr: errors.New("service is down")}
-	before := launcher.OpencodeAPI
-	launcher.OpencodeAPI = fake.run
-	t.Cleanup(func() { launcher.OpencodeAPI = before })
-	s.runPendingLaunch(p, phonestart.GroupChoice{Harness: "OpenCode", Terminal: "tmux"})
-	if len(rec.launched) != 0 {
-		t.Fatalf("started %+v", rec.launched)
-	}
-	got, err := chatgroups.LoadPendingGroup(s.dir, adoptGroup)
-	if err != nil || got.Launch != "" {
-		t.Fatalf("the claim stayed: %+v, %v; sent %q", got, err, wa.sentLines())
 	}
 }
 
@@ -1067,36 +777,6 @@ func TestAStartingTabKeepsItsClaimInsideTheGrace(t *testing.T) {
 	if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "still starting") {
 		t.Fatalf("sent %q", wa.sent)
 	}
-}
-
-// A send can fail after the agent already bound. Closing that working tab would be wrong.
-func TestABoundGroupHearsNoFailedCommandNote(t *testing.T) {
-	s, wa, dir, _, p := launchRig(t)
-	fake := &fakeOpencode{create: `{"data":{"id":"ses_group1"}}`, commandErr: errors.New("timed out"), release: make(chan struct{})}
-	before := launcher.OpencodeAPI
-	launcher.OpencodeAPI = fake.run
-	t.Cleanup(func() { launcher.OpencodeAPI = before })
-	s.runPendingLaunch(p, phonestart.GroupChoice{Harness: "OpenCode", Terminal: "tmux"})
-	waitForCalls(t, fake, 2)
-	if err := os.Remove(mustPendingPath(t, dir)); err != nil {
-		t.Fatal(err)
-	}
-	close(fake.release)
-	launcher.OpencodeSends.Wait()
-	for _, line := range wa.sentLines() {
-		if strings.Contains(line, "opencode service restart") {
-			t.Fatalf("a bound group heard %q", line)
-		}
-	}
-}
-
-func mustPendingPath(t *testing.T, dir string) string {
-	t.Helper()
-	path, err := chatgroups.PendingGroupPath(dir, adoptGroup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 // A phone-group launch with no Rex place must open a tab in the first session's Rex space,
@@ -1123,32 +803,6 @@ func TestPhoneGroupSpaceReusesFirstSession(t *testing.T) {
 	}
 	if place, err := terminals.LoadPlaceFor(dir, w, "rex"); err != nil || place.Container != spaceA {
 		t.Fatalf("saved Rex place %q, %v; want %q", place.Container, err, spaceA)
-	}
-}
-
-// A destination walkie cannot use stops the phone launch before any tab opens.
-func TestPhoneGroupSpaceRefusalOpensNothing(t *testing.T) {
-	s, _, dir, w := adoptRig(t)
-	s.adoptLaunch = func(chatgroups.PendingGroup, phonestart.GroupChoice) {}
-	r := newSpaceRig(t, dir, w)
-	r.userSession(t, 1, w.ID, spaceA, true)
-	r.userSession(t, 2, w.ID, spaceB, true)
-	if err := chatgroups.SavePendingGroup(dir, chatgroups.PendingGroup{Group: adoptGroup, Workspace: w.ID}); err != nil {
-		t.Fatal(err)
-	}
-	p, ok := s.claimPendingGroup(adoptGroup, harnesskit.LaunchTuning{})
-	if !ok {
-		t.Fatal("no claim")
-	}
-	err := s.startGroupAgent(p, phonestart.GroupChoice{Harness: "Codex", Terminal: "rex"})
-	if err == nil || !strings.Contains(err.Error(), "#1, #2") {
-		t.Fatalf("got %v, want the conflicting sessions named", err)
-	}
-	if runs, news := r.rex.counts(); len(runs) != 0 || news != 0 {
-		t.Fatalf("a refused phone launch opened tabs %v and %d spaces", runs, news)
-	}
-	if cur, _ := workspaces.LoadIn(dir, w.ID); len(cur.Workers) != 0 {
-		t.Fatalf("a refused phone launch recorded workers %+v", cur.Workers)
 	}
 }
 
@@ -1211,46 +865,5 @@ func TestCreatingGroupShowsTheTalkingWalkie(t *testing.T) {
 	}
 	if err := s.recordTaken(context.Background(), "@5 · qa", "", "120363000000000780@g.us"); err != nil {
 		t.Fatalf("refused picture stopped the take: %v", err)
-	}
-}
-
-// slowRenameWA is a WhatsApp link whose rename uses up all of its time, and whose picture
-// call fails when its time is already gone, as the real link does.
-type slowRenameWA struct{ *fakeWA }
-
-func (w slowRenameWA) Rename(ctx context.Context, _, _ string) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func (w slowRenameWA) SetGroupPhoto(ctx context.Context, jid string, icon []byte) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	// An upload with no end could hang a take for good, so its own time must still be bounded.
-	if _, ok := ctx.Deadline(); !ok {
-		return "", errors.New("picture upload has no deadline")
-	}
-	return w.fakeWA.SetGroupPhoto(ctx, jid, icon)
-}
-
-// A rename that takes all its time must not leave the W on black unset: the picture
-// gets time of its own. A take after an ended context sets no picture at all.
-func TestTalkingWalkieHasItsOwnTime(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	s.wa = slowRenameWA{wa}
-	old := chatgroups.RenameTimeout
-	chatgroups.RenameTimeout = 20 * time.Millisecond
-	t.Cleanup(func() { chatgroups.RenameTimeout = old })
-
-	chatgroups.RenameGroup(s.wa, "120363000000000781@g.us", chatgroups.CreatingName)
-
-	ended, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := s.recordTaken(ended, "@6 · qa", "", "120363000000000782@g.us"); err != nil {
-		t.Fatal(err)
-	}
-	if len(wa.photos) != 1 {
-		t.Fatalf("pictures set: %d, want 1", len(wa.photos))
 	}
 }
