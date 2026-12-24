@@ -23,19 +23,27 @@ func noPushWaits(t *testing.T) {
 	t.Cleanup(func() { push.Sleep = old })
 }
 
+// answered is what answerServer got: how many requests, and the message in the last one.
+type answered struct {
+	posts   int
+	message string
+}
+
 // answerServer answers each post with the next status in the list, then 200. A redirect leads to
 // another path of this server.
-func answerServer(t *testing.T, codes ...int) (*httptest.Server, *int) {
+func answerServer(t *testing.T, codes ...int) (*httptest.Server, *answered) {
 	t.Helper()
 	var mu sync.Mutex
-	posts := 0
+	got := &answered{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		message, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		code := http.StatusOK
-		if posts < len(codes) {
-			code = codes[posts]
+		if got.posts < len(codes) {
+			code = codes[got.posts]
 		}
-		posts++
+		got.posts++
+		got.message = string(message)
 		mu.Unlock()
 		if code/100 == 3 {
 			w.Header().Set("Location", "/moved")
@@ -43,7 +51,7 @@ func answerServer(t *testing.T, codes ...int) (*httptest.Server, *int) {
 		w.WriteHeader(code)
 	}))
 	t.Cleanup(srv.Close)
-	return srv, &posts
+	return srv, got
 }
 
 // One bad moment at the push server must not lose the push: a transport error, 429 and 5xx are
@@ -71,10 +79,10 @@ func TestPushRetriesARefusedPost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			topicState(t, dir, "walkie-abc")
-			srv, posts := answerServer(t, tc.codes...)
+			srv, got := answerServer(t, tc.codes...)
 			err := push.NtfyTo(srv.URL, "secret-token", dir, "Session 1", "hi", "", false)
-			if *posts != tc.posts || (err == nil) != tc.ok {
-				t.Fatalf("posts %d err %v, want %d posts and ok %v", *posts, err, tc.posts, tc.ok)
+			if got.posts != tc.posts || got.message != "hi" || (err == nil) != tc.ok {
+				t.Fatalf("posts %d, last message %q, err %v, want %d posts with the message and ok %v", got.posts, got.message, err, tc.posts, tc.ok)
 			}
 			if err != nil && strings.Contains(err.Error(), "secret-token") {
 				t.Fatalf("error %q holds the token", err)

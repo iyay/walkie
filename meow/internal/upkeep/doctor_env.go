@@ -72,7 +72,7 @@ func DoctorPush(c *clienv.Env, r *DoctorReport, testPush bool) {
 		r.Line("ok", "push", "off")
 		return
 	}
-	server := strings.TrimRight(push.NtfyURL(c.Dir), "/")
+	server := push.NtfyURL(c.Dir)
 	token := push.NtfyToken(c.Dir, server)
 	var code int
 	var err error
@@ -95,7 +95,7 @@ func DoctorPush(c *clienv.Env, r *DoctorReport, testPush bool) {
 
 // pushHealth asks the push server's health page, which posts nothing.
 func pushHealth(server, token string) (int, error) {
-	req, err := http.NewRequest(http.MethodGet, server+"/v1/health", nil)
+	req, err := http.NewRequest(http.MethodGet, push.HealthURL(server), nil)
 	if err != nil {
 		return 0, err
 	}
