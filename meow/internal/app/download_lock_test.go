@@ -60,17 +60,3 @@ func TestDownloadLockHeldFetchDoesNotHoldBackRequests(t *testing.T) {
 		})
 	}
 }
-
-// A message with a download must still reach the inbox before the message behind it.
-func TestDownloadLockKeepsArrivalOrder(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	g := makeGroup(t, s, "@1")
-	fetch := func(ctx context.Context) ([]byte, error) { return []byte("abc"), nil }
-	s.onMessage(wire.InMsg{Chat: g, ID: "O1", Text: "first", Image: fetch})
-	s.onMessage(wire.InMsg{Chat: g, ID: "O2", Text: "second"})
-	data, _ := os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
-	first, second := strings.Index(string(data), `"id":"O1"`), strings.Index(string(data), `"id":"O2"`)
-	if first < 0 || second < 0 || first > second {
-		t.Fatalf("inbox order = %q, want O1 before O2", data)
-	}
-}

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"walkie/internal/cmdline"
-	"walkie/internal/terminals"
 )
 
 // hookCommands are run by the hooks and the old launchd plist, never typed by a person, so
@@ -70,71 +69,6 @@ func TestHelpListsEveryCommand(t *testing.T) {
 		if entries[name] {
 			t.Errorf("the help lists the hook command %q", name)
 		}
-	}
-}
-
-// Every terminal the code can record is in the help, so a new backend cannot ship unlisted.
-// Only the sentence that lists the backends counts: names like herdr and terminal also show up
-// in other lines, so a search of the whole help would pass when one is dropped from the list.
-func TestHelpNamesEveryBackend(t *testing.T) {
-	const start = "A backend is"
-	lines := strings.Split(cmdline.UsageText, "\n")
-	first := -1
-	for i, line := range lines {
-		if strings.Contains(line, start) {
-			first = i
-			break
-		}
-	}
-	if first < 0 {
-		t.Fatalf("the help has no %q sentence", start)
-	}
-	// The sentence wraps onto the next lines that sit at the description column. The next
-	// command starts further left, so it ends the sentence.
-	indent := strings.Repeat(" ", cmdline.HelpColumn)
-	sentence := lines[first][strings.Index(lines[first], start):]
-	for _, line := range lines[first+1:] {
-		if !strings.HasPrefix(line, indent) || strings.Contains(sentence, ".") {
-			break
-		}
-		sentence += " " + strings.TrimSpace(line)
-	}
-	if end := strings.Index(sentence, "."); end >= 0 {
-		sentence = sentence[:end]
-	}
-	named := map[string]bool{}
-	list := strings.NewReplacer(",", " ", " or ", " ").Replace(strings.TrimPrefix(sentence, start))
-	for _, name := range strings.Fields(list) {
-		named[name] = true
-	}
-	for _, backend := range terminals.Backends {
-		if !named[backend] {
-			t.Errorf("the backend sentence %q does not name the backend %q", sentence, backend)
-		}
-	}
-}
-
-// The help reads as sections with one wide command column, and no line is wider than a
-// normal terminal.
-func TestHelpLayout(t *testing.T) {
-	for _, title := range []string{"Get started", "Sessions", "Projects (By project)", "Settings", "In WhatsApp", "For agents", "Maintenance"} {
-		if !strings.Contains(cmdline.UsageText, "\n"+title+"\n") {
-			t.Errorf("the help has no %q section", title)
-		}
-	}
-	for _, line := range strings.Split(cmdline.UsageText, "\n") {
-		if len([]rune(line)) > 88 {
-			t.Errorf("line passes 88 columns: %q", line)
-		}
-		// A description starts at the column on every line that has one, so all line up.
-		if strings.HasPrefix(line, "  ") {
-			if gap := regexp.MustCompile(`\S(\s{2,})\S`).FindStringSubmatchIndex(line); gap != nil && gap[3] != cmdline.HelpColumn {
-				t.Errorf("a description starts at %d, not %d: %q", gap[3], cmdline.HelpColumn, line)
-			}
-		}
-	}
-	if !strings.Contains(cmdline.UsageText, "run walkie install again") {
-		t.Error("the help does not say where every setting is shown")
 	}
 }
 

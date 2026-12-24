@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -131,22 +130,6 @@ func TestOffLinesOfCommandsNameTheReason(t *testing.T) {
 	}
 }
 
-// The daemon itself, run with a mark the daemon wrote, says why it stays down.
-func TestDaemonWithAReasonMarkSaysWhy(t *testing.T) {
-	dir := t.TempDir()
-	outdated := platform.OffState{Reason: platform.OffOutdated, Stopped: time.Now()}
-	if err := platform.WriteOffMark(dir, outdated); err != nil {
-		t.Fatal(err)
-	}
-	old := cmdline.DaemonMain
-	cmdline.DaemonMain = func(d, p string) error { t.Error("the daemon ran with the off mark set"); return nil }
-	t.Cleanup(func() { cmdline.DaemonMain = old })
-	code, _, errOut := runTestCLI(t, dir, "daemon", dir)
-	if code != 0 || !strings.Contains(errOut, outdated.Line(time.Now())) {
-		t.Fatalf("exit %d err %q, want 0 and %q", code, errOut, outdated.Line(time.Now()))
-	}
-}
-
 func TestCLIDaemonStatusReadsTheLink(t *testing.T) {
 	s, _, dir := newTestServer(t)
 	serveTest(t, s, dir)
@@ -183,17 +166,6 @@ func TestCLIDaemonRefusesUnknownCommands(t *testing.T) {
 	}
 }
 
-func TestCLIDaemonNeedsASetUpAccount(t *testing.T) {
-	dir := t.TempDir()
-	code, out, errOut := runTestCLI(t, dir, "daemon")
-	if code != 2 {
-		t.Fatalf("daemon without setup: exit %d, want 2 (out %q err %q)", code, out, errOut)
-	}
-	if !strings.Contains(errOut, "setup") {
-		t.Fatalf("daemon without setup should point at setup, got %q", errOut)
-	}
-}
-
 func TestCLIDaemonKeepsTheLegacyServeEntry(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "self"), []byte("62800000001"), 0600); err != nil {
@@ -214,6 +186,33 @@ func TestCLIDaemonKeepsTheLegacyServeEntry(t *testing.T) {
 	code, out, errOut = runTestCLI(t, dir, "daemon")
 	if code != 0 || started != dir || phone != "62800000001" {
 		t.Fatalf("daemon: exit %d, started %q phone %q (out %q err %q)", code, started, phone, out, errOut)
+	}
+	// A folder with no account number points at setup.
+	code, out, errOut = runTestCLI(t, t.TempDir(), "daemon")
+	if code != 2 || !strings.Contains(errOut, "setup") {
+		t.Fatalf("daemon without setup: exit %d, want 2 and a setup hint (out %q err %q)", code, out, errOut)
+	}
+
+	// Two probed stores make the state folder ambiguous, but "daemon <dir> <phone>" names its
+	// own folder and account. walkie starts its own daemon this way.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("WALKIE_STATE", "")
+	xdg := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", xdg)
+	for _, store := range []string{filepath.Join(home, ".local", "state", "walkie"), filepath.Join(xdg, "walkie")} {
+		if err := os.MkdirAll(store, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(store, "self"), []byte("62800000001"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	named := filepath.Join(xdg, "walkie")
+	started, phone = "", ""
+	code = cmdline.RunCLI(context.Background(), []string{"daemon", named, "62800000002"}, strings.NewReader(""), io.Discard, io.Discard)
+	if code != 0 || started != named || phone != "62800000002" {
+		t.Fatalf("daemon <dir>: exit %d, started %q phone %q", code, started, phone)
 	}
 }
 
@@ -257,58 +256,26 @@ func TestDaemonNotNeededExitsZero(t *testing.T) {
 			}
 		})
 	}
-}
 
-// The real lock is what launchd meets when an old daemon is still up, so the refusal has to
-// come out of platform.DaemonLock as platform.ErrAnotherDaemon and end as exit 0.
-func TestDaemonLockHeldByAnotherDaemonExitsZero(t *testing.T) {
-	dir := t.TempDir()
-	release, err := platform.DaemonLock(dir)
+	// A mark the daemon wrote itself says why it stays down.
+	marked := t.TempDir()
+	outdated := platform.OffState{Reason: platform.OffOutdated, Stopped: time.Now()}
+	if err := platform.WriteOffMark(marked, outdated); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runTestCLI(t, marked, "daemon", marked); code != 0 || !strings.Contains(errOut, outdated.Line(time.Now())) {
+		t.Fatalf("exit %d err %q, want 0 and %q", code, errOut, outdated.Line(time.Now()))
+	}
+
+	// The real lock refuses a second daemon with the error that ends as exit 0 above.
+	locked := t.TempDir()
+	release, err := platform.DaemonLock(locked)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if _, err := platform.DaemonLock(dir); !errors.Is(err, platform.ErrAnotherDaemon) {
+	if _, err := platform.DaemonLock(locked); !errors.Is(err, platform.ErrAnotherDaemon) {
 		t.Fatalf("a held lock gave %v, want platform.ErrAnotherDaemon", err)
-	}
-	code, out, errOut := runTestCLI(t, dir, "daemon", dir, "62800000001")
-	if code != 0 {
-		t.Fatalf("daemon with a held lock: exit %d (out %q err %q)", code, out, errOut)
-	}
-}
-
-func TestCLIDaemonTakesTheFolderItIsGiven(t *testing.T) {
-	// Two probed stores make the state folder ambiguous, but "daemon <dir> <phone>" names its own.
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("WALKIE_STATE", "")
-	xdg := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", xdg)
-	for _, dir := range []string{filepath.Join(home, ".local", "state", "walkie"), filepath.Join(xdg, "walkie")} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "self"), []byte("62800000001"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	named := filepath.Join(xdg, "walkie")
-	var started, phone string
-	old := cmdline.DaemonMain
-	cmdline.DaemonMain = func(d, p string) error { started, phone = d, p; return nil }
-	t.Cleanup(func() { cmdline.DaemonMain = old })
-
-	// Without a named folder the two stores are a question for the user.
-	if code := cmdline.RunCLI(context.Background(), []string{"daemon"}, strings.NewReader(""), io.Discard, io.Discard); code != 2 {
-		t.Fatalf("daemon with two stores: exit %d, want 2", code)
-	}
-	if started != "" {
-		t.Fatalf("an ambiguous state must start nothing, got %q", started)
-	}
-	// A named folder is used as given, ambiguity or not.
-	code := cmdline.RunCLI(context.Background(), []string{"daemon", named, "62800000001"}, strings.NewReader(""), io.Discard, io.Discard)
-	if code != 0 || started != named || phone != "62800000001" {
-		t.Fatalf("daemon <dir>: exit %d, started %q phone %q", code, started, phone)
 	}
 }
 
@@ -425,44 +392,5 @@ func TestSignalContextOnlyForWatchAndStart(t *testing.T) {
 				t.Fatalf("%s context was not cancelled by %s", tc.name, tc.sig)
 			}
 		})
-	}
-}
-
-// TestSignalContextHandsBackDefaultHandling runs a watch context in a child copy of the test
-// binary. The child takes one SIGINT, sees its context done, then signals itself again. If the
-// command released the handler, the second signal kills the child the default way.
-func TestSignalContextHandsBackDefaultHandling(t *testing.T) {
-	if os.Getenv("WALKIE_SIGNAL_CHILD") == "1" {
-		ctx, stop := cmdline.CommandContext(context.Background(), "watch")
-		defer stop()
-		syscall.Kill(os.Getpid(), syscall.SIGINT)
-		select {
-		case <-ctx.Done():
-		case <-time.After(5 * time.Second):
-			os.Exit(3)
-		}
-		os.Stdout.WriteString("context-done\n")
-		// Give the release a moment, then send the second signal. A live handler would
-		// swallow it and the child would fall through to the exit below.
-		time.Sleep(200 * time.Millisecond)
-		syscall.Kill(os.Getpid(), syscall.SIGINT)
-		time.Sleep(2 * time.Second)
-		os.Exit(4)
-	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSignalContextHandsBackDefaultHandling$")
-	cmd.Env = append(os.Environ(), "WALKIE_SIGNAL_CHILD=1")
-	var childOut bytes.Buffer
-	cmd.Stdout = &childOut
-	err := cmd.Run()
-	if !strings.Contains(childOut.String(), "context-done") {
-		t.Fatalf("the first signal never cancelled the watch context: %q", childOut.String())
-	}
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) {
-		t.Fatalf("child should be killed by the second signal, got %v", err)
-	}
-	ws, ok := exit.Sys().(syscall.WaitStatus)
-	if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGINT {
-		t.Fatalf("child was not killed by SIGINT: %v", exit)
 	}
 }

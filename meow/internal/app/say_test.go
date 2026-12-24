@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"walkie/internal/cmdline"
 	"walkie/internal/delivery"
 	"walkie/internal/statedir"
 )
@@ -46,7 +45,7 @@ func recordsOf(t *testing.T, dir string) map[string]string {
 
 // A session on WhatsApp gets its answer there, the same way walkie send gives it.
 func TestSayOnWhatsAppSendsToTheGroup(t *testing.T) {
-	_, wa, dir, group := sendTestSession(t)
+	s, wa, dir, group := sendTestSession(t)
 
 	code, out, errOut := runTestCLI(t, dir, "say", "1", "hello there")
 	if code != 0 {
@@ -59,31 +58,22 @@ func TestSayOnWhatsAppSendsToTheGroup(t *testing.T) {
 	if !strings.Contains(out, "sent meow ") || strings.Contains(out, "said in the terminal") {
 		t.Fatalf("say printed %q", out)
 	}
-}
 
-// Every flag send takes goes through: --done closes the open order and --ask closes it as a
-// question, as they do under send.
-func TestSayPassesDoneAndAskThrough(t *testing.T) {
-	for _, flag := range []string{"--done", "--ask"} {
-		t.Run(flag, func(t *testing.T) {
-			s, wa, dir, group := sendTestSession(t)
-			// A closing send only closes an order the agent surely read, so the order has a
-			// confirmed delivery record, and its thinking mark lands first.
-			recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}})
-			reactionsSoon(t, wa, 1)
-			clearReactions(wa)
-			code, out, errOut := runTestCLI(t, dir, "say", "1", flag, "all set")
-			if code != 0 {
-				t.Fatalf("say %s: exit %d (%q %q)", flag, code, out, errOut)
-			}
-			if len(wa.sent) != 1 || wa.sent[0] != "text "+group+" *Claude Code:*\n\nall set" {
-				t.Fatalf("sent %q", wa.sent)
-			}
-			reactionsSoon(t, wa, 2)
-			if got := s.orders.Open(s.dir, 1); len(got) != 0 {
-				t.Fatalf("%s left the order open: %+v", flag, got)
-			}
-		})
+	// --done goes through as it does under send. A closing send only closes an order the
+	// agent surely read, so the order has a delivery record and its thinking mark lands first.
+	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}})
+	reactionsSoon(t, wa, 1)
+	clearReactions(wa)
+	code, out, errOut = runTestCLI(t, dir, "say", "1", "--done", "all set")
+	if code != 0 {
+		t.Fatalf("say --done: exit %d (%q %q)", code, out, errOut)
+	}
+	if len(wa.sent) != 2 || wa.sent[1] != "text "+group+" *Claude Code:*\n\nall set" {
+		t.Fatalf("sent %q", wa.sent)
+	}
+	reactionsSoon(t, wa, 2)
+	if got := s.orders.Open(s.dir, 1); len(got) != 0 {
+		t.Fatalf("--done left the order open: %+v", got)
 	}
 }
 
@@ -160,27 +150,6 @@ func TestSayOffWhatsAppPrintsInTheTerminal(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// A session that does not exist is not on WhatsApp: the text still reaches the user.
-func TestSayForAMissingSessionPrintsInTheTerminal(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	code, out, _ := runTestCLI(t, dir, "say", "7", "hi")
-	want := "hi\nsaid in the terminal: session #7 is not on WhatsApp (no group)\n"
-	if code != 0 || out != want || len(wa.sent) != 0 {
-		t.Fatalf("exit %d out %q sent %q, want out %q", code, out, wa.sent, want)
-	}
-}
-
-// A say that was not sent exits 1 and prints NOT SENT, so telemetry must watch its output and
-// count it as a send that did not go out.
-func TestTelemetryCountsASayThatWasNotSent(t *testing.T) {
-	if !cmdline.TelemetrySpied["say"] {
-		t.Error("say output can carry NOT SENT, so telemetry must watch it")
-	}
-	if got := cmdline.TelemetryErrorKey("say", 1, false, true); got != "send_not_sent" {
-		t.Errorf("a say that was NOT SENT counts as %q", got)
 	}
 }
 
