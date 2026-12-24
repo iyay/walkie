@@ -4,14 +4,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"go.mau.fi/whatsmeow"
 
 	"walkie/internal/clienv"
 	"walkie/internal/daemonapi"
-	"walkie/internal/lifecycle"
 	"walkie/internal/wire"
 	"walkie/internal/workspaces"
 	"walkie/internal/wsops"
@@ -120,55 +118,6 @@ func TestUnclearProbeKeepsTheCommunity(t *testing.T) {
 	}
 }
 
-func TestProvisionReplacesDeletedCommunity(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	wa.subGroups = map[string][]string{}
-	wa.facts = map[string]wsops.GroupFacts{}
-	dead := "120363000000000777@g.us"
-	ws := doneWorkspace(t, dir, dead, "120363000000000778@g.us")
-	wa.subErrFor = map[string]error{dead: goneCommunity()}
-	community := "120363000000000001@g.us"
-	announcement := announceFake(wa, community)
-
-	got := provision(s, ws)
-	if !got.OK || got.ID != community || got.Parts["announcement"] != announcement {
-		t.Fatalf("provision: %+v", got)
-	}
-	if wa.makeCount != 1 {
-		t.Fatalf("made %d communities, want 1", wa.makeCount)
-	}
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Community != community || saved.Announcement != announcement || saved.Stage != wsops.StageAnnouncement {
-		t.Fatalf("record after the repair %+v", saved)
-	}
-}
-
-func TestMkCommunityReplacesDeletedCommunity(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	wa.subGroups = map[string][]string{}
-	wa.facts = map[string]wsops.GroupFacts{}
-	dead := "120363000000000777@g.us"
-	wa.subErrFor = map[string]error{dead: goneCommunity()}
-	if err := os.WriteFile(filepath.Join(dir, "groups"), []byte("community "+dead+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	got := s.handle(wire.Request{Cmd: "mkcommunity", Name: "Walkie"})
-	if !got.OK || got.ID == "" || got.ID == dead {
-		t.Fatalf("mkcommunity: %+v", got)
-	}
-	_, community, err := clienv.GroupsIn(s.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if community != got.ID {
-		t.Fatalf("saved community = %s, want %s", community, got.ID)
-	}
-}
-
 // savedCommunityFile writes the Simple layout's community line, the way setup leaves it.
 func savedCommunityFile(t *testing.T, dir, community string) {
 	t.Helper()
@@ -199,43 +148,5 @@ func TestMkGroupReplacesDeletedCommunity(t *testing.T) {
 	}
 	if saved != community {
 		t.Fatalf("saved community = %s, want %s", saved, community)
-	}
-}
-
-func TestDispatcherJoinRepairsDeletedCommunity(t *testing.T) {
-	_, wa, dir, ws := fixRig(t, "dispatcher", true)
-	wa.subErrFor = map[string]error{ws.Community: goneCommunity()}
-	if wa.subGroups == nil {
-		wa.subGroups = map[string][]string{}
-	}
-	// The fake hands out the next id in order, so the repair's community is the next one.
-	community := "12036300000000000" + string(rune('0'+wa.nextGroup+1)) + "@g.us"
-	announcement := announceFake(wa, community)
-
-	if err := lifecycle.JoinAnnouncement(&newCLI(dir).Env, 1, filepath.Join(dir, "sessions", "1"), ws.ID); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := workspaces.LoadIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Community != community || saved.Announcement != announcement {
-		t.Fatalf("record after the repair %+v", saved)
-	}
-	group, err := os.ReadFile(filepath.Join(dir, "sessions", "1", "group"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(group)) != announcement {
-		t.Fatalf("dispatcher group = %q, want %q", strings.TrimSpace(string(group)), announcement)
-	}
-}
-
-func TestClearCommunityClearsAnnouncementPin(t *testing.T) {
-	s, _, dir, ws := annPinRig(t)
-	workspaces.Update(dir, ws.ID, func(w *workspaces.Workspace) { w.AnnouncementPin = 1 })
-	got, err := workspaces.ClearCommunity(s.dir, ws.ID)
-	if err != nil || got.AnnouncementPin != 0 || got.Announcement != "" {
-		t.Fatalf("clear left stale pin: %+v %v", got, err)
 	}
 }

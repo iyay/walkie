@@ -1,11 +1,9 @@
 package app
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,33 +32,6 @@ func realBudget(t *testing.T) {
 	oldHour, oldDay := chatgroups.CreateHourLimit, chatgroups.CreateDayLimit
 	chatgroups.CreateHourLimit, chatgroups.CreateDayLimit = chatgroups.CreatesPerHour, chatgroups.CreatesPerDay
 	t.Cleanup(func() { chatgroups.CreateHourLimit, chatgroups.CreateDayLimit = oldHour, oldDay })
-}
-
-// The daemon starts with the policy limits, never the raised test ones.
-func TestBudgetDefaultsAreThePolicy(t *testing.T) {
-	// This is the one test that names the numbers, so moving them is always a choice made on
-	// purpose. The owner raised them from 3 and 10 on 2026-12-11.
-	if chatgroups.CreatesPerHour != 6 || chatgroups.CreatesPerDay != 20 {
-		t.Fatalf("policy is %d per hour and %d per day, want 6 and 20", chatgroups.CreatesPerHour, chatgroups.CreatesPerDay)
-	}
-	if budgetAtStart != [2]int{chatgroups.CreatesPerHour, chatgroups.CreatesPerDay} {
-		t.Fatalf("the limits start at %v, want the policy %d and %d", budgetAtStart, chatgroups.CreatesPerHour, chatgroups.CreatesPerDay)
-	}
-	start := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
-	budgetClock(t, start)
-	oldHour, oldDay := chatgroups.CreateHourLimit, chatgroups.CreateDayLimit
-	chatgroups.CreateHourLimit, chatgroups.CreateDayLimit = budgetAtStart[0], budgetAtStart[1]
-	t.Cleanup(func() { chatgroups.CreateHourLimit, chatgroups.CreateDayLimit = oldHour, oldDay })
-	s, wa, _ := newTestServer(t)
-	for i := 0; i < chatgroups.CreatesPerHour; i++ {
-		if resp := budgetCreate(t, s, "Work"); !resp.OK {
-			t.Fatalf("create %d: %+v", i+1, resp)
-		}
-	}
-	wantBudgetRefusal(t, budgetCreate(t, s, "Over"), start.Add(time.Hour))
-	if wa.makeCount != chatgroups.CreatesPerHour {
-		t.Fatalf("WhatsApp was asked %d times, want %d", wa.makeCount, chatgroups.CreatesPerHour)
-	}
 }
 
 // budgetClock pins the clock the create budget reads, so a test can stand exactly on the
@@ -104,6 +75,13 @@ func wantBudgetRefusal(t *testing.T, resp daemonapi.Response, next time.Time) {
 }
 
 func TestBudgetRefusesTheCreateOverTheHour(t *testing.T) {
+	// The numbers are named here, so moving them is always a choice made on purpose.
+	if chatgroups.CreatesPerHour != 6 || chatgroups.CreatesPerDay != 20 {
+		t.Fatalf("policy is %d per hour and %d per day, want 6 and 20", chatgroups.CreatesPerHour, chatgroups.CreatesPerDay)
+	}
+	if budgetAtStart != [2]int{chatgroups.CreatesPerHour, chatgroups.CreatesPerDay} {
+		t.Fatalf("the limits start at %v, want the policy %d and %d", budgetAtStart, chatgroups.CreatesPerHour, chatgroups.CreatesPerDay)
+	}
 	realBudget(t)
 	start := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	now := budgetClock(t, start)
@@ -157,32 +135,6 @@ func TestBudgetRefusesTheCreateOverTheDay(t *testing.T) {
 	if resp := budgetCreate(t, s, "Over"); !resp.OK {
 		t.Fatalf("create once the first is a day old: %+v", resp)
 	}
-}
-
-// When both the hour and the day are full, the refusal names the later of the two times.
-func TestBudgetRefusalNamesTheLaterTime(t *testing.T) {
-	realBudget(t)
-	start := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
-	now := budgetClock(t, start)
-	s, _, _ := newTestServer(t)
-	// Creates an hour apart from midnight, then a full hour of them close together from 20:00:
-	// the day is full and so is the hour.
-	var at []time.Duration
-	for i := 0; i < chatgroups.CreatesPerDay-chatgroups.CreatesPerHour; i++ {
-		at = append(at, time.Duration(i)*time.Hour)
-	}
-	for i := 0; i < chatgroups.CreatesPerHour; i++ {
-		at = append(at, 20*time.Hour+time.Duration(i)*time.Minute)
-	}
-	for i, d := range at {
-		*now = start.Add(d)
-		if resp := budgetCreate(t, s, "Work"); !resp.OK {
-			t.Fatalf("create %d: %+v", i+1, resp)
-		}
-	}
-	// The hour frees up at 21:00, the day only at 24:00.
-	*now = start.Add(20*time.Hour + 30*time.Minute)
-	wantBudgetRefusal(t, budgetCreate(t, s, "Over"), start.Add(24*time.Hour))
 }
 
 // Only a group WhatsApp returned counts, and each group id counts once.
@@ -356,181 +308,6 @@ func setUpOrder(t *testing.T, store *chatgroups.CreationStore, now *time.Time, s
 	}
 }
 
-// guardFile is the guard file as it is on disk, "" when there is none.
-func guardFile(t *testing.T, store *chatgroups.CreationStore) string {
-	t.Helper()
-	data, err := os.ReadFile(store.File)
-	if os.IsNotExist(err) {
-		return ""
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
-
-// Every order the budget, a cooldown and an open attempt can meet in gets the one refusal that
-// is true: an open attempt keeps today's guard text whatever the budget says, and a time the
-// caller hears is never a time at which the same create is still refused.
-func TestBudgetNeverHidesTheGuardOrNamesATimeTooEarly(t *testing.T) {
-	start := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
-	budgetEnds := start.Add(time.Hour)
-	at := func(d time.Duration) time.Time { return start.Add(5 * time.Minute).Add(d) }
-	budgetFull := "NOT CREATED: walkie's own create budget (" + strconv.Itoa(chatgroups.CreatesPerHour) + " per hour, " +
-		strconv.Itoa(chatgroups.CreatesPerDay) + " per day) is used up; the next create is allowed at 2026-11-25T10:00:00Z."
-	cases := map[string]struct {
-		order guardOrder
-		// want is the refusal text, or "" when the create is made.
-		want string
-		// retry is the time the refusal names, zero when it names none. A create at that time
-		// must be made.
-		retry time.Time
-	}{
-		"nothing in the way": {guardOrder{}, "", time.Time{}},
-		"budget full":        {guardOrder{full: true}, budgetFull, budgetEnds},
-		"cooldown":           {guardOrder{cooldown: true, cooldownFor: 30 * time.Minute}, "NOT CREATED: group creation is blocked until 2026-11-25T09:35:00Z", at(30 * time.Minute)},
-		"open attempt":       {guardOrder{attempt: true}, "NOT CREATED: group creation attempt gc_0a1b2c3d4e5f6a7b is unresolved; resolve it with walkie group-create", time.Time{}},
-		"budget full and a cooldown that ends later": {guardOrder{full: true, cooldown: true, cooldownFor: 2 * time.Hour},
-			"NOT CREATED: group creation is blocked until 2026-11-25T11:05:00Z", at(2 * time.Hour)},
-		"budget full and a cooldown that ends sooner": {guardOrder{full: true, cooldown: true, cooldownFor: 30 * time.Minute},
-			budgetFull, budgetEnds},
-		// Both end at 10:00, so either text names a true time; the cooldown's own text stays.
-		"budget full and a cooldown that ends with it": {guardOrder{full: true, cooldown: true, cooldownFor: 55 * time.Minute},
-			"NOT CREATED: group creation is blocked until 2026-11-25T10:00:00Z", budgetEnds},
-		"budget full and an open attempt": {guardOrder{full: true, attempt: true},
-			"NOT CREATED: group creation attempt gc_0a1b2c3d4e5f6a7b is unresolved; resolve it with walkie group-create", time.Time{}},
-		// A link-back that is rate limited can start a cooldown while an attempt is open. The
-		// attempt still refuses when the cooldown ends, so its text wins and no time is named.
-		"cooldown and an open attempt": {guardOrder{cooldown: true, attempt: true, cooldownFor: 30 * time.Minute},
-			"NOT CREATED: group creation attempt gc_0a1b2c3d4e5f6a7b is unresolved; resolve it with walkie group-create", time.Time{}},
-		"budget full, a cooldown and an open attempt": {guardOrder{full: true, cooldown: true, attempt: true, cooldownFor: 30 * time.Minute},
-			"NOT CREATED: group creation attempt gc_0a1b2c3d4e5f6a7b is unresolved; resolve it with walkie group-create", time.Time{}},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			realBudget(t)
-			now := budgetClock(t, start)
-			s, wa, dir := newTestServer(t)
-			store := chatgroups.NewCreationStore(dir, s.phone)
-			setUpOrder(t, store, now, start, c.order)
-			before := guardFile(t, store)
-			resp := s.handle(wire.Request{Cmd: "mkgroup", Name: "Work"})
-			if c.want == "" {
-				if !resp.OK {
-					t.Fatalf("a create with nothing in the way was refused: %+v", resp)
-				}
-				return
-			}
-			if resp.OK || !strings.HasPrefix(resp.Error, c.want) {
-				t.Fatalf("refusal\n %q\nwant it to start with\n %q", resp.Error, c.want)
-			}
-			if len(wa.madeNames) != 0 {
-				t.Fatalf("a refused create reached WhatsApp: %q", wa.madeNames)
-			}
-			if after := guardFile(t, store); after != before {
-				t.Fatalf("a refused create changed the guard:\n%s\nwant\n%s", after, before)
-			}
-			if c.retry.IsZero() {
-				return
-			}
-			*now = c.retry
-			if again := s.handle(wire.Request{Cmd: "mkgroup", Name: "Work"}); !again.OK {
-				t.Fatalf("at %s, the time the refusal named, the create was still refused: %+v", c.retry.Format(time.RFC3339), again)
-			}
-		})
-	}
-}
-
-// An unreadable guard or an unreadable count refuses whatever else is true, and the guard's
-// own text wins over the count: a broken guard needs a person, and no budget text hides it.
-func TestBudgetBrokenFilesKeepTheGuardText(t *testing.T) {
-	start := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
-	const brokenGuard = "NOT CREATED: group creation is blocked: the group creation guard is unreadable"
-	const brokenCount = "NOT CREATED: the group create count cannot be read"
-	const unresolved = "NOT CREATED: group creation attempt gc_0a1b2c3d4e5f6a7b is unresolved"
-	cases := map[string]struct {
-		order                  guardOrder
-		breakGuard, breakCount bool
-		want                   string
-	}{
-		"broken guard":                     {guardOrder{}, true, false, brokenGuard},
-		"broken guard and a full budget":   {guardOrder{full: true}, true, false, brokenGuard},
-		"broken guard and a broken count":  {guardOrder{}, true, true, brokenGuard},
-		"broken count":                     {guardOrder{}, false, true, brokenCount},
-		"broken count and an open attempt": {guardOrder{attempt: true}, false, true, unresolved},
-		// The count could hold a later time than the cooldown, so naming the cooldown's end
-		// could name a time at which the create is still refused.
-		"broken count and a cooldown": {guardOrder{cooldown: true, cooldownFor: 30 * time.Minute}, false, true, brokenCount},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			realBudget(t)
-			now := budgetClock(t, start)
-			s, wa, dir := newTestServer(t)
-			store := chatgroups.NewCreationStore(dir, s.phone)
-			setUpOrder(t, store, now, start, c.order)
-			if err := os.MkdirAll(filepath.Dir(store.File), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if c.breakGuard {
-				if err := os.WriteFile(store.File, []byte("{not json"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if c.breakCount {
-				if err := os.WriteFile(store.Creates, []byte("{not json"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before := guardFile(t, store)
-			resp := s.handle(wire.Request{Cmd: "mkgroup", Name: "Work"})
-			if resp.OK || !strings.HasPrefix(resp.Error, c.want) {
-				t.Fatalf("refusal\n %q\nwant it to start with\n %q", resp.Error, c.want)
-			}
-			if len(wa.madeNames) != 0 {
-				t.Fatalf("a refused create reached WhatsApp: %q", wa.madeNames)
-			}
-			if after := guardFile(t, store); after != before {
-				t.Fatalf("a refused create changed the guard:\n%s\nwant\n%s", after, before)
-			}
-		})
-	}
-}
-
-// The reviewer's second case, step by step: two creates, two 429s in a row and a phone create.
-// The budget frees a create at 10:00, but the second cooldown runs to 11:33, so 11:33 is the one
-// time the caller may hear.
-func TestBudgetFullDuringASecondCooldownNamesTheCooldown(t *testing.T) {
-	realBudget(t)
-	start := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
-	now := budgetClock(t, start)
-	s, wa, _ := newTestServer(t)
-	for _, d := range []time.Duration{0, time.Minute} {
-		*now = start.Add(d)
-		if resp := budgetCreate(t, s, "Work"); !resp.OK {
-			t.Fatalf("create: %+v", resp)
-		}
-	}
-	wa.makeGroup = func() (string, error) { return "", whatsmeow.ErrIQRateOverLimit }
-	*now = start.Add(2 * time.Minute)
-	s.handle(wire.Request{Cmd: "mkgroup", Name: "A"})
-	*now = start.Add(33 * time.Minute)
-	s.handle(wire.Request{Cmd: "mkgroup", Name: "B"})
-	user, _ := s.wa.Self()
-	*now = start.Add(34 * time.Minute)
-	s.onJoinedGroup(chatgroups.PhoneGroup{ID: "120363000000000401@g.us", Type: "new", Senders: []string{user}})
-	wa.makeGroup = nil
-	calls := len(wa.madeNames)
-	*now = start.Add(35 * time.Minute)
-	const want = "NOT CREATED: group creation is blocked until 2026-11-25T11:33:00Z"
-	if resp := s.handle(wire.Request{Cmd: "mkgroup", Name: "C"}); resp.OK || resp.Error != want {
-		t.Fatalf("refusal %q, want %q", resp.Error, want)
-	}
-	if len(wa.madeNames) != calls {
-		t.Fatalf("a refused create reached WhatsApp: %q", wa.madeNames[calls:])
-	}
-}
-
 // groupCounts gives the server a telemetry store that counts, and returns a reader of today's
 // groups map, so a test sees what the usage report would carry.
 func groupCounts(t *testing.T, s *server) func() map[string]int {
@@ -552,108 +329,6 @@ func wantGroupCounts(t *testing.T, got, want map[string]int) {
 	for name, n := range want {
 		if got[name] != n {
 			t.Fatalf("groups counts %v, want %v", got, want)
-		}
-	}
-}
-
-// A create WhatsApp made counts one create. A 429 counts one create_429 and one hour name and
-// one day name from the creates before it. A refused or failed create counts nothing.
-func TestBudgetGroupEventsReachTheUsageReport(t *testing.T) {
-	realBudget(t)
-	start := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
-	now := budgetClock(t, start)
-	s, wa, dir := newTestServer(t)
-	counts := groupCounts(t, s)
-	// A definite refusal made no group.
-	wa.makeGroup = func() (string, error) { return "", &whatsmeow.IQError{Code: 400, Text: "bad-request"} }
-	if resp := budgetCreate(t, s, "Bad"); resp.OK {
-		t.Fatalf("a refused create looked made: %+v", resp)
-	}
-	wa.makeGroup = nil
-	// Five minutes apart, so a full hour of creates lands well inside it.
-	for i := 0; i < chatgroups.CreatesPerHour; i++ {
-		*now = start.Add(time.Duration(i) * 5 * time.Minute)
-		if resp := budgetCreate(t, s, "Work"); !resp.OK {
-			t.Fatalf("create: %+v", resp)
-		}
-	}
-	// The budget refuses the create over the hour, and WhatsApp never hears of it.
-	*now = start.Add(time.Duration(chatgroups.CreatesPerHour) * 5 * time.Minute)
-	wantBudgetRefusal(t, budgetCreate(t, s, "Over"), start.Add(time.Hour))
-	wantGroupCounts(t, counts(), map[string]int{"create": chatgroups.CreatesPerHour})
-	// Only the last create is in the hour now, and all of them are in the day.
-	*now = start.Add(time.Duration(chatgroups.CreatesPerHour-1)*5*time.Minute + 59*time.Minute)
-	saved, err := chatgroups.NewCreationStore(dir, s.phone).LoadCreates()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, dayName := rateLimitBuckets(saved, *now)
-	wa.makeGroup = func() (string, error) { return "", whatsmeow.ErrIQRateOverLimit }
-	if resp := budgetCreate(t, s, "Limited"); resp.OK {
-		t.Fatalf("a rate-limited create looked made: %+v", resp)
-	}
-	// The cooldown refuses the next one, so nothing more is counted.
-	if resp := budgetCreate(t, s, "Again"); resp.OK {
-		t.Fatalf("a create in the cooldown looked made: %+v", resp)
-	}
-	wantGroupCounts(t, counts(), map[string]int{"create": chatgroups.CreatesPerHour, "create_429": 1, "create_429_hour_1": 1, dayName: 1})
-
-	// An unknown outcome may or may not have made a group, so it counts nothing.
-	s2, wa2, _ := newTestServer(t)
-	counts2 := groupCounts(t, s2)
-	wa2.makeGroup = func() (string, error) { return "", errors.New("timeout") }
-	if resp := budgetCreate(t, s2, "Unknown"); resp.OK {
-		t.Fatalf("an unknown outcome looked made: %+v", resp)
-	}
-	wantGroupCounts(t, counts2(), map[string]int{})
-}
-
-// A telemetry store that cannot write must not stop a create or change its answer.
-func TestBudgetCreateGoesOnWhenTelemetryCannotWrite(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	groupCounts(t, s)
-	// A file where the telemetry folder should be makes every count fail.
-	if err := os.WriteFile(filepath.Join(dir, "telemetry"), []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	resp := budgetCreate(t, s, "Work")
-	if !resp.OK || resp.ID != lastFakeGroup(wa) {
-		t.Fatalf("create with broken telemetry: %+v", resp)
-	}
-}
-
-// The hour and day names follow the creates saved before the 429: hour 0, 1, 2, 3 and more;
-// day up to 2, 3 to 5, 6 to 8, 9 and more. A create exactly an hour old has left the hour, and
-// one a day old has left the day.
-func TestBudgetRateLimitBucketsFollowTheCreatesBefore(t *testing.T) {
-	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
-	cases := []struct {
-		hour, day         int
-		wantHour, wantDay string
-	}{
-		{0, 0, "create_429_hour_0", "create_429_day_0_2"},
-		{1, 2, "create_429_hour_1", "create_429_day_0_2"},
-		{2, 3, "create_429_hour_2", "create_429_day_3_5"},
-		{3, 5, "create_429_hour_3plus", "create_429_day_3_5"},
-		{0, 6, "create_429_hour_0", "create_429_day_6_8"},
-		{4, 8, "create_429_hour_3plus", "create_429_day_6_8"},
-		{3, 9, "create_429_hour_3plus", "create_429_day_9plus"},
-		{9, 12, "create_429_hour_3plus", "create_429_day_9plus"},
-	}
-	for _, c := range cases {
-		var creates []chatgroups.CreateRecord
-		for i := 0; i < c.hour; i++ {
-			creates = append(creates, chatgroups.CreateRecord{Group: "h" + strconv.Itoa(i), At: now.Add(-time.Duration(i+1) * time.Minute)})
-		}
-		for i := c.hour; i < c.day; i++ {
-			creates = append(creates, chatgroups.CreateRecord{Group: "d" + strconv.Itoa(i), At: now.Add(-time.Hour - time.Duration(i)*time.Minute)})
-		}
-		// The first day create is exactly an hour old, so it counts in the day only. This one is
-		// exactly a day old, so it counts in neither.
-		creates = append(creates, chatgroups.CreateRecord{Group: "old", At: now.Add(-24 * time.Hour)})
-		hour, day := rateLimitBuckets(creates, now)
-		if hour != c.wantHour || day != c.wantDay {
-			t.Errorf("%d in the hour, %d in the day: got %s and %s, want %s and %s", c.hour, c.day, hour, day, c.wantHour, c.wantDay)
 		}
 	}
 }

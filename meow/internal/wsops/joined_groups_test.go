@@ -12,6 +12,9 @@ import (
 	"walkie/internal/workspaces"
 )
 
+// bareWA has none of the methods the group directory funcs look for.
+type bareWA struct{ whatsapp.Service }
+
 // parkedState is a state folder with two free parked groups, p1 and p2.
 func parkedState(t *testing.T) string {
 	t.Helper()

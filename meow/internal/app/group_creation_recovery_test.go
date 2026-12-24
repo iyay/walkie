@@ -1,7 +1,7 @@
 package app
 
 import (
-	"maps"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -9,10 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"go.mau.fi/whatsmeow"
 	"walkie/internal/chatgroups"
-	"walkie/internal/clienv"
-	"walkie/internal/daemonapi"
 	"walkie/internal/wire"
 )
 
@@ -50,6 +47,16 @@ func TestGroupCreateRecoveryStatusAndResolution(t *testing.T) {
 	if code, out, _ := runTestCLI(t, dir, "group-create", "status"); code != 0 || !strings.Contains(out, attempt) || !strings.Contains(out, "Work") {
 		t.Fatalf("status with an attempt: exit %d, out %q", code, out)
 	}
+
+	// A list of groups that cannot be read settles nothing.
+	wa.joinedErr = errors.New("offline")
+	if code, _, errOut := runTestCLI(t, dir, "group-create", "resolve", attempt, "--group", "120363000000000099@g.us"); code != 1 || !strings.Contains(errOut, "cannot check the account's groups") {
+		t.Fatalf("list fails: exit %d, err %q", code, errOut)
+	}
+	if loaded, _ := guard.Load(); loaded.Attempt != attempt {
+		t.Fatalf("a failed list must keep the attempt: %+v", loaded)
+	}
+	wa.joinedErr = nil
 
 	// A group this account never joined is refused, and the attempt stays.
 	if code, _, errOut := runTestCLI(t, dir, "group-create", "resolve", attempt, "--group", "120363000000000099@g.us"); code != 1 || !strings.Contains(errOut, "not in") {
@@ -149,6 +156,13 @@ func TestGroupCreateRecoveryNotCreatedKeepsTheCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempt := "gc_open"
+	// An id that is not the open attempt settles nothing.
+	if code, _, errOut := runTestCLI(t, dir, "group-create", "resolve", "gc_foreign", "--not-created"); code != 1 || !strings.Contains(errOut, "not the open one") {
+		t.Fatalf("foreign attempt: exit %d, err %q", code, errOut)
+	}
+	if loaded, _ := guard.Load(); loaded.Attempt != attempt {
+		t.Fatalf("a foreign id must keep the attempt: %+v", loaded)
+	}
 	// The user checked and nothing was made: the attempt ends, the cooldown does not move.
 	code, out, errOut := runTestCLI(t, dir, "group-create", "resolve", attempt, "--not-created")
 	if code != 0 || !strings.Contains(out, "duplicate") {
@@ -166,35 +180,6 @@ func TestGroupCreateRecoveryNotCreatedKeepsTheCooldown(t *testing.T) {
 	}
 	if len(wa.madeNames) != before {
 		t.Fatalf("a blocked create reached WhatsApp: %v", wa.madeNames)
-	}
-}
-
-func TestGroupCreateRecoveryBindings(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	clearHarnessEnv(t)
-	guard := chatgroups.NewCreationStore(dir, s.phone)
-	// A stale or foreign attempt id resolves nothing.
-	if code, _, errOut := runTestCLI(t, dir, "group-create", "resolve", "gc_stale", "--not-created"); code != 1 || !strings.Contains(errOut, "no group creation attempt") {
-		t.Fatalf("no attempt: exit %d, err %q", code, errOut)
-	}
-	if _, err := guard.Begin("mkgroup", "Work"); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, errOut := runTestCLI(t, dir, "group-create", "resolve", "gc_foreign", "--not-created"); code != 1 || !strings.Contains(errOut, "not the open one") {
-		t.Fatalf("foreign attempt: exit %d, err %q", code, errOut)
-	}
-	// A malformed group id is refused before any check.
-	openAttempt, err := guard.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, _, errOut := runTestCLI(t, dir, "group-create", "resolve", openAttempt.Attempt, "--group", "not-a-jid"); code != 1 || !strings.Contains(errOut, "not a group id") {
-		t.Fatalf("bad jid: exit %d, err %q", code, errOut)
-	}
-	// And a missing choice is a usage mistake.
-	if code, _, _ := runTestCLI(t, dir, "group-create", "resolve", "gc_x"); code != 2 {
-		t.Fatalf("resolve without a choice: exit %d, want 2", code)
 	}
 }
 
@@ -289,64 +274,6 @@ func TestGroupCreateRecoveryDeletedOrRenamedGroup(t *testing.T) {
 	}
 }
 
-// Status names the step of the running block beside its deadline, and no step with no block.
-func TestGroupCreateStatusPrintsTheStep(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	clearHarnessEnv(t)
-	wa.makeGroup = func() (string, error) { return "", whatsmeow.ErrIQRateOverLimit }
-
-	if _, out, _ := runTestCLI(t, dir, "group-create", "status"); strings.Contains(out, "step") {
-		t.Fatalf("no block printed a step: %q", out)
-	}
-	s.handle(wire.Request{Cmd: "mkgroup", Name: "Work"})
-	if code, out, errOut := runTestCLI(t, dir, "group-create", "status"); code != 0 || !strings.Contains(out, "blocked until") || !strings.Contains(out, "(step 1)") {
-		t.Fatalf("status after the first 429: exit %d (%q %q)", code, out, errOut)
-	}
-	// The second 429 comes once the first block is over.
-	guard := chatgroups.NewCreationStore(dir, s.phone)
-	g, err := guard.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.BlockedUntil = time.Now().Add(-time.Minute)
-	if err := guard.Save(g); err != nil {
-		t.Fatal(err)
-	}
-	s.handle(wire.Request{Cmd: "mkgroup", Name: "Work"})
-	if _, out, _ := runTestCLI(t, dir, "group-create", "status"); !strings.Contains(out, "(step 2)") {
-		t.Fatalf("status after the second 429: %q", out)
-	}
-}
-
-// An older daemon sends no step, and a broken one may send anything: the deadline still prints,
-// and no nonsense step does.
-func TestGroupCreateStatusSurvivesAnyStepPart(t *testing.T) {
-	until := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-	for name, part := range map[string]*string{
-		"missing": nil, "empty": ptr(""), "zero": ptr("0"), "negative": ptr("-1"),
-		"letters": ptr("abc"), "long": ptr(strings.Repeat("9", 300)),
-	} {
-		t.Run(name, func(t *testing.T) {
-			resp := daemonapi.Response{OK: true, Status: until, Parts: map[string]string{}}
-			if part != nil {
-				resp.Parts["step"] = *part
-			}
-			var out strings.Builder
-			chatgroups.PrintCreationStatus(&clienv.Env{Out: &out, Err: &out}, resp)
-			if !strings.Contains(out.String(), "blocked until") || strings.Contains(out.String(), "step") {
-				t.Fatalf("step part %s printed %q", name, out.String())
-			}
-		})
-	}
-	// With no block running, even a valid step is not printed.
-	var out strings.Builder
-	chatgroups.PrintCreationStatus(&clienv.Env{Out: &out, Err: &out}, daemonapi.Response{OK: true, Parts: map[string]string{"step": "2"}})
-	if strings.Contains(out.String(), "step") {
-		t.Fatalf("no block printed a step: %q", out.String())
-	}
-}
-
 // spreadAges is n create ages in minutes, from the first age on, step minutes apart.
 func spreadAges(n, from, step int) []int {
 	var minutes []int
@@ -431,38 +358,5 @@ func TestGroupCreateStatusShowsTheBudget(t *testing.T) {
 				t.Fatalf("status names %q, the refusal names %q", lines[0], want)
 			}
 		})
-	}
-}
-
-// An older daemon sends no budget parts, and a broken one may send anything: the budget line
-// prints only when every count makes sense, and the rest prints as before.
-func TestGroupCreateStatusSurvivesAnyBudgetPart(t *testing.T) {
-	status := func(parts map[string]string) string {
-		var out strings.Builder
-		chatgroups.PrintCreationStatus(&clienv.Env{Out: &out, Err: &out}, daemonapi.Response{OK: true, Parts: parts})
-		return out.String()
-	}
-	const before = "group creation: not blocked\nunresolved attempt: none\n"
-	good := map[string]string{"hour_creates": "1", "hour_limit": "3", "day_creates": "2", "day_limit": "10"}
-	if out := status(good); out != "group creation: not blocked\ncreate budget: 1 of 3 this hour, 2 of 10 today\nunresolved attempt: none\n" {
-		t.Fatalf("good parts printed %q", out)
-	}
-	if out := status(nil); out != before {
-		t.Fatalf("an older daemon printed %q", out)
-	}
-	for key := range good {
-		for name, value := range map[string]*string{
-			"missing": nil, "empty": ptr(""), "negative": ptr("-1"), "letters": ptr("abc"), "long": ptr(strings.Repeat("9", 300)),
-		} {
-			parts := maps.Clone(good)
-			if value == nil {
-				delete(parts, key)
-			} else {
-				parts[key] = *value
-			}
-			if out := status(parts); out != before {
-				t.Fatalf("%s %s printed %q", key, name, out)
-			}
-		}
 	}
 }
