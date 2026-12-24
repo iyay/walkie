@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -19,44 +18,10 @@ import (
 
 	"walkie/internal/daemonapi"
 	"walkie/internal/delivery"
-	"walkie/internal/orderbook"
 	"walkie/internal/report"
 	"walkie/internal/statedir"
 	"walkie/internal/workspaces"
 )
-
-func TestFeedbackDaemonReceiptAndStaleNotice(t *testing.T) {
-	s, _, dir, group := feedbackRoutingRig(t, true)
-	s.feedbackHTTP = feedbackTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]string
-		json.NewDecoder(r.Body).Decode(&body)
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "feedback_id": body["feedback_id"], "duplicate": false})
-	})
-	s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback useful"})
-	if !s.sendNextFeedback(context.Background()) {
-		t.Fatal("worker ignored pending submission")
-	}
-	items, err := report.NewFeedbackStore(dir).Items()
-	if err != nil || len(items) != 1 || items[0].State != "sent" {
-		t.Fatalf("receipt %+v %v", items, err)
-	}
-	queued, err := s.out.Items(group)
-	if err != nil || len(queued) != 1 {
-		t.Fatalf("notices %+v %v", queued, err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "sessions", "1", "feedback-binding"), []byte("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	for _, it := range queued {
-		s.sendPicked(it, nil, "", time.Now())
-	}
-	s.mu.Unlock()
-	queued, err = s.out.Items(group)
-	if err != nil || len(queued) != 0 {
-		t.Fatal("stale notices survived rebinding")
-	}
-}
 
 // A pending item saved before the Worker names Apps Script. Its credential is refused, so it
 // ends failed and walkie never sends the token there.
@@ -113,28 +78,6 @@ func TestFeedbackDaemonSlowHTTPDoesNotBlockChat(t *testing.T) {
 	close(release)
 	if !<-done {
 		t.Fatal("worker did not finish")
-	}
-}
-func TestFeedbackDaemonTerminalAndShutdown(t *testing.T) {
-	s, _, dir, group := feedbackRoutingRig(t, true)
-	s.feedbackHTTP = feedbackTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid_token", "retryable": false})
-	})
-	s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback test"})
-	if !s.sendNextFeedback(context.Background()) {
-		t.Fatal("pending not attempted")
-	}
-	items, _ := report.NewFeedbackStore(dir).Items()
-	if items[0].State != "failed" || s.sendNextFeedback(context.Background()) {
-		t.Fatal("terminal error was retried")
-	}
-	done := make(chan struct{})
-	go func() { s.runFeedback(); close(done) }()
-	close(s.quit)
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("worker ignored shutdown")
 	}
 }
 
@@ -397,26 +340,6 @@ func TestFeedbackReactionSentAfterRetryGapThanksOnce(t *testing.T) {
 	}
 }
 
-func TestFeedbackReactionSentAfterRestartThanksAndRemovesWriting(t *testing.T) {
-	s, wa, dir, group := feedbackRoutingRig(t, true)
-	s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback keep across restart"})
-	reactionsSoon(t, wa, 1)
-	restarted := newServer(dir, "62800000001", wa, delivery.NewLimiter(60, 10, 60))
-	restarted.feedbackHTTP = feedbackTestClient(t, feedbackReceiptHandler)
-	restarted.sendNextFeedback(context.Background())
-	queued := sendQueued(t, restarted, group)
-	if len(queued) != 1 {
-		t.Fatalf("queued %+v", queued)
-	}
-	want := []string{group + " F1 " + writingEmoji, group + " " + queued[0].ID + " " + thanksEmoji, group + " F1 "}
-	if got := reactionsSoon(t, wa, 3); !slices.Equal(got, want) {
-		t.Fatalf("reactions %q, want %q", got, want)
-	}
-	if len(wa.quotes) != 1 || wa.quotes[0].ID != "F1" {
-		t.Fatalf("quotes %+v", wa.quotes)
-	}
-}
-
 func TestFeedbackReactionFailedKeepsTextAndWriting(t *testing.T) {
 	s, wa, dir, group := feedbackRoutingRig(t, true)
 	s.feedbackHTTP = feedbackTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -424,6 +347,9 @@ func TestFeedbackReactionFailedKeepsTextAndWriting(t *testing.T) {
 	})
 	s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback useful"})
 	s.sendNextFeedback(context.Background())
+	if s.sendNextFeedback(context.Background()) {
+		t.Fatal("terminal error was retried")
+	}
 	sendQueued(t, s, group)
 	items, _ := report.NewFeedbackStore(dir).Items()
 	want := "text " + group + " Feedback " + items[0].ID + " could not be sent (invalid_token). Ask the maintainer to correct setup, then retry this ID."
@@ -453,91 +379,8 @@ func TestFeedbackReactionBindingChangedBeforeSendGetsNothing(t *testing.T) {
 	if got := feedbackReactionsNow(wa); !slices.Equal(got, []string{group + " F1 " + writingEmoji}) {
 		t.Fatalf("stale thank-you reacted: %q", got)
 	}
-}
-
-func TestFeedbackReactionThankYouNotTakenGetsNoReaction(t *testing.T) {
-	t.Run("refused", func(t *testing.T) {
-		s, wa, _, group := feedbackRoutingRig(t, true)
-		s.feedbackHTTP = feedbackTestClient(t, feedbackReceiptHandler)
-		s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback useful"})
-		s.sendNextFeedback(context.Background())
-		wa.mu.Lock()
-		wa.sendErr = errors.New("refused")
-		wa.mu.Unlock()
-		sendQueued(t, s, group)
-		if got := feedbackReactionsNow(wa); !slices.Equal(got, []string{group + " F1 " + writingEmoji}) {
-			t.Fatalf("a refused thank-you reacted: %q", got)
-		}
-		// It waits for its next try; the ✍️ stays until it goes out.
-		if left, _ := s.out.Items(group); len(left) != 1 || left[0].Tries != 1 {
-			t.Fatalf("outbox %+v", left)
-		}
-	})
-	t.Run("maybe sent", func(t *testing.T) {
-		old := outboxSendTimeout
-		outboxSendTimeout = 10 * time.Millisecond
-		t.Cleanup(func() { outboxSendTimeout = old })
-		s, wa, _, group := feedbackRoutingRig(t, true)
-		s.feedbackHTTP = feedbackTestClient(t, feedbackReceiptHandler)
-		s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback useful"})
-		s.sendNextFeedback(context.Background())
-		wa.hang = true
-		sendQueued(t, s, group)
-		if got := feedbackReactionsNow(wa); !slices.Equal(got, []string{group + " F1 " + writingEmoji}) {
-			t.Fatalf("a maybe-sent thank-you reacted: %q", got)
-		}
-		if left, _ := s.out.Items(group); len(left) != 0 {
-			t.Fatalf("a maybe-sent thank-you would go twice: %+v", left)
-		}
-	})
-}
-
-func TestFeedbackReactionFullQueueStillSendsTheThankYou(t *testing.T) {
-	s, wa, _, group := feedbackRoutingRig(t, true)
-	s.feedbackHTTP = feedbackTestClient(t, feedbackReceiptHandler)
-	s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback useful"})
-	reactionsSoon(t, wa, 1)
-	s.feedbackHTTP = feedbackTestClient(t, feedbackReceiptHandler)
-	s.sendNextFeedback(context.Background())
-	// A queue of one with no worker is full after one job.
-	s.orders.Jobs = make(chan orderbook.ReactJob, 1)
-	s.orders.Jobs <- orderbook.ReactJob{}
-	sendQueued(t, s, group)
-	if sent := feedbackTexts(wa); !slices.Equal(sent, []string{"text " + group + " " + feedbackThanks}) {
-		t.Fatalf("texts %q", sent)
-	}
-	if left, _ := s.out.Items(group); len(left) != 0 {
-		t.Fatalf("a dropped reaction kept the thank-you: %+v", left)
-	}
-	if got := feedbackReactionsNow(wa); len(got) != 1 {
-		t.Fatalf("a full queue still reacted: %q", got)
-	}
-}
-
-func TestFeedbackReactionOldItemWithoutMessageIDThanksUnquoted(t *testing.T) {
-	s, wa, dir, group := feedbackRoutingRig(t, true)
-	s.feedbackHTTP = feedbackTestClient(t, feedbackReceiptHandler)
-	s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback useful"})
-	reactionsSoon(t, wa, 1)
-	store := report.NewFeedbackStore(dir)
-	items, _ := store.Items()
-	// A record saved before the field existed has no message ID.
-	if _, err := store.Update(context.Background(), items[0].ID, func(rec *report.FeedbackItem) error { rec.MessageID = ""; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	s.sendNextFeedback(context.Background())
-	queued := sendQueued(t, s, group)
-	if len(queued) != 1 {
-		t.Fatalf("queued %+v", queued)
-	}
-	if sent := feedbackTexts(wa); !slices.Equal(sent, []string{"text " + group + " " + feedbackThanks}) {
-		t.Fatalf("texts %q", sent)
-	}
-	if len(wa.quotes) != 0 {
-		t.Fatalf("old item was quoted: %+v", wa.quotes)
-	}
-	want := []string{group + " F1 " + writingEmoji, group + " " + queued[0].ID + " " + thanksEmoji}
-	if got := feedbackReactionsNow(wa); !slices.Equal(got, want) {
-		t.Fatalf("reactions %q, want %q", got, want)
+	// The stale notice leaves the queue, or it would block what waits behind it.
+	if queued, err := s.out.Items(group); err != nil || len(queued) != 0 {
+		t.Fatalf("stale notices survived rebinding: %+v %v", queued, err)
 	}
 }

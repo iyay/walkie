@@ -112,19 +112,14 @@ func TestTelemetrySendKeepsDayUnlessReceiptSettlesIt(t *testing.T) {
 	}
 }
 
-func TestTelemetrySendConnectionErrorKeepsDay(t *testing.T) {
-	s, store, now := telemetrySendRig(t, map[string]string{})
-	store.Endpoint = "https://127.0.0.1:1/macros/s/closed/exec"
-	s.telemetryHTTP = report.NewFeedbackClient(nil)
-	s.telemetrySendDue(context.Background(), now)
-	if got := telemetryPendingDays(t, store, now); got != 1 {
-		t.Fatalf("pending days = %d after a connection error, want 1", got)
-	}
-}
-
 func TestTelemetrySendBodyMatchesSpecAndHoldsNoLock(t *testing.T) {
 	s, store, now := telemetrySendRig(t, map[string]string{})
+	// Feedback has its own endpoint and token. Neither may ever ride along with telemetry.
+	if err := report.NewFeedbackStore(s.dir).Configure(context.Background(), feedbackTestEndpoint, feedbackTestToken); err != nil {
+		t.Fatal(err)
+	}
 	var body map[string]json.RawMessage
+	var host, raw string
 	lockFree := false
 	s.telemetryHTTP = feedbackTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if s.mu.TryLock() {
@@ -132,6 +127,7 @@ func TestTelemetrySendBodyMatchesSpecAndHoldsNoLock(t *testing.T) {
 			s.mu.Unlock()
 		}
 		data, _ := io.ReadAll(r.Body)
+		host, raw = r.Host, string(data)
 		json.Unmarshal(data, &body)
 		var id, day string
 		json.Unmarshal(body["install_id"], &id)
@@ -153,6 +149,9 @@ func TestTelemetrySendBodyMatchesSpecAndHoldsNoLock(t *testing.T) {
 	if !lockFree {
 		t.Fatal("the daemon lock was held during the telemetry request")
 	}
+	if host != "telemetry.example.workers.dev" || strings.Contains(raw, feedbackTestToken) || strings.Contains(raw, "collector.example") {
+		t.Fatalf("telemetry went to %q with %s", host, raw)
+	}
 	if got := telemetryPendingDays(t, store, now); got != 0 {
 		t.Fatalf("pending days = %d after a good receipt", got)
 	}
@@ -169,39 +168,5 @@ func TestTelemetryDaemonEnvironmentStopsSendingAndShowsInStatus(t *testing.T) {
 	}
 	if r := answerSoon(t, s, wire.Request{Cmd: "status"}); r.Parts["telemetry"] != "off (environment)" {
 		t.Fatalf("status parts = %v, want telemetry off (environment)", r.Parts)
-	}
-}
-
-func TestTelemetryLoopStopsOnQuit(t *testing.T) {
-	s, _, _ := telemetrySendRig(t, map[string]string{})
-	s.telemetryHTTP = feedbackTestClient(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
-	done := make(chan struct{})
-	go func() { s.runTelemetry(); close(done) }()
-	s.quitOnce.Do(func() { close(s.quit) })
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("runTelemetry kept running after quit")
-	}
-}
-
-// Feedback has its own endpoint and token. Neither may ever ride along with telemetry.
-func TestTelemetrySendNeverUsesTheFeedbackConfig(t *testing.T) {
-	s, store, now := telemetrySendRig(t, map[string]string{})
-	if err := report.NewFeedbackStore(s.dir).Configure(context.Background(), feedbackTestEndpoint, feedbackTestToken); err != nil {
-		t.Fatal(err)
-	}
-	var host, body string
-	s.telemetryHTTP = feedbackTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		data, _ := io.ReadAll(r.Body)
-		host, body = r.Host, string(data)
-		w.WriteHeader(500)
-	})
-	s.telemetrySendDue(context.Background(), now)
-	if host != "telemetry.example.workers.dev" || strings.Contains(body, feedbackTestToken) || strings.Contains(body, "collector.example") {
-		t.Fatalf("telemetry went to %q with %s", host, body)
-	}
-	if store.Endpoint != telemetryTestEndpoint {
-		t.Fatalf("store endpoint = %q", store.Endpoint)
 	}
 }

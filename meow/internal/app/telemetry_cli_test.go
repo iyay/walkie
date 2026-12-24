@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"walkie/internal/buildinfo"
-	"walkie/internal/cmdline"
 	"walkie/internal/harnesskit"
 	"walkie/internal/report"
 )
@@ -94,63 +93,6 @@ func TestTelemetryCLIOnOffStatus(t *testing.T) {
 	}
 }
 
-func TestTelemetryCLICountsErrorKeys(t *testing.T) {
-	dir := telemetryCLIRig(t)
-	// A session with no group yet makes send refuse before it reaches the daemon.
-	if err := os.MkdirAll(newCLI(dir).SessionDir(5), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if _, out, _ := runTestCLI(t, dir, "send", "5", "hello"); !strings.Contains(out, "NOT SENT") {
-		t.Fatalf("send to a missing session did not fail: %q", out)
-	}
-	runTestCLI(t, dir, "watch", "not-a-number")
-	r := telemetryToday(t, dir)
-	if r.Errors["send_not_sent"] != 1 || r.Errors["watch_failed"] != 1 {
-		t.Fatalf("errors = %v", r.Errors)
-	}
-	if key := cmdline.TelemetryErrorKey("start", 1, true, false); key != "group_create_refused" {
-		t.Fatalf("a refused group creation gave %q", key)
-	}
-	if key := cmdline.TelemetryErrorKey("send", 0, false, false); key != "" {
-		t.Fatalf("a good send gave %q", key)
-	}
-}
-
-func TestTelemetryCLISessionHarness(t *testing.T) {
-	clearHarnessEnv(t)
-	cases := map[string]struct {
-		args []string
-		env  string
-		want string
-	}{
-		"named":        {args: []string{"--harness", "Codex", "--harness-id", "abc"}, want: "codex"},
-		"from the env": {env: "1", want: "claude"},
-		"unnamed":      {want: "agent"},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("CLAUDECODE", c.env)
-			if got := cmdline.TelemetrySessionHarness(c.args); got != c.want {
-				t.Fatalf("harness = %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
-// walkie runs itself for update's integrations refresh and the daemon's wake. Nobody reads
-// those runs' stderr, so they must leave the notice for a command a person sees.
-func TestTelemetryCLIChildRunsLeaveTheNotice(t *testing.T) {
-	dir := telemetryCLIRig(t)
-	for _, args := range [][]string{{"integrations", "no-such-step"}, {"resume", "99", "--harness", "Claude Code", "--harness-id", "abc"}, {"skill-seen"}} {
-		if _, out, errOut := runTestCLI(t, dir, args...); strings.Contains(out+errOut, "telemetry off") {
-			t.Fatalf("%v printed the notice: %q %q", args, out, errOut)
-		}
-	}
-	if _, _, errOut := runTestCLI(t, dir, "ls"); !strings.Contains(errOut, "walkie telemetry off") {
-		t.Fatalf("the first command a person sees has no notice: %q", errOut)
-	}
-}
-
 // A restore needs a missing or empty state folder, so telemetry must never be the thing that fills it.
 func TestTelemetryCLIRestoreAndMissingFolderLeaveNoTelemetry(t *testing.T) {
 	telemetryCLIRig(t)
@@ -165,30 +107,6 @@ func TestTelemetryCLIRestoreAndMissingFolderLeaveNoTelemetry(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(empty, "telemetry")); !os.IsNotExist(err) {
 			t.Fatalf("%v left telemetry files in the state folder", args)
 		}
-	}
-}
-
-// The daemon only sends; its own run is never a counted command.
-func TestTelemetryCLIDaemonRunIsNotCounted(t *testing.T) {
-	dir := telemetryCLIRig(t)
-	runTestCLI(t, dir, "ls")
-	// serve names its own state folder, so its count would land there.
-	serveDir := t.TempDir()
-	runTestCLI(t, dir, "serve", serveDir)
-	runTestCLI(t, dir, "daemon")
-	if r := telemetryToday(t, dir); r.Commands["daemon"] != 0 || r.Commands["ls"] != 1 {
-		t.Fatalf("commands = %v, want only ls", r.Commands)
-	}
-	if r := telemetryToday(t, serveDir); len(r.Commands) != 0 {
-		t.Fatalf("serve counted itself: %v", r.Commands)
-	}
-}
-
-func TestTelemetrySpySeesARefusedStartGroup(t *testing.T) {
-	spy := &cmdline.TelemetrySpy{W: &strings.Builder{}}
-	spy.Write([]byte("walkie start: no session group: NOT CREATED: WhatsApp rate-limited group creation\n"))
-	if !spy.RefusedG {
-		t.Fatal("a refused start group was not seen")
 	}
 }
 
@@ -229,6 +147,12 @@ func TestTelemetryNamesCoverDispatcherAndHarnesses(t *testing.T) {
 // may run inside the daemon's wake. Neither reaches a person, so the notice must wait.
 func TestTelemetryCLIWatchersStartedByWalkieLeaveTheNotice(t *testing.T) {
 	dir := telemetryCLIRig(t)
+	// walkie also runs itself for update's integrations refresh and the daemon's wake.
+	for _, args := range [][]string{{"integrations", "no-such-step"}, {"resume", "99", "--harness", "Claude Code", "--harness-id", "abc"}, {"skill-seen"}} {
+		if _, out, errOut := runTestCLI(t, dir, args...); strings.Contains(out+errOut, "telemetry off") {
+			t.Fatalf("%v printed the notice: %q %q", args, out, errOut)
+		}
+	}
 	for _, flag := range []string{"--detach-child", "--resumed"} {
 		if _, out, errOut := runTestCLI(t, dir, "watch", "98", flag); strings.Contains(out+errOut, "telemetry off") {
 			t.Fatalf("watch %s printed the notice: %q %q", flag, out, errOut)

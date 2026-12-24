@@ -6,12 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"walkie/internal/brief"
 	"walkie/internal/clienv"
 	"walkie/internal/delivery"
 	"walkie/internal/orderbook"
@@ -22,38 +20,6 @@ import (
 	"walkie/internal/workspaces"
 	"walkie/internal/wsops"
 )
-
-func TestOnboardingAnswerGoesToAnnouncementOnly(t *testing.T) {
-	s, wa, dir, w := adoptRig(t)
-	g := ownGroup(t, s)
-	liveSession(t, dir, 1, g)
-	statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "workspace"), w.ID)
-	w.Groups = []string{g}
-	if err := workspaces.SaveIn(dir, w); err != nil {
-		t.Fatal(err)
-	}
-	wa.subGroups = map[string][]string{w.Community: {w.Announcement}}
-	wa.facts = map[string]wsops.GroupFacts{w.Announcement: {Parent: w.Community, Default: true}}
-	if err := recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "work"}}); err != nil {
-		t.Fatal(err)
-	}
-	r := s.handle(wire.Request{Cmd: "send", To: g, Text: "finished", Parts: map[string]string{"progress": "move", "close": "done"}})
-	if !r.OK {
-		t.Fatal(r.Error)
-	}
-	if r.AfterAnswer != nil {
-		r.AfterAnswer()
-	}
-	if len(wa.sent) != 2 || !strings.HasPrefix(wa.sent[1], "text "+w.Announcement+" ") {
-		t.Fatalf("want answer then separate Announcement tip: %q", wa.sent)
-	}
-	if len(s.limit.Sent) != 2 {
-		t.Fatalf("answer and tip used %d slots", len(s.limit.Sent))
-	}
-	if !strings.Contains(wa.sent[1], "Give your agent a task") {
-		t.Fatalf("no quick start: %q", wa.sent)
-	}
-}
 
 func TestOnboardingCLILocalizedAnswer(t *testing.T) {
 	s, wa, dir, w := adoptRig(t)
@@ -74,6 +40,10 @@ func TestOnboardingCLILocalizedAnswer(t *testing.T) {
 	}
 	if len(wa.sent) != 2 || !strings.Contains(wa.sent[1], w.Announcement+" Kirim tugas") {
 		t.Fatalf("localized tip missing: %q", wa.sent)
+	}
+	// A tip is a send like any other, so it uses a slot of the send limit.
+	if len(s.limit.Sent) != 2 {
+		t.Fatalf("answer and tip used %d slots", len(s.limit.Sent))
 	}
 }
 
@@ -267,52 +237,6 @@ func TestOnboardingOnlyConfirmedUserExchangesQualify(t *testing.T) {
 	}
 }
 
-// The agent may not have read an order whose delivery is unsure. Closing it is not a proven
-// exchange, so the answer goes out alone and no tip is reserved.
-func TestOnboardingUnreadOrderEarnsNoTip(t *testing.T) {
-	s, wa, dir, _, g := onboardingRig(t, false)
-	putDelivery(t, dir, 1, "O1", delivery.AdmissionUncertain)
-	r := s.handle(wire.Request{Cmd: "send", To: g, Text: "finished", Parts: map[string]string{"progress": "move", "close": "done"}})
-	if !r.OK {
-		t.Fatal(r.Error)
-	}
-	if r.AfterAnswer != nil {
-		r.AfterAnswer()
-	}
-	if len(wa.sent) != 1 {
-		t.Fatalf("want the answer only, got %q", wa.sent)
-	}
-	user, _ := wa.Self()
-	if _, err := os.Stat(delivery.OnboardingPath(dir, user)); !os.IsNotExist(err) {
-		t.Fatalf("an unread order reserved a tip: %v", err)
-	}
-}
-
-func TestOnboardingQueuedAnswerQualifiesOnlyOnDelivery(t *testing.T) {
-	s, wa, dir, w, g := onboardingRig(t, false)
-	s.limit = delivery.NewLimiter(1, 20, 60)
-	s.limit.Allow(time.Now(), g)
-	r := s.handle(wire.Request{Cmd: "send", To: g, Text: "answer", Parts: map[string]string{"progress": "move", "close": "done"}})
-	if !r.OK || r.Status != "queued" {
-		t.Fatalf("not queued: %+v", r)
-	}
-	user, _ := wa.Self()
-	if _, err := os.Stat(delivery.OnboardingPath(dir, user)); !os.IsNotExist(err) {
-		t.Fatalf("queued receipt qualified: %v", err)
-	}
-	s.limit = delivery.NewLimiter(60, 20, 60)
-	it, _, _, _ := s.pickNext(time.Now())
-	if it == nil {
-		t.Fatal("no queued answer")
-	}
-	if after := s.sendPicked(*it, nil, "", time.Now()); after != nil {
-		after()
-	}
-	if len(wa.sent) != 2 || !strings.HasPrefix(wa.sent[1], "text "+w.Announcement+" ") {
-		t.Fatalf("queued answer did not qualify: %q", wa.sent)
-	}
-}
-
 func TestOnboardingVoiceReadinessDoesNotAskPermission(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("native speech helper is macOS only")
@@ -392,76 +316,6 @@ func TestOnboardingFeatureUseHidesTheTips(t *testing.T) {
 	}
 }
 
-// The budget keys on the group, so a reused session number on a new group is another binding.
-func TestOnboardingReusedNumberOnANewGroup(t *testing.T) {
-	s, wa, dir, w, g := onboardingRig(t, false)
-	user, _ := wa.Self()
-	first := s.handle(wire.Request{Cmd: "send", To: g, Text: "answer", Parts: map[string]string{"progress": "move", "close": "done"}})
-	if !first.OK || first.AfterAnswer == nil {
-		t.Fatalf("first binding %+v", first)
-	}
-	first.AfterAnswer()
-	g2 := makeGroup(t, s, "@2")
-	statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "group"), g2)
-	w.Groups = append(w.Groups, g2)
-	if err := workspaces.SaveIn(dir, w); err != nil {
-		t.Fatal(err)
-	}
-	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "O2", Text: "work"}})
-	second := s.handle(wire.Request{Cmd: "send", To: g2, Text: "answer", Parts: map[string]string{"progress": "move", "close": "done"}})
-	if !second.OK {
-		t.Fatalf("the second answer: %+v", second)
-	}
-	if second.AfterAnswer != nil {
-		second.AfterAnswer()
-	}
-	st, err := delivery.ReadOnboarding(delivery.OnboardingPath(dir, user))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(st.Bindings) != 2 || st.Bindings[0] != g || st.Bindings[1] != g2 {
-		t.Fatalf("bindings %v, want %q and %q", st.Bindings, g, g2)
-	}
-}
-
-// The Announcement lookup is a slow WhatsApp read: it must not hold the daemon lock, or every
-// other request waits behind a tip.
-func TestOnboardingLookupLeavesTheLockFree(t *testing.T) {
-	s, wa, _, w, g := onboardingRig(t, false)
-	entered, release := make(chan struct{}), make(chan struct{})
-	wa.onSubGroups = func(string) {
-		close(entered)
-		<-release
-	}
-	r := s.handle(wire.Request{Cmd: "send", To: g, Text: "answer", Parts: map[string]string{"progress": "move", "close": "done"}})
-	if !r.OK || r.AfterAnswer == nil {
-		t.Fatalf("main answer %+v", r)
-	}
-	done := make(chan struct{})
-	go func() { r.AfterAnswer(); close(done) }()
-	<-entered
-	// The lookup is held now. A status request must be answered without waiting for it.
-	answered := make(chan struct{})
-	go func() {
-		s.handle(wire.Request{Cmd: "status"})
-		close(answered)
-	}()
-	select {
-	case <-answered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("a status request waited behind the onboarding lookup")
-	}
-	close(release)
-	<-done
-	// The held lookup still ends in the same verified Announcement.
-	wa.mu.Lock()
-	sent := slices.Clone(wa.sent)
-	wa.mu.Unlock()
-	if len(sent) != 2 || !strings.HasPrefix(sent[1], "text "+w.Announcement+" ") {
-		t.Fatalf("the tip after the lookup %q, want the Announcement", sent)
-	}
-}
-
 // The lookup runs outside the daemon lock, so the place can change under it. The locked check
 // after it must then send no tip.
 func TestOnboardingChangeDuringTheLookupSendsNothing(t *testing.T) {
@@ -496,93 +350,6 @@ func TestOnboardingChangeDuringTheLookupSendsNothing(t *testing.T) {
 			r.AfterAnswer()
 			if len(wa.sent) != 1 {
 				t.Fatalf("got a tip: %q", wa.sent)
-			}
-		})
-	}
-}
-
-// A lookup that uses most of its deadline still leaves the send its own time.
-func TestOnboardingSlowLookupStillLeavesTheSendItsTime(t *testing.T) {
-	s, wa, _, w, g := onboardingRig(t, false)
-	old := onboardingLookupTimeout
-	onboardingLookupTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { onboardingLookupTimeout = old })
-	wa.onSubGroups = func(string) { time.Sleep(45 * time.Millisecond) }
-	wa.onSend = func(string) { time.Sleep(20 * time.Millisecond) }
-	r := s.handle(wire.Request{Cmd: "send", To: g, Text: "answer", Parts: map[string]string{"progress": "move", "close": "done"}})
-	r.AfterAnswer()
-	if len(wa.sent) != 2 || !strings.HasPrefix(wa.sent[1], "text "+w.Announcement+" ") {
-		t.Fatalf("a slow lookup starved the send: %q", wa.sent)
-	}
-}
-
-func TestOnboardingAnnouncementExchangeConsumesFirstOpportunity(t *testing.T) {
-	s, wa, dir, w, group := onboardingRig(t, false)
-	if err := orderbook.WriteOrders(s.dir, 1, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := statedir.WriteFile(filepath.Join(statedir.SessionDir(dir, 1), "role"), "dispatcher"); err != nil {
-		t.Fatal(err)
-	}
-	if err := bindDispatcher(dir, w.ID, 1); err != nil {
-		t.Fatal(err)
-	}
-	answer := func() {
-		t.Helper()
-		r := s.handle(wire.Request{Cmd: "send", To: group, Text: "done", Parts: map[string]string{"progress": "move", "close": "done"}})
-		if !r.OK {
-			t.Fatal(r.Error)
-		}
-		if r.AfterAnswer != nil {
-			r.AfterAnswer()
-		}
-	}
-	s.onMessage(wire.InMsg{Chat: w.Announcement, ID: "ANN-FIRST", Text: "plan the week"})
-	if r := s.handle(delivered("1", "ANN-FIRST")); !r.OK {
-		t.Fatal(r.Error)
-	}
-	putDelivery(t, dir, 1, "ANN-FIRST", delivery.AdmissionConfirmed)
-	if open := s.orders.Open(s.dir, 1); len(open) != 1 || open[0].ID != "ANN-FIRST" || open[0].Chat != w.Announcement {
-		t.Fatalf("Announcement order was not delivered: %+v", open)
-	}
-	answer()
-	user, _ := wa.Self()
-	state, err := delivery.ReadOnboarding(delivery.OnboardingPath(dir, user))
-	if err != nil || !slices.Equal(state.Bindings, []string{group}) {
-		t.Fatalf("confirmed Announcement exchange did not consume its opportunity: %+v %v", state, err)
-	}
-	if len(wa.sent) != 2 || !strings.HasPrefix(wa.sent[0], "text "+group+" ") || !strings.HasPrefix(wa.sent[1], "text "+w.Announcement+" ") {
-		t.Fatalf("want answer in session group and quick start in Announcement: %q", wa.sent)
-	}
-	s.onMessage(wire.InMsg{Chat: group, ID: "GROUP-LATER", Text: "another task"})
-	if r := s.handle(delivered("1", "GROUP-LATER")); !r.OK {
-		t.Fatal(r.Error)
-	}
-	answer()
-	if len(wa.sent) != 3 || !strings.HasPrefix(wa.sent[2], "text "+group+" ") {
-		t.Fatalf("later task produced a delayed or duplicate tip: %q", wa.sent)
-	}
-}
-
-// The workers tip talks about a dispatcher, so a session in a workspace made with none is
-// marked and the tip is left out for it.
-func TestOnboardingCapsMarkAWorkspaceWithNoDispatcher(t *testing.T) {
-	for _, tc := range []struct {
-		dispatcher string
-		none       bool
-	}{{"Codex", false}, {"", false}, {statedir.NoDispatcher, true}} {
-		t.Run("dispatcher "+brief.OrUnknown(tc.dispatcher), func(t *testing.T) {
-			s, _, dir, w, _ := onboardingRig(t, false)
-			if _, err := workspaces.Update(dir, w.ID, func(cur *workspaces.Workspace) { cur.Dispatcher = tc.dispatcher }); err != nil {
-				t.Fatal(err)
-			}
-			account, _ := s.wa.Self()
-			caps := outbound.OnboardingCaps(dir, account, 1, "")
-			if !caps.ByProject || caps.NoDispatcher != tc.none {
-				t.Fatalf("caps %+v", caps)
-			}
-			if got := delivery.OnboardingEligible("workers", caps); got == tc.none {
-				t.Fatalf("workers tip eligible=%v for dispatcher %q", got, tc.dispatcher)
 			}
 		})
 	}

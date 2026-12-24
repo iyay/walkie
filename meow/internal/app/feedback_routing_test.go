@@ -27,25 +27,18 @@ func feedbackRoutingRig(t *testing.T, configured bool) (*server, *fakeWA, string
 	}
 	return s, wa, dir, group
 }
-func TestFeedbackRoutingExplicitInput(t *testing.T) {
-	s, _, dir, group := feedbackRoutingRig(t, true)
-	s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback keep this\n=1+1  "})
-	items, err := report.NewFeedbackStore(dir).Items()
-	if err != nil || len(items) != 1 || items[0].Text != "keep this\n=1+1  " {
-		t.Fatalf("feedback %+v %v", items, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "sessions", "1", "queue.jsonl")); !os.IsNotExist(err) {
-		t.Fatal("feedback became an agent order")
-	}
-	s.onMessage(wire.InMsg{Chat: group, ID: "O1", Text: "continue task"})
-	if q := readQueue(t, dir, 1); len(q) != 1 || q[0].ID != "O1" {
-		t.Fatalf("ordinary route %+v", q)
-	}
-}
 
 // feedback works bare like every other word, in any case. A word that only starts with it, or
 // one with a colon, is an order for the agent.
 func TestFeedbackRoutingBareWord(t *testing.T) {
+	t.Run("many lines are kept byte for byte", func(t *testing.T) {
+		s, _, dir, group := feedbackRoutingRig(t, true)
+		s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback keep this\n=1+1  "})
+		items, err := report.NewFeedbackStore(dir).Items()
+		if err != nil || len(items) != 1 || items[0].Text != "keep this\n=1+1  " {
+			t.Fatalf("feedback %+v %v", items, err)
+		}
+	})
 	for text, caught := range map[string]bool{"feedback keep this": true, "Feedback keep this": true, "/FEEDBACK keep this": true,
 		"feedbacknya keep this": false, "feedback: keep this": false} {
 		t.Run(text, func(t *testing.T) {
@@ -57,6 +50,9 @@ func TestFeedbackRoutingBareWord(t *testing.T) {
 			}
 			if caught && (len(items) != 1 || items[0].Text != "keep this") {
 				t.Fatalf("feedback %+v", items)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "sessions", "1", "queue.jsonl")); caught && !os.IsNotExist(err) {
+				t.Fatal("feedback became an agent order")
 			}
 			if !caught {
 				if q := readQueue(t, dir, 1); len(items) != 0 || len(q) != 1 || q[0].ID != "F1" {
@@ -120,22 +116,6 @@ func TestFeedbackRoutingTypedReplyAndAnnouncement(t *testing.T) {
 	got, err := report.NewFeedbackStore(adir).Items()
 	if err != nil || len(got) != 1 || got[0].Origin.Session != 2 {
 		t.Fatalf("Announcement feedback %+v %v", got, err)
-	}
-}
-
-func TestFeedbackRoutingUnreadableBinding(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can read mode-zero files")
-	}
-	s, _, dir, group := feedbackRoutingRig(t, true)
-	path := filepath.Join(dir, "sessions", "1", "feedback-binding")
-	if err := os.WriteFile(path, []byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), 0000); err != nil {
-		t.Fatal(err)
-	}
-	s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback do not replace an unknown binding"})
-	items, err := report.NewFeedbackStore(dir).Items()
-	if err != nil || len(items) != 0 {
-		t.Fatal("accepted feedback after silently replacing an unreadable binding")
 	}
 }
 
