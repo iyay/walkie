@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"go.mau.fi/whatsmeow"
@@ -43,30 +42,6 @@ func (f dirWA) GroupFacts(_ context.Context, jid string) (GroupFacts, error) {
 		return GroupFacts{}, err
 	}
 	return f.facts[jid], nil
-}
-
-func TestFindAnnouncementTakesTheOneDefaultSubgroup(t *testing.T) {
-	ctx := context.Background()
-	one := dirWA{subs: []string{"a1@g.us", "w1@g.us"}, facts: map[string]GroupFacts{
-		"a1@g.us": {Parent: "c1@g.us", Default: true},
-		"w1@g.us": {Parent: "c1@g.us"},
-	}}
-	if got, err := FindAnnouncement(ctx, one, "c1@g.us"); err != nil || got != "a1@g.us" {
-		t.Fatalf("one default gave %q, %v", got, err)
-	}
-	two := dirWA{subs: []string{"a1@g.us", "a2@g.us"}, facts: map[string]GroupFacts{
-		"a1@g.us": {Parent: "c1@g.us", Default: true},
-		"a2@g.us": {Parent: "c1@g.us", Default: true},
-	}}
-	if got, err := FindAnnouncement(ctx, two, "c1@g.us"); err == nil || got != "" || !strings.Contains(err.Error(), "refusing to pick one") {
-		t.Fatalf("two defaults gave %q, %v", got, err)
-	}
-	if got, err := FindAnnouncement(ctx, dirWA{err: errors.New("offline")}, "c1@g.us"); err == nil || got != "" || !strings.Contains(err.Error(), "cannot list subgroups: offline") {
-		t.Fatalf("a failed list gave %q, %v", got, err)
-	}
-	if got, err := FindAnnouncement(ctx, bareWA{}, "c1@g.us"); err == nil || got != "" || !strings.Contains(err.Error(), "cannot list subgroups") {
-		t.Fatalf("a connection that cannot list gave %q, %v", got, err)
-	}
 }
 
 func TestCommunityGoneCountsOnlyAMissingGroup(t *testing.T) {

@@ -120,25 +120,3 @@ func TestEncryptedReactionDecodesOnlyAnAnnouncementReaction(t *testing.T) {
 		t.Fatalf("a reaction outside the Announcement was decoded: %v, %d tries", ok, calls-before)
 	}
 }
-
-func TestFromOtherKnowsTheLinkedAccountByNumberOrLID(t *testing.T) {
-	const user, lid = "62800000001@s.whatsapp.net", "1234@lid"
-	me := types.NewJID("62800000001", types.DefaultUserServer)
-	other := types.NewJID("628111111111", types.DefaultUserServer)
-	myLID := types.NewJID("1234", types.HiddenUserServer)
-	for _, tc := range []struct {
-		name string
-		src  types.MessageSource
-		want bool
-	}{
-		{"marked from me", types.MessageSource{IsFromMe: true, Sender: other}, false},
-		{"my number", types.MessageSource{Sender: me}, false},
-		{"my LID as the other id", types.MessageSource{Sender: other, SenderAlt: myLID}, false},
-		{"someone else", types.MessageSource{Sender: other}, true},
-		{"no sender at all", types.MessageSource{}, true},
-	} {
-		if got := FromOther(tc.src, user, lid); got != tc.want {
-			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}

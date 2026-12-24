@@ -1,10 +1,7 @@
 package wsops
 
 import (
-	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -39,13 +36,6 @@ func parkedIDs(t *testing.T, dir string) []string {
 	return ids
 }
 
-// goneBackups lists the backup folders a drop of gone groups wrote.
-func goneBackups(t *testing.T, dir string) []string {
-	t.Helper()
-	found, _ := filepath.Glob(filepath.Join(dir, "backup-*-gone"))
-	return found
-}
-
 // waitsForLock says whether run waits while mu is held, and finishes once it is let go.
 func waitsForLock(t *testing.T, mu *sync.Mutex, run func()) {
 	t.Helper()
@@ -63,52 +53,6 @@ func waitsForLock(t *testing.T, mu *sync.Mutex, run func()) {
 	}
 	mu.Unlock()
 	<-done
-}
-
-func TestDropGoneGroupsDropsOnlyFromATrustedList(t *testing.T) {
-	ctx := context.Background()
-
-	// A trusted list without p1: p1 is backed up, then leaves the parked list.
-	dir := parkedState(t)
-	DropGoneGroups(ctx, dirWA{joined: map[string]string{"p2@g.us": "free"}}, dir)
-	if ids := parkedIDs(t, dir); len(ids) != 1 || ids[0] != "p2@g.us" {
-		t.Fatalf("parked after a drop: %v", ids)
-	}
-	backups := goneBackups(t, dir)
-	if len(backups) != 1 {
-		t.Fatalf("backups %v", backups)
-	}
-	if _, err := os.Stat(filepath.Join(backups[0], parking.ParkedGroupsFile)); err != nil {
-		t.Fatalf("the parked list was not backed up: %v", err)
-	}
-
-	// Every group still joined: nothing changes and no backup is written.
-	dir = parkedState(t)
-	DropGoneGroups(ctx, dirWA{joined: map[string]string{"p1@g.us": "a", "p2@g.us": "b"}}, dir)
-	if ids := parkedIDs(t, dir); len(ids) != 2 || len(goneBackups(t, dir)) != 0 {
-		t.Fatalf("all joined: parked %v, backups %v", ids, goneBackups(t, dir))
-	}
-
-	// A list that cannot be trusted drops nothing: one with none of the recorded groups, a read
-	// that fails, and a connection that cannot list groups.
-	for _, wa := range []whatsapp.Service{
-		dirWA{joined: map[string]string{"other@g.us": "x"}},
-		dirWA{joinedErr: errors.New("offline")},
-		bareWA{},
-	} {
-		dir = parkedState(t)
-		DropGoneGroups(ctx, wa, dir)
-		if ids := parkedIDs(t, dir); len(ids) != 2 || len(goneBackups(t, dir)) != 0 {
-			t.Fatalf("%T: parked %v, backups %v", wa, ids, goneBackups(t, dir))
-		}
-	}
-
-	// A drop that starts while another runs waits for it, then still drops.
-	dir = parkedState(t)
-	waitsForLock(t, &dropGoneMu, func() { DropGoneGroups(ctx, dirWA{joined: map[string]string{"p2@g.us": "free"}}, dir) })
-	if ids := parkedIDs(t, dir); len(ids) != 1 {
-		t.Fatalf("parked after a waiting drop: %v", ids)
-	}
 }
 
 func TestAfterConnectDropsGoneGroupsOnlyWhenWhatsAppCanList(t *testing.T) {

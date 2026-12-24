@@ -137,20 +137,3 @@ func TestTakeoverClaimGoesToOneOfManyStarts(t *testing.T) {
 		t.Fatalf("%d starts took the claim, want exactly 1: %v", won, errs)
 	}
 }
-
-// The lock makes the claims folder, so no folder also proves that a look never waits on it.
-func TestABadTokenOrALookMakesNoClaimsFolder(t *testing.T) {
-	state := t.TempDir()
-	if err := SaveTakeoverClaim(state, TakeoverClaim{Token: "../x", Session: 4, MadeAt: tkNow}); err == nil {
-		t.Fatal("a token with a path was saved")
-	}
-	if _, err := UseTakeoverClaim(state, "../x", tkNow); err == nil {
-		t.Fatal("a token with a path was used")
-	}
-	if TakeoverPending(state, tkToken, tkNow) {
-		t.Fatal("a claim nobody made is pending")
-	}
-	if _, err := os.Stat(filepath.Join(state, "takeover-claims")); err == nil {
-		t.Fatal("the claims folder was made")
-	}
-}

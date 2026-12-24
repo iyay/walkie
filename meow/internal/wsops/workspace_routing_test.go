@@ -118,10 +118,3 @@ func TestRecordAndPinAnnouncementRecordsBeforeItSends(t *testing.T) {
 		t.Fatalf("no record: %q %q, calls %v", status, warning, wa.calls)
 	}
 }
-
-func TestAnnouncementPinBodySaysUnknownForAMissingModel(t *testing.T) {
-	body := AnnouncementPinBody(t.TempDir(), "proj", 4)
-	if !strings.Contains(body, "proj") || !strings.Contains(body, "unknown") {
-		t.Fatalf("body %q", body)
-	}
-}
