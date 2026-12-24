@@ -34,6 +34,10 @@ func TestFeedbackQuestion(t *testing.T) {
 	if _, ok := question(t, dir); ok {
 		t.Fatal("session 0 or a clear with no question wrote a file")
 	}
+	// With no question saved, no message is the question.
+	if FeedbackQuestionTarget(dir, "me", 1, "Q1") {
+		t.Fatal("a session with no question has a target")
+	}
 	FeedbackQuestion(dir, "me", 1, "Q1")
 	q, ok := question(t, dir)
 	binding, _ := FeedbackBinding(d)

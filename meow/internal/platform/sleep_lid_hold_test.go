@@ -302,12 +302,18 @@ func TestLidHoldStopReleasesAtOnce(t *testing.T) {
 	if p.starts != 1 {
 		t.Fatalf("a running child was started again: %d starts", p.starts)
 	}
+	// The lid switch going off stops the child. It is turned on again for the rest.
+	f.holder.FollowPower(false)
+	if p.stops != 1 {
+		t.Fatalf("the lid switch off left the child running: %d stops", p.stops)
+	}
+	f.holder.FollowPower(true)
 	f.holder.Reconcile(f.dir, true)
 	f.holder.Stop(f.dir)
 	if f.recorded() || f.pmsetCalls[len(f.pmsetCalls)-1] != 0 {
 		t.Fatalf("stop left the hold: recorded %v pmset %v", f.recorded(), f.pmsetCalls)
 	}
-	if p.stops != 1 {
+	if p.stops != 2 {
 		t.Fatalf("stop left the pslog child running: %d stops", p.stops)
 	}
 }
