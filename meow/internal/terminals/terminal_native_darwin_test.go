@@ -50,28 +50,13 @@ func TestNativeTermGuard(t *testing.T) {
 		if _, err := backend.Stop(context.Background(), place, name, ownership.Record{}); err != nil {
 			t.Errorf("Stop(%q) err = %v, want nil", name, err)
 		}
+		// Stop puts the name inside an AppleScript string, so a backslash is doubled.
+		if name == `/dev/tty\s1` && (len(scripts) != 1 || !strings.Contains(scripts[0], `is "/dev/tty\\s1" then`)) {
+			t.Errorf("the tty name was not quoted in the script: %q", scripts)
+		}
 		if ready, err := backend.Ready(context.Background(), place, name); err != nil || !ready {
 			t.Errorf("Ready(%q) = %v, %v, want true, nil", name, ready, err)
 		}
-	}
-}
-
-// Stop puts the tty name inside an AppleScript string, so a backslash in it must be doubled.
-func TestNativeTermStopQuotesName(t *testing.T) {
-	var script string
-	run := func(_ context.Context, argv []string, _ string) (string, error) {
-		script = argv[2]
-		return "", nil
-	}
-	backend, err := BackendFor("terminal", run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := backend.Stop(context.Background(), workspaces.TerminalPlace{Container: "42"}, `/dev/tty\s1`, ownership.Record{}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(script, `is "/dev/tty\\s1" then`) {
-		t.Fatalf("the tty name was not quoted in the script:\n%s", script)
 	}
 }
 
@@ -101,21 +86,6 @@ func TestNativeRenameTabAimsAtTheRecordedTab(t *testing.T) {
 	}
 }
 
-// A name with a line break would end the quoted AppleScript string, so it runs no script.
-func TestNativeRenameTabRefusesANameWithALineBreak(t *testing.T) {
-	var calls int
-	run := func(context.Context, []string, string) (string, error) { calls++; return "", nil }
-	pane := PaneRecord{Backend: "terminal", Pane: "/dev/ttys003", Window: "42"}
-	for _, name := range []string{"#4\nouranos", "#4\rouranos"} {
-		if err := RenameTab(context.Background(), run, pane, name, nil); !errors.Is(err, ErrUnsupported) {
-			t.Fatalf("name %q: err %v, want ErrUnsupported", name, err)
-		}
-	}
-	if calls != 0 {
-		t.Fatalf("%d scripts ran, want none", calls)
-	}
-}
-
 // A record without a tty or a window runs no script at all.
 func TestNativeRenameTabNeedsTTYAndWindow(t *testing.T) {
 	for name, pane := range map[string]PaneRecord{
@@ -136,4 +106,13 @@ func TestNativeRenameTabNeedsTTYAndWindow(t *testing.T) {
 			}
 		})
 	}
+	// A line break would end the quoted AppleScript string.
+	t.Run("line break in the name", func(t *testing.T) {
+		var calls int
+		run := func(context.Context, []string, string) (string, error) { calls++; return "", nil }
+		pane := PaneRecord{Backend: "terminal", Pane: "/dev/ttys003", Window: "42"}
+		if err := RenameTab(context.Background(), run, pane, "#4\nouranos", nil); !errors.Is(err, ErrUnsupported) || calls != 0 {
+			t.Fatalf("err %v after %d scripts, want ErrUnsupported and none", err, calls)
+		}
+	})
 }

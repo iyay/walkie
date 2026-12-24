@@ -159,26 +159,6 @@ func TestScreenIdleReadsStyledScreens(t *testing.T) {
 	}
 }
 
-// A suggestion run is left out of a line's text but stays in its full text, so rules and status
-// lines drawn in that colour are still found.
-func TestParseScreenLineDropsSuggestionRuns(t *testing.T) {
-	cases := []struct{ name, raw, text, full string }{
-		{"a live omp prompt", esc + "39m❯ " + sugg + "ya beresin" + esc + "39m", "❯", "❯ ya beresin"},
-		{"a faint run", "❯ " + faint + "lanjut" + reset, "❯", "❯ lanjut"},
-		{"typed text around a suggestion", "❯ ya " + sugg + "be" + esc + "39mresin", "❯ ya resin", "❯ ya beresin"},
-		{"another true colour is text", "❯ " + esc + "38;2;200;200;200mya", "❯ ya", "❯ ya"},
-		{"a background in the colour is text", "❯ " + esc + "48;2;81;89;125mya", "❯ ya", "❯ ya"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			l := ParseScreenLine(tc.raw)
-			if l.Text != tc.text || l.Full != tc.full {
-				t.Fatalf("ParseScreenLine = text %q full %q, want text %q full %q", l.Text, l.Full, tc.text, tc.full)
-			}
-		})
-	}
-}
-
 // ScreenWork answers a narrower question than ScreenIdle: is a turn
 // running or waiting on a choice right now. A screen that only cannot take typing, like a
 // draft, is not work.

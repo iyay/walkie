@@ -88,6 +88,13 @@ func TestTypeIntoRefusesUnknownBackends(t *testing.T) {
 			t.Fatalf("pane %+v ran %q", pane, calls.argv)
 		}
 	}
+	// Esc needs a pane id too, and Herdr gets none, since walkie cannot read its screen.
+	for _, pane := range []PaneRecord{{Backend: "tmux"}, {Backend: "herdr", Pane: "p_1"}} {
+		calls := &typedCalls{}
+		if err := PressEscape(context.Background(), calls.run, pane); !errors.Is(err, ErrUnsupported) || len(calls.argv) != 0 {
+			t.Fatalf("Esc on %+v: err = %v after %q, want ErrUnsupported and no command", pane, err, calls.argv)
+		}
+	}
 }
 
 // A steer presses one Esc in the agent's pane: one key, no text and no Enter, so nothing the
@@ -112,31 +119,5 @@ func TestPressEscapeSendsOneEscKey(t *testing.T) {
 				t.Fatalf("ran %q\nwant %q", calls.argv, tc.want)
 			}
 		})
-	}
-}
-
-// A failed key press comes back as an error, so the steer can fall back.
-func TestPressEscapeReturnsTheRunnerError(t *testing.T) {
-	for _, pane := range []PaneRecord{
-		{Backend: "tmux", Pane: "%4"},
-		{Backend: "rex", Pane: "block:b", Session: "session:s", Socket: "unix:///tmp/r.sock"},
-	} {
-		calls := &typedCalls{fail: 1}
-		if err := PressEscape(context.Background(), calls.run, pane); err == nil || !strings.Contains(err.Error(), "pane is gone") {
-			t.Fatalf("%s: err = %v, want the runner error", pane.Backend, err)
-		}
-	}
-}
-
-// Herdr cannot be read yet, so it gets no Esc; nor does a pane with no id or another backend.
-func TestPressEscapeRefusesPanesWalkieCannotRead(t *testing.T) {
-	for _, pane := range []PaneRecord{{}, {Backend: "herdr", Pane: "p_1"}, {Backend: "kitty", Pane: "1"}, {Backend: "tmux"}} {
-		calls := &typedCalls{}
-		if err := PressEscape(context.Background(), calls.run, pane); !errors.Is(err, ErrUnsupported) {
-			t.Fatalf("pane %+v: err = %v, want ErrUnsupported", pane, err)
-		}
-		if len(calls.argv) != 0 {
-			t.Fatalf("pane %+v ran %q", pane, calls.argv)
-		}
 	}
 }

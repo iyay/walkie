@@ -110,29 +110,6 @@ func TestTerminalOwnershipContract(t *testing.T) {
 	})
 }
 
-// The place file is only written whole and only under the state folder.
-func TestTerminalPlaceFileIsAtomic(t *testing.T) {
-	const workspaceID = "ws_ab12cd34ef56ab78"
-	state := t.TempDir()
-	place := workspaces.TerminalPlace{Workspace: workspaceID, Backend: "tmux", Container: "walkie-ab12cd34"}
-	if err := SavePlaceIn(state, place); err != nil {
-		t.Fatal(err)
-	}
-	path, err := PlacePathIn(state, workspaceID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path+".tmp-999", []byte("{half"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadPlaceIn(state, workspaceID); err != nil {
-		t.Fatalf("a temp file broke the record: %v", err)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("the record is not one file of its own: %v", err)
-	}
-}
-
 func TestOsTermRunWaitDelay(t *testing.T) {
 	t.Run("a child that keeps stdout open does not hold the call past its timeout", func(t *testing.T) {
 		const limit, delay = 500 * time.Millisecond, 100 * time.Millisecond

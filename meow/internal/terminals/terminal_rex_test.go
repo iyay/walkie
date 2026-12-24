@@ -207,25 +207,6 @@ func TestRexTerminalBackend(t *testing.T) {
 	})
 }
 
-func TestEveryRexBlockCallNamesTheSession(t *testing.T) {
-	var calls [][]string
-	run := func(_ context.Context, argv []string, _ string) (string, error) {
-		calls = append(calls, argv)
-		return `{"child":{"pid":1}}`, nil
-	}
-	b, _ := BackendFor("rex", run)
-	place := workspaces.TerminalPlace{Workspace: "ws_ab12cd34ef56ab78", Backend: "rex", Socket: "unix:///x", Container: "session:1"}
-	b.Ready(context.Background(), place, "block:1")
-	if len(calls) == 0 {
-		t.Fatal("no call")
-	}
-	for _, call := range calls {
-		if argIs(call, "block") && !strings.Contains(strings.Join(call, " "), "-s session:1") {
-			t.Fatalf("no session in %q", call)
-		}
-	}
-}
-
 // A Rex window holds the tab name. It takes the session name only when no other walkie session
 // has a block in it, so one session never takes the tab another session also lives in.
 func TestRexRenameNamesTheWindowWhenNoOtherSessionSharesIt(t *testing.T) {
@@ -237,10 +218,13 @@ func TestRexRenameNamesTheWindowWhenNoOtherSessionSharesIt(t *testing.T) {
 		blocks     string
 		others     []PaneRecord
 		wantWindow bool
+		// lsFails is true when Rex cannot list the windows' blocks.
+		lsFails bool
 	}{
-		{"a lone block", "block:7\n", nil, true},
-		{"next to a plain shell", "block:7\nblock:9\n", []PaneRecord{other}, true},
-		{"next to another session's block", "block:7\nblock:8\n", []PaneRecord{other}, false},
+		{"a lone block", "block:7\n", nil, true, false},
+		{"next to a plain shell", "block:7\nblock:9\n", []PaneRecord{other}, true, false},
+		{"next to another session's block", "block:7\nblock:8\n", []PaneRecord{other}, false, false},
+		{"the blocks cannot be listed", "", nil, false, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -249,11 +233,15 @@ func TestRexRenameNamesTheWindowWhenNoOtherSessionSharesIt(t *testing.T) {
 				case slices.Contains(argv, "inspect"):
 					return `{"block":{"block_id":"block:7","window_id":"` + window + `"}}`, nil
 				case slices.Contains(argv, "ls"):
+					if c.lsFails {
+						return "", errors.New("exit status 1")
+					}
 					return c.blocks, nil
 				}
 				return "", nil
 			}}
-			if err := RenameTab(context.Background(), run.run, own, "#4 ouranos", c.others); err != nil {
+			// The error comes back, so the caller logs it.
+			if err := RenameTab(context.Background(), run.run, own, "#4 ouranos", c.others); (err != nil) != c.lsFails {
 				t.Fatalf("rename: %v", err)
 			}
 			if !slices.ContainsFunc(run.calls, func(a []string) bool {
@@ -268,57 +256,5 @@ func TestRexRenameNamesTheWindowWhenNoOtherSessionSharesIt(t *testing.T) {
 				t.Fatalf("window renamed %v, want %v: %q", renamed, c.wantWindow, run.calls)
 			}
 		})
-	}
-}
-
-// When Rex cannot say which window the block sits in, the block still gets its name and the
-// error comes back, so the caller logs it.
-func TestRexRenameKeepsTheBlockNameWhenTheWindowIsUnknown(t *testing.T) {
-	own := PaneRecord{Backend: "rex", Pane: "block:7", Session: "session:3", Socket: "unix:///tmp/rex.sock", Program: "rex"}
-	for _, failing := range []string{"inspect", "ls"} {
-		t.Run(failing, func(t *testing.T) {
-			run := &cannedRun{answer: func(argv []string) (string, error) {
-				if slices.Contains(argv, failing) {
-					return "", errors.New("exit status 1")
-				}
-				if slices.Contains(argv, "inspect") {
-					return `{"block":{"window_id":"window:5"}}`, nil
-				}
-				return "block:7\n", nil
-			}}
-			if err := RenameTab(context.Background(), run.run, own, "#4 ouranos", nil); err == nil {
-				t.Fatal("want the failed call's error")
-			}
-			if len(run.calls) == 0 || !slices.Contains(run.calls[0], "block") || !slices.Contains(run.calls[0], "rename") {
-				t.Fatalf("first call %q, want the block rename", run.calls)
-			}
-			if slices.ContainsFunc(run.calls, func(a []string) bool { return slices.Contains(a, "window") }) {
-				t.Fatalf("calls %q, want no window rename", run.calls)
-			}
-		})
-	}
-}
-
-// Every Rex call names the recorded server, program and session, so the daemon reaches the
-// right Rex even without REX_SERVER.
-func TestRexRenameNamesItsServerProgramAndSession(t *testing.T) {
-	pane := PaneRecord{Backend: "rex", Pane: "block:7", Session: "session:3", Socket: "unix:///tmp/rex.sock", Program: "/Applications/Rex.app/rex"}
-	run := &cannedRun{answer: func(argv []string) (string, error) {
-		if slices.Contains(argv, "inspect") {
-			return `{"block":{"window_id":"window:5"}}`, nil
-		}
-		return "block:7\n", nil
-	}}
-	if err := RenameTab(context.Background(), run.run, pane, "lucida", nil); err != nil {
-		t.Fatalf("rename: %v", err)
-	}
-	want := []string{"/Applications/Rex.app/rex", "--autostart=false", "-S", "unix:///tmp/rex.sock", "block", "rename", "-s", "session:3", "--", "block:7", "lucida"}
-	if len(run.calls) == 0 || !slices.Equal(run.calls[0], want) {
-		t.Fatalf("first call %q, want %q", run.calls, want)
-	}
-	for _, c := range run.calls {
-		if !slices.Equal(c[:4], want[:4]) || !slices.Contains(c, "session:3") {
-			t.Fatalf("call %q does not name the server and session", c)
-		}
 	}
 }

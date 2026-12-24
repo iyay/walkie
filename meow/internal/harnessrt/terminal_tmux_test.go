@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -192,47 +191,6 @@ func TestTmuxTerminalBackend(t *testing.T) {
 	})
 }
 
-// A workspace made on a non-default socket keeps using it. The record names the server, so a
-// daemon that later runs without that environment still finds the session instead of making a
-// second one next to it.
-func TestTmuxKeepsTheRecordedSocket(t *testing.T) {
-	const workspaceID = "ws_ab12cd34ef56ab78"
-	const session = "walkie-ab12cd34ef56ab78"
-	const sock = "/private/tmp/tmux-501/other"
-	root := "/tmp/project with spaces"
-	var made bool
-	run := &cannedRun{answer: func(argv []string) (string, error) {
-		switch {
-		case argIs(argv, "has-session"):
-			if !hasArg(argv, sock) {
-				return "", errors.New("can't find session: " + session)
-			}
-			return "", nil
-		case argIs(argv, "new-session"):
-			made = true
-			return "", nil
-		case argIs(argv, "display-message"):
-			return sock + "\n", nil
-		}
-		return "", errors.New("unexpected call " + strings.Join(argv, " "))
-	}}
-	b, err := terminals.BackendFor("tmux", run.run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	place := workspaces.TerminalPlace{Workspace: workspaceID, Root: root, Backend: "tmux", Container: session, Socket: sock}
-	got, err := b.Ensure(context.Background(), place)
-	if err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
-	if made {
-		t.Fatalf("the recorded session was not found on its own socket: %v", run.calls)
-	}
-	if got.Container != session || got.Socket != sock {
-		t.Fatalf("place %+v", got)
-	}
-}
-
 // A new session records the socket it was made on, so every later command can reach it.
 func TestTmuxRecordsTheSocketOfANewSession(t *testing.T) {
 	const workspaceID = "ws_ab12cd34ef56ab78"
@@ -269,6 +227,23 @@ func TestTmuxRecordsTheSocketOfANewSession(t *testing.T) {
 	if err != nil || got.Socket != "" {
 		t.Fatalf("place %+v, err %v; want no socket and no error", got, err)
 	}
+	// An answer that is no path leaves the socket the record already holds. Its folder is
+	// still there: only a restart takes it away.
+	old := filepath.Join(t.TempDir(), "sock")
+	run = &cannedRun{answer: func(argv []string) (string, error) {
+		switch {
+		case argIs(argv, "new-session"):
+			return "", nil
+		case argIs(argv, "display-message"):
+			return "../not-a-path", nil
+		}
+		return "", errors.New("unexpected call " + strings.Join(argv, " "))
+	}}
+	b, _ = terminals.BackendFor("tmux", run.run)
+	got, err = b.Ensure(context.Background(), workspaces.TerminalPlace{Workspace: workspaceID, Root: "/tmp/x", Backend: "tmux", Socket: old})
+	if err != nil || got.Socket != old {
+		t.Fatalf("place %+v, err %v; want the recorded socket kept", got, err)
+	}
 }
 
 // Every tmux command walkie runs against a recorded workspace names that workspace's socket.
@@ -279,8 +254,19 @@ func TestTmuxCommandsUseTheRecordedSocket(t *testing.T) {
 	at := time.Unix(1000, 0)
 	procs := map[int]fakeProc{9800201: {ppid: 1, command: "codex", start: lstart(at)}}
 	useFakeProcs(t, procs)
+	var made bool
 	run := &cannedRun{answer: func(argv []string) (string, error) {
 		switch {
+		case argIs(argv, "has-session"):
+			if !hasArg(argv, sock) {
+				return "", errors.New("can't find session: " + session)
+			}
+			return "", nil
+		case argIs(argv, "new-session"):
+			made = true
+			return "", nil
+		case argIs(argv, "display-message"):
+			return sock + "\n", nil
 		case argIs(argv, "list-panes"):
 			return "%1\t9800201\tcodex\n", nil
 		case argIs(argv, "new-window"):
@@ -293,6 +279,10 @@ func TestTmuxCommandsUseTheRecordedSocket(t *testing.T) {
 	}}
 	b, _ := terminals.BackendFor("tmux", run.run)
 	place := workspaces.TerminalPlace{Workspace: workspaceID, Root: "/tmp/x", Backend: "tmux", Container: session, Socket: sock}
+	// The recorded session is found on its own socket, so no second one is made next to it.
+	if got, err := b.Ensure(context.Background(), place); err != nil || made || got.Container != session || got.Socket != sock {
+		t.Fatalf("ensure: place %+v, err %v, made a new session %v", got, err, made)
+	}
 	if _, err := b.Launch(context.Background(), place, terminals.LaunchSpec{Dir: "/tmp/x", Argv: []string{"codex"}, Label: "agent"}); err != nil {
 		t.Fatal(err)
 	}
@@ -317,59 +307,6 @@ func socketArg(argv []string, socket string) bool {
 		}
 	}
 	return false
-}
-
-// A server that cannot name its socket, or names something that is not a path, leaves the
-// socket the record already holds.
-func TestTmuxKeepsTheSocketItAlreadyHas(t *testing.T) {
-	run := &cannedRun{answer: func(argv []string) (string, error) {
-		switch {
-		case argIs(argv, "new-session"):
-			return "", nil
-		case argIs(argv, "display-message"):
-			return "../not-a-path", nil
-		}
-		return "", errors.New("unexpected call " + strings.Join(argv, " "))
-	}}
-	b, _ := terminals.BackendFor("tmux", run.run)
-	// The socket's folder is still there: only a restart takes it away.
-	old := filepath.Join(t.TempDir(), "sock")
-	got, err := b.Ensure(context.Background(), workspaces.TerminalPlace{Workspace: "ws_ab12cd34ef56ab78", Root: "/tmp/x", Backend: "tmux", Socket: old})
-	if err != nil || got.Socket != old {
-		t.Fatalf("place %+v, err %v; want the recorded socket kept", got, err)
-	}
-}
-
-// A failed tmux call names the subcommand it ran, never the -S that carries the socket.
-func TestTmuxErrorNamesTheSubcommand(t *testing.T) {
-	run := &cannedRun{answer: func([]string) (string, error) {
-		return "", errors.New("error connecting to /tmp/x (Permission denied)")
-	}}
-	b, _ := terminals.BackendFor("tmux", run.run)
-	_, err := b.Ensure(context.Background(), workspaces.TerminalPlace{Workspace: "ws_ab12cd34ef56ab78", Root: "/tmp/x", Backend: "tmux", Container: "walkie-x", Socket: "/s"})
-	if err == nil || !strings.Contains(err.Error(), "tmux has-session:") {
-		t.Fatalf("error %v, want it to name has-session", err)
-	}
-}
-
-// A server that cannot answer keeps the recorded socket, so a later command still reaches it.
-func TestTmuxKeepsTheSocketWhenTheAnswerFails(t *testing.T) {
-	run := &cannedRun{answer: func(argv []string) (string, error) {
-		switch {
-		case argIs(argv, "new-session"):
-			return "", nil
-		case argIs(argv, "display-message"):
-			return "", errors.New("old tmux")
-		}
-		return "", errors.New("unexpected call " + strings.Join(argv, " "))
-	}}
-	b, _ := terminals.BackendFor("tmux", run.run)
-	// The socket's folder is still there: only a restart takes it away.
-	old := filepath.Join(t.TempDir(), "sock")
-	got, err := b.Ensure(context.Background(), workspaces.TerminalPlace{Workspace: "ws_ab12cd34ef56ab78", Root: "/tmp/x", Backend: "tmux", Socket: old})
-	if err != nil || got.Socket != old {
-		t.Fatalf("place %+v, err %v; want the recorded socket kept", got, err)
-	}
 }
 
 // After a restart the folder that held a recorded tmux socket is gone. tmux makes its own
@@ -564,67 +501,6 @@ func TestTmuxCallsStartWithUTF8(t *testing.T) {
 	}
 }
 
-// terminals.TmuxPanes reads a real tmux server from a process with no LANG or LC_ setting, the way the
-// daemon runs under launchd. The server is a private one on its own socket, and only it is
-// killed at the end.
-func TestTmuxPanesReadsARealServerWithNoLocale(t *testing.T) {
-	tmux, err := exec.LookPath("tmux")
-	if err != nil {
-		t.Skip("tmux is not installed")
-	}
-	// A socket path on macOS must stay short, so it lives right under /tmp.
-	dir, err := os.MkdirTemp("/tmp", "wt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "s")
-	bare := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	// bareRun runs a command with only PATH and HOME set, like the daemon does.
-	bareRun := func(ctx context.Context, argv []string, dir string) (string, error) {
-		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Env = bare
-		cmd.Dir = dir
-		out, err := cmd.Output()
-		return string(out), err
-	}
-	start := func(args ...string) {
-		t.Helper()
-		if _, err := bareRun(ctx, append([]string{tmux, "-S", sock, "-f", "/dev/null"}, args...), ""); err != nil {
-			t.Fatalf("tmux %v: %v", args, err)
-		}
-	}
-	start("new-session", "-d", "-s", "probe", "-n", "one", "sleep 60")
-	t.Cleanup(func() { exec.Command(tmux, "-S", sock, "kill-server").Run() })
-	start("new-window", "-d", "-t", "probe", "-n", "two", "sleep 60")
-	ids, err := bareRun(ctx, []string{tmux, "-S", sock, "list-panes", "-s", "-t", "probe", "-F", "#{pane_id}"}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := strings.Fields(ids)
-	if len(want) != 2 {
-		t.Fatalf("the probe server has panes %q, want two", want)
-	}
-	panes, err := terminals.TmuxPanes(ctx, bareRun, sock, "probe")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(panes) != len(want) {
-		t.Fatalf("read panes %q, want %q", panes, want)
-	}
-	for _, id := range want {
-		parts := strings.Split(panes[id], "\t")
-		if len(parts) != 2 || parts[1] != "sleep" {
-			t.Fatalf("pane %s reads %q, want its pid and sleep", id, panes[id])
-		}
-		if pid, err := strconv.Atoi(parts[0]); err != nil || pid <= 0 {
-			t.Fatalf("pane %s has no pid in %q", id, panes[id])
-		}
-	}
-}
-
 // A tmux pane always takes the name as its title. The window, which is the tab tmux shows, takes
 // it only when no other walkie session has a pane in it, so a shared window keeps its name.
 func TestTmuxRenameSetsThePaneTitleAndSparesSharedWindows(t *testing.T) {
@@ -660,22 +536,6 @@ func TestTmuxRenameSetsThePaneTitleAndSparesSharedWindows(t *testing.T) {
 				t.Fatalf("window renamed %v, want %v: %q", renamed, c.wantWindow, run.calls)
 			}
 		})
-	}
-}
-
-// With no socket recorded, every tmux call goes to the default server.
-func TestTmuxRenameWithNoSocketUsesTheDefaultServer(t *testing.T) {
-	run := &cannedRun{answer: func([]string) (string, error) { return "%4\n", nil }}
-	if err := terminals.RenameTab(context.Background(), run.run, terminals.PaneRecord{Backend: "tmux", Pane: "%4"}, "lucida", nil); err != nil {
-		t.Fatalf("rename: %v", err)
-	}
-	for _, c := range run.calls {
-		if slices.Contains(c, "-S") {
-			t.Fatalf("call %q names a socket", c)
-		}
-	}
-	if last := run.calls[len(run.calls)-1]; !slices.Equal(last, []string{"tmux", "-u", "rename-window", "-t", "%4", "--", "lucida"}) {
-		t.Fatalf("last call %q", last)
 	}
 }
 

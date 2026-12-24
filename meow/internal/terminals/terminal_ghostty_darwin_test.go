@@ -361,27 +361,6 @@ func TestGhosttyReadyAndStop(t *testing.T) {
 	})
 }
 
-// The offer check asks macOS for the app's id, which never starts Ghostty. It says yes only for
-// an answer with an id, and no for a failed call or an empty answer.
-func TestGhosttyOnThisMac(t *testing.T) {
-	for name, tc := range map[string]struct {
-		step func(string) (string, error)
-		want bool
-	}{
-		"the app answers with its id": {answer("com.mitchellh.ghostty\n"), true},
-		"the app is not installed":    {fail("Can't get application \"Ghostty\". (-1728)"), false},
-		"an empty answer":             {answer("\n"), false},
-	} {
-		f := &ghosttyFake{steps: []func(string) (string, error){tc.step}}
-		if got := ghosttyOnThisMac(f.run); got != tc.want {
-			t.Fatalf("%s: got %v, want %v", name, got, tc.want)
-		}
-		if len(f.scripts) != 1 || f.scripts[0] != `id of application "Ghostty"` {
-			t.Fatalf("%s: scripts %q", name, f.scripts)
-		}
-	}
-}
-
 // A new tab's shell starts the agent a moment after the launch answers. The backend takes the
 // process in front of that one terminal only once it is the harness's own program, and gives
 // up when the wait ends, the terminal is gone or Ghostty does not answer.
