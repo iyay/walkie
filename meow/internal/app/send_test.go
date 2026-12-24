@@ -878,6 +878,11 @@ func TestSendStartReportsOncePerOrder(t *testing.T) {
 	if len(wa.sent) != 1 {
 		t.Fatalf("sent %q, want the new order's start", wa.sent)
 	}
+	// A "?" asks for no new work, so it admits no new start.
+	s.recordOrders(1, []delivery.Routed{{Kind: "STATUS", ID: "S1", Text: "?"}})
+	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "again"); code != 0 || !strings.Contains(out, "already reported") {
+		t.Fatalf("a start after a status question: exit %d, out %q", code, out)
+	}
 }
 
 // A start that WhatsApp refused must not count as reported, or the user never hears it began.

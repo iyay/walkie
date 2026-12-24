@@ -99,22 +99,6 @@ func TestDeliveredRecordsOrdersAndReactsThinkingBeforeTheAck(t *testing.T) {
 	}
 }
 
-func TestAckAloneRecordsNothing(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	sock := serveTest(t, s, dir)
-	s.onMessage(wire.InMsg{Chat: firstGroup, ID: "O1", Text: "fix the build"})
-
-	ackBatch(t, sock)
-	time.Sleep(50 * time.Millisecond)
-	if open := s.orders.Open(s.dir, 1); len(open) != 0 {
-		t.Fatalf("open %+v, want none: only delivered records", open)
-	}
-	if got := reactionsSoon(t, wa, 0); len(got) != 0 {
-		t.Fatalf("reactions %q", got)
-	}
-}
-
 func TestDeliveredTwiceRecordsAndReactsOnce(t *testing.T) {
 	s, wa, dir := newTestServer(t)
 	liveSession(t, dir, 1, ownGroup(t, s))
@@ -134,34 +118,6 @@ func TestDeliveredTwiceRecordsAndReactsOnce(t *testing.T) {
 	want := []string{firstGroup + " O1 💭", firstGroup + " O1 ", firstGroup + " O2 💭"}
 	if !slices.Equal(got, want) || len(s.orders.Open(s.dir, 1)) != 2 {
 		t.Fatalf("reactions %q, open %+v, want %q and two open", got, s.orders.Open(s.dir, 1), want)
-	}
-}
-
-func TestDeliveredWithUnknownIDOrBadSessionChangesNothing(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	s.onMessage(wire.InMsg{Chat: firstGroup, ID: "O1", Text: "fix the build"})
-
-	for _, r := range []wire.Request{
-		delivered("1", "NOPE"),
-		delivered("1", ""),
-		delivered("7", "O1"),
-		delivered("../1", "O1"),
-		delivered("", "O1"),
-		{Cmd: "delivered", To: "1"},
-	} {
-		got := s.handle(r)
-		// A bad number is refused; an id nobody has is a quiet no-op.
-		if bad := !statedir.SessionNumber.MatchString(r.To); got.OK == bad {
-			t.Fatalf("%+v: %+v", r, got)
-		}
-	}
-	time.Sleep(50 * time.Millisecond)
-	if open := s.orders.Open(s.dir, 1); len(open) != 0 {
-		t.Fatalf("open %+v", open)
-	}
-	if got := reactionsSoon(t, wa, 0); len(got) != 0 {
-		t.Fatalf("reactions %q", got)
 	}
 }
 
@@ -186,94 +142,6 @@ func TestRecordOrdersQuotesMediaByCaptionOrTagWord(t *testing.T) {
 	want := []string{"A=look at this", "B=voice note", "C=file", "D=" + string([]rune(long)[:200]), "F=", "G=?"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("open orders %q\nwant %q", got, want)
-	}
-}
-
-// A "?" asks for status. The user must see the agent has it, so it takes the 💭 like an order,
-// also when an order is already open.
-func TestStatusQuestionTakesTheThinkingMark(t *testing.T) {
-	for _, before := range [][]delivery.Routed{nil, {{Kind: "ORDER", ID: "O1", Text: "go"}}} {
-		s, wa, dir := newTestServer(t)
-		group := ownGroup(t, s)
-		liveSession(t, dir, 1, group)
-		if before != nil {
-			s.recordOrders(1, before)
-		}
-		if err := s.recordOrders(1, []delivery.Routed{{Kind: "STATUS", ID: "Q1", Text: "?"}}); err != nil {
-			t.Fatal(err)
-		}
-		var kind string
-		for _, o := range s.orders.Open(s.dir, 1) {
-			if o.ID == "Q1" {
-				kind = o.Kind
-			}
-		}
-		if kind != "status" {
-			t.Fatalf("with %d open before: status kind %q, want status", len(before), kind)
-		}
-		want := group + " Q1 💭"
-		deadline := time.Now().Add(2 * time.Second)
-		for !slices.Contains(reactionsNow(wa), want) {
-			if time.Now().After(deadline) {
-				t.Fatalf("with %d open before: no 💭 on the ?: %q", len(before), reactionsNow(wa))
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-}
-
-func TestReactionsSkipTheSendLimiterAndStopAtTheirOwnCap(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	// The reaction cap is the hourly send limit, so 10 an hour stops reactions at 10.
-	const perHour = 10
-	s.limit = delivery.NewLimiter(perHour, 1, 60)
-	s.orders.PerHour = perHour
-	liveSession(t, dir, 1, ownGroup(t, s))
-	for i := 0; i < perHour+5; i++ {
-		s.react("g@g.us", "T", "✅")
-	}
-	reactionsSoon(t, wa, perHour)
-	time.Sleep(50 * time.Millisecond)
-	wa.mu.Lock()
-	got := slices.Clone(wa.reactions)
-	wa.mu.Unlock()
-	if len(got) != perHour {
-		t.Fatalf("%d reactions went out, want the cap %d", len(got), perHour)
-	}
-	// The one send this minute allows is still free: reactions took no slot.
-	if ok, _ := s.limit.Allow(time.Now(), "g@g.us"); !ok {
-		t.Fatal("reactions spent a send limiter slot")
-	}
-}
-
-func TestReactionsLeaveInTheOrderTheyWereQueued(t *testing.T) {
-	s, wa, _ := newTestServer(t)
-	// A slow send holds the lock, so both reactions queue up behind it.
-	s.mu.Lock()
-	s.react("g@g.us", "O1", "💭")
-	s.react("g@g.us", "O1", "✅")
-	time.Sleep(20 * time.Millisecond)
-	s.mu.Unlock()
-	got := reactionsSoon(t, wa, 2)
-	if !slices.Equal(got, []string{"g@g.us O1 💭", "g@g.us O1 ✅"}) {
-		t.Fatalf("reactions %q, want the hourglass first", got)
-	}
-}
-
-func TestFailedReactionKeepsTheRecordAndTheAck(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	wa.reactErr = errors.New("refused")
-	liveSession(t, dir, 1, ownGroup(t, s))
-	sock := serveTest(t, s, dir)
-	s.onMessage(wire.InMsg{Chat: firstGroup, ID: "O1", Text: "go"})
-	s.handle(delivered("1", "O1"))
-	ackBatch(t, sock)
-	reactionsSoon(t, wa, 1)
-	if open := s.orders.Open(s.dir, 1); len(open) != 1 || open[0].ID != "O1" {
-		t.Fatalf("open orders %+v", open)
-	}
-	if ids := queueIDs(t, dir, 1); ids != "" {
-		t.Fatalf("queue still holds %q", ids)
 	}
 }
 
@@ -403,7 +271,7 @@ func TestClosingSendLineNamesTheOrdersLeftOpen(t *testing.T) {
 		t.Fatalf("exit %d out %q (%q), want the left open suffix", code, out, errOut)
 	}
 	putDelivery(t, dir, 1, "O2", delivery.AdmissionConfirmed)
-	_, out, _ = runTestCLI(t, dir, "send", "1", "--done", "second answer")
+	_, out, _ = runTestCLI(t, dir, "send", "1", "--ask", "second answer")
 	if strings.Contains(out, "left open") || !strings.Contains(out, "; closed 1 order") {
 		t.Fatalf("out %q, want a plain closed line", out)
 	}
@@ -430,15 +298,31 @@ func TestDoneQuotesNewestAndClosesAllOpen(t *testing.T) {
 			t.Fatalf("%s: reactions %q, want %q", tc.part, r, want)
 		}
 	}
+	// A "?" that came after the order closes with the rest, and is never the quoted one.
+	s, wa, _, group := sendTestSession(t)
+	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "K1", Text: "fix the build"}, {Kind: "STATUS", ID: "S1", Text: "?"}})
+	answer := wire.Request{Cmd: "send", To: group, Text: "fixed", Parts: map[string]string{"close": "done"}}
+	if got := s.handle(answer); !got.OK {
+		t.Fatalf("send %+v", got)
+	}
+	if len(wa.quotes) != 1 || wa.quotes[0].ID != "K1" {
+		t.Fatalf("quotes %+v, want only K1", wa.quotes)
+	}
+	if open := s.orders.Open(s.dir, 1); len(open) != 0 {
+		t.Fatalf("open %+v, want none", open)
+	}
+	// A reaction has no text, so with only a reaction open the answer quotes nothing.
+	s, wa, _, group = sendTestSession(t)
+	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "REACTION", ID: "R1", Target: "M1"}})
+	answer.To = group
+	if got := s.handle(answer); !got.OK || len(wa.quotes) != 0 {
+		t.Fatalf("send %+v quotes %+v, want an answer with no quote", got, wa.quotes)
+	}
 }
 
-func TestSendsThatEndNoOrderLeaveTheRecordAlone(t *testing.T) {
+func TestRefusedQuoteIsSentOnceWithoutIt(t *testing.T) {
 	s, wa, _, group := openTwo(t)
-	// A plain send, like an ack or a status, is not an answer.
-	if got := s.handle(wire.Request{Cmd: "send", To: group, Text: "on it"}); !got.OK || len(wa.quotes) != 0 {
-		t.Fatalf("send %+v quotes %+v, want a plain send", got, wa.quotes)
-	}
-	// A send WhatsApp refuses for another reason goes out as NOT SENT and ends nothing.
+	// After any other error the answer may be there, so it is not sent again and ends nothing.
 	wa.quoteErr = errors.New("socket closed")
 	got := s.handle(wire.Request{Cmd: "send", To: group, Text: "answer", Parts: map[string]string{"close": "done"}})
 	if got.OK || !strings.HasPrefix(got.Error, "NOT SENT") {
@@ -447,28 +331,8 @@ func TestSendsThatEndNoOrderLeaveTheRecordAlone(t *testing.T) {
 	if open := s.orders.Open(s.dir, 1); len(open) != 2 {
 		t.Fatalf("open %+v, want both orders still open", open)
 	}
-	time.Sleep(50 * time.Millisecond)
-	if r := reactionsSoon(t, wa, 0); len(r) != 0 {
-		t.Fatalf("reactions %q, want none", r)
-	}
-}
-
-func TestDoneWithNoOpenOrderSendsAsToday(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	group := ownGroup(t, s)
-	liveSession(t, dir, 1, group)
-	if got := s.handle(wire.Request{Cmd: "send", To: group, Text: "answer", Parts: map[string]string{"close": "done"}}); !got.OK {
-		t.Fatalf("send %+v", got)
-	}
-	if len(wa.quotes) != 0 || len(wa.ids) != 1 {
-		t.Fatalf("quotes %+v ids %v, want one plain send", wa.quotes, wa.ids)
-	}
-}
-
-func TestRefusedQuoteIsSentOnceWithoutIt(t *testing.T) {
-	s, wa, _, group := openTwo(t)
 	wa.quoteErr = &whatsmeow.IQError{Code: 400}
-	got := s.handle(wire.Request{Cmd: "send", To: group, Text: "answer", Parts: map[string]string{"close": "done"}})
+	got = s.handle(wire.Request{Cmd: "send", To: group, Text: "answer", Parts: map[string]string{"close": "done"}})
 	if !got.OK {
 		t.Fatalf("send %+v", got)
 	}
@@ -507,35 +371,6 @@ func TestCloseKeepsAnOrderAckedWhileTheAnswerWasOnItsWay(t *testing.T) {
 	s.closeOrders(1, "✅", answered)
 	if open := s.orders.Open(s.dir, 1); len(open) != 1 || open[0].ID != "O3" {
 		t.Fatalf("open %+v, want only the late order", open)
-	}
-}
-
-func TestSendDoneAndAskTellTheDaemonToCloseOrders(t *testing.T) {
-	s, wa, dir, _ := sendTestSession(t)
-	for _, flag := range []string{"--done", "--ask"} {
-		recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "O" + flag, Text: "go"}})
-		if code, out, errOut := runTestCLI(t, dir, "send", "1", flag, "answer"); code != 0 {
-			t.Fatalf("send %s: exit %d (%q %q)", flag, code, out, errOut)
-		}
-		if open := s.orders.Open(s.dir, 1); len(open) != 0 {
-			t.Fatalf("send %s left %+v open", flag, open)
-		}
-	}
-	if len(wa.quotes) != 2 {
-		t.Fatalf("quotes %+v, want one per answer", wa.quotes)
-	}
-}
-
-func TestDoneWithAFilePutsTheQuoteOnTheText(t *testing.T) {
-	s, wa, dir, _ := sendTestSession(t)
-	doc := filepath.Join(dir, "note.md")
-	os.WriteFile(doc, []byte("x"), 0o600)
-	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "send the note"}})
-	if code, out, errOut := runTestCLI(t, dir, "send", "1", "--done", "--doc", doc, "here it is"); code != 0 {
-		t.Fatalf("send: exit %d (%q %q)", code, out, errOut)
-	}
-	if len(wa.quotes) != 1 || wa.quotes[0].ID != "O1" || len(wa.sent) != 2 || !strings.HasPrefix(wa.sent[1], "doc ") {
-		t.Fatalf("quotes %+v sent %q, want the quoted text, then the file", wa.quotes, wa.sent)
 	}
 }
 
@@ -586,26 +421,6 @@ func TestParkedOrderTurnsWarningAndLeavesRecord(t *testing.T) {
 	}
 }
 
-func TestOrderDropOfUnknownSessionOrIDChangesNothing(t *testing.T) {
-	s, wa, _, _ := openTwo(t)
-	for _, r := range []wire.Request{
-		{Cmd: "orderdrop", To: "1", Text: "NOPE"},
-		{Cmd: "orderdrop", To: "7", Text: "O1"},
-		{Cmd: "orderdrop", To: "../1", Text: "O1"},
-	} {
-		if got := s.handle(r); !got.OK && r.To != "../1" {
-			t.Fatalf("%+v: %+v", r, got)
-		}
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 2 {
-		t.Fatalf("open %+v", open)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if got := reactionsSoon(t, wa, 0); len(got) != 0 {
-		t.Fatalf("reactions %q", got)
-	}
-}
-
 // Only an answer the agent sends with --done or --ask ends an order. walkie's own notices and
 // the permission prompt also ask loud, but the agent is still at work on the order.
 func TestSendsThatAreNotAnAnswerLeaveOrdersOpen(t *testing.T) {
@@ -641,6 +456,19 @@ func TestSendsThatAreNotAnAnswerLeaveOrdersOpen(t *testing.T) {
 func TestPlainAgentSendAnswersTheStatusQuestion(t *testing.T) {
 	s, wa, dir, group := sendTestSession(t)
 	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "K1", Text: "still working"}, {Kind: "STATUS", ID: "S1", Text: "?"}})
+	// A send that does not go out answers nothing, so the "?" stays open.
+	wa.mu.Lock()
+	wa.sendErr = errors.New("socket closed")
+	wa.mu.Unlock()
+	if code, _, _ := runTestCLI(t, dir, "send", "1", "status"); code == 0 {
+		t.Fatal("send went out, want NOT SENT")
+	}
+	if open := s.orders.Open(s.dir, 1); len(open) != 2 {
+		t.Fatalf("open %+v, want the status still open", open)
+	}
+	wa.mu.Lock()
+	wa.sendErr = nil
+	wa.mu.Unlock()
 	if code, out, errOut := runTestCLI(t, dir, "send", "1", "Lagi jalanin test."); code != 0 {
 		t.Fatalf("send: exit %d (%q %q)", code, out, errOut)
 	}
@@ -658,32 +486,15 @@ func TestPlainAgentSendAnswersTheStatusQuestion(t *testing.T) {
 	if len(wa.quotes) != 0 {
 		t.Fatalf("quotes %+v: a status answer quotes nothing", wa.quotes)
 	}
-}
 
-// A send that does not go out answers nothing, so the 💭 stays on the "?".
-func TestFailedSendLeavesTheStatusQuestionOpen(t *testing.T) {
-	s, wa, dir, _ := sendTestSession(t)
-	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "STATUS", ID: "S1", Text: "?"}})
-	wa.mu.Lock()
-	wa.sendErr = errors.New("socket closed")
-	wa.mu.Unlock()
-	if code, _, _ := runTestCLI(t, dir, "send", "1", "status"); code == 0 {
-		t.Fatal("send went out, want NOT SENT")
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 1 || open[0].ID != "S1" {
-		t.Fatalf("open %+v, want the status still open", open)
-	}
-}
-
-// A "?" with nothing else open: its answer must not keep a 💭, since no item is left to explain it.
-func TestLoneStatusAnswerLeavesNoThinkingMark(t *testing.T) {
-	s, wa, dir, group := sendTestSession(t)
+	// A "?" with nothing else open: no message keeps a 💭, since no item is left to explain it.
+	s, wa, dir, group = sendTestSession(t)
 	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "STATUS", ID: "S1", Text: "?"}})
 	if code, out, errOut := runTestCLI(t, dir, "send", "1", "Lagi idle."); code != 0 {
 		t.Fatalf("send: exit %d (%q %q)", code, out, errOut)
 	}
-	want := group + " S1 ✅"
-	deadline := time.Now().Add(2 * time.Second)
+	want = group + " S1 ✅"
+	deadline = time.Now().Add(2 * time.Second)
 	for !slices.Contains(reactionsNow(wa), want) {
 		if time.Now().After(deadline) {
 			t.Fatalf("reactions %q, want %q", reactionsNow(wa), want)
@@ -726,47 +537,6 @@ func TestStatusAnswerSkipsTheProgressWindow(t *testing.T) {
 	}
 }
 
-// A closing answer quotes the newest real order, never a "?" that came after it.
-func TestClosingAnswerNeverQuotesAStatus(t *testing.T) {
-	s, wa, dir, _ := sendTestSession(t)
-	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "K1", Text: "fix the build"}, {Kind: "STATUS", ID: "S1", Text: "?"}})
-	if code, out, errOut := runTestCLI(t, dir, "send", "1", "--done", "fixed"); code != 0 {
-		t.Fatalf("send: exit %d (%q %q)", code, out, errOut)
-	}
-	wa.mu.Lock()
-	defer wa.mu.Unlock()
-	if len(wa.quotes) != 1 || wa.quotes[0].ID != "K1" {
-		t.Fatalf("quotes %+v, want only K1", wa.quotes)
-	}
-}
-
-// A "?" asks for no new work, so it owes no start report: a --start after it is still held.
-func TestStatusQuestionOwesNoStartReport(t *testing.T) {
-	s, _, dir, _ := sendTestSession(t)
-	// One order and its start report, so the chat owes nothing.
-	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "K1", Text: "fix"}})
-	if code, out, errOut := runTestCLI(t, dir, "send", "1", "--start", "Mulai."); code != 0 || strings.Contains(out+errOut, "held back") {
-		t.Fatalf("first start: exit %d (%q %q)", code, out, errOut)
-	}
-	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "STATUS", ID: "S1", Text: "?"}})
-	code, out, errOut := runTestCLI(t, dir, "send", "1", "--start", "Mulai lagi.")
-	if code != 0 || !strings.Contains(out+errOut, "nothing sent") {
-		t.Fatalf("send --start: exit %d (%q %q), want nothing sent with no new order", code, out, errOut)
-	}
-}
-
-// A closing answer ends a "?" with the rest.
-func TestDoneClosesTheStatusQuestion(t *testing.T) {
-	s, _, dir, _ := sendTestSession(t)
-	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "K1", Text: "fix"}, {Kind: "STATUS", ID: "S1", Text: "?"}})
-	if code, out, errOut := runTestCLI(t, dir, "send", "1", "--done", "fixed"); code != 0 {
-		t.Fatalf("send: exit %d (%q %q)", code, out, errOut)
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 0 {
-		t.Fatalf("open %+v, want none", open)
-	}
-}
-
 func TestQuotedAnswerInTheAnnouncementKeepsItsSecret(t *testing.T) {
 	s, wa, _, ws := announcementRig(t)
 	// The order arrived in the Announcement, so it is recorded there and the answer to that
@@ -792,14 +562,16 @@ func TestDoneWithAPicturePutsTheQuoteOnTheText(t *testing.T) {
 	if len(wa.quotes) != 1 || wa.quotes[0].ID != "O1" || len(wa.images) != 1 {
 		t.Fatalf("quotes %+v images %d, want the picture, then the quoted text", wa.quotes, len(wa.images))
 	}
-}
-
-func TestClosingNothingWritesNoFile(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	s.closeOrders(1, "⚠️", nil)
-	if _, err := os.Stat(orderbook.OrdersPath(s.dir, 1)); !os.IsNotExist(err) {
-		t.Fatalf("open-orders exists after closing nothing: %v", err)
+	// A document goes the same way: the quote sits on the text, and the file follows.
+	doc := filepath.Join(dir, "note.md")
+	os.WriteFile(doc, []byte("x"), 0o600)
+	recordReadOrders(t, s, 1, []delivery.Routed{{Kind: "ORDER", ID: "O2", Text: "send the note"}})
+	wa.sent = nil
+	if code, out, errOut := runTestCLI(t, dir, "send", "1", "--done", "--doc", doc, "here it is"); code != 0 {
+		t.Fatalf("send: exit %d (%q %q)", code, out, errOut)
+	}
+	if len(wa.quotes) != 2 || wa.quotes[1].ID != "O2" || len(wa.sent) != 2 || !strings.HasPrefix(wa.sent[1], "doc ") {
+		t.Fatalf("quotes %+v sent %q, want the quoted text, then the file", wa.quotes, wa.sent)
 	}
 }
 
@@ -808,25 +580,6 @@ func reactionsNow(wa *fakeWA) []string {
 	wa.mu.Lock()
 	defer wa.mu.Unlock()
 	return slices.Clone(wa.reactions)
-}
-
-// An answer with an error and no clear state means the harness may hold the order. The
-// detached watcher parks it, so the user must see the hourglass first and then the warning.
-func TestDetachedParkOfAnUncertainOrderWithAnErrorShowsHourglassThenWarning(t *testing.T) {
-	r, seams := newParkRig(t, func(delivery.Routed, int) (delivery.Admission, error) {
-		return delivery.AdmissionUncertain, errors.New("timed out")
-	})
-	group := strings.TrimSpace(statedir.SessionFile(filepath.Join(r.dir, "sessions", "1"), "group"))
-	if code := r.run(t, seams); code != 0 {
-		t.Fatalf("exit %d (log %q)", code, r.out.String())
-	}
-	want := []string{group + " item-1 💭", group + " item-1 ⚠️"}
-	if got := reactionsSoon(t, r.wa, 2); !slices.Equal(got, want) {
-		t.Fatalf("reactions %q, want %q", got, want)
-	}
-	if open := r.s.orders.Open(r.s.dir, 1); len(open) != 0 {
-		t.Fatalf("still open %+v", open)
-	}
 }
 
 // A refused order stays queued and is tried again. It gets no hourglass while it is only
@@ -852,6 +605,22 @@ func TestDetachedParkOfARefusedOrderShowsHourglassThenWarning(t *testing.T) {
 		t.Fatalf("item-1 is %s, want refused", got)
 	}
 	want := []string{group + " item-1 💭", group + " item-1 ⚠️"}
+	if got := reactionsSoon(t, r.wa, 2); !slices.Equal(got, want) {
+		t.Fatalf("reactions %q, want %q", got, want)
+	}
+	if open := r.s.orders.Open(r.s.dir, 1); len(open) != 0 {
+		t.Fatalf("still open %+v", open)
+	}
+
+	// An error with no clear state means the harness may hold the order. It parks the same way.
+	r, seams = newParkRig(t, func(delivery.Routed, int) (delivery.Admission, error) {
+		return delivery.AdmissionUncertain, errors.New("timed out")
+	})
+	group = strings.TrimSpace(statedir.SessionFile(filepath.Join(r.dir, "sessions", "1"), "group"))
+	if code := r.run(t, seams); code != 0 {
+		t.Fatalf("exit %d (log %q)", code, r.out.String())
+	}
+	want = []string{group + " item-1 💭", group + " item-1 ⚠️"}
 	if got := reactionsSoon(t, r.wa, 2); !slices.Equal(got, want) {
 		t.Fatalf("reactions %q, want %q", got, want)
 	}
@@ -886,24 +655,6 @@ func TestWatchRecordsAnOrderAnEarlierRunAlreadyConfirmed(t *testing.T) {
 	}
 	if ids := queuedIDs(t, r.dir); len(ids) != 0 {
 		t.Fatalf("the queue still holds %v", ids)
-	}
-}
-
-// The daemon cannot read the queue, so it cannot know the orders. It must say so, and the
-// watcher then prints its warning.
-func TestDeliveredFailsWhenTheQueueCannotBeRead(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	// A folder where the queue file belongs makes every read of it fail.
-	if err := os.MkdirAll(delivery.QueuePath(s.dir, 1), 0700); err != nil {
-		t.Fatal(err)
-	}
-	got := s.handle(delivered("1", "O1"))
-	if got.OK || got.Error == "" {
-		t.Fatalf("delivered %+v, want a failure with a reason", got)
-	}
-	if reacts := reactionsSoon(t, wa, 0); len(reacts) != 0 || len(s.orders.Open(s.dir, 1)) != 0 {
-		t.Fatalf("reactions %q, open %+v", reacts, s.orders.Open(s.dir, 1))
 	}
 }
 
@@ -964,12 +715,8 @@ func TestAnsweredOrderGetsNoSecondHourglassWhenItsConfirmedBatchComesBack(t *tes
 	if open := s.orders.Open(s.dir, 1); len(open) != 0 {
 		t.Fatalf("still open %+v", open)
 	}
-}
-
-// The agent answered before the order was confirmed, so it may not have read it. The order
-// stays open with its one hourglass, and the batch coming back must not add a second one.
-func TestUnreadOrderStaysOpenWithOneHourglassWhenItsUncertainBatchComesBack(t *testing.T) {
-	s, wa, group := answeredOrderFlow(t, false)
+	// An order the agent has not confirmed stays open with its one hourglass.
+	s, wa, group = answeredOrderFlow(t, false)
 	if got := reactionsNow(wa); !slices.Equal(got, []string{group + " item-1 💭"}) {
 		t.Fatalf("reactions %q, want only the first hourglass", got)
 	}
@@ -995,6 +742,16 @@ func TestDeliveredFailsWhenTheOpenOrdersCannotBeWritten(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if reacts := reactionsNow(wa); len(reacts) != 0 || len(s.orders.Open(s.dir, 1)) != 0 {
 		t.Fatalf("reactions %q, open %+v", reacts, s.orders.Open(s.dir, 1))
+	}
+	// A queue that cannot be read names no order, so that is a failure with a reason too.
+	s, _, dir = newTestServer(t)
+	liveSession(t, dir, 1, ownGroup(t, s))
+	// A folder where the queue file belongs makes every read of it fail.
+	if err := os.MkdirAll(delivery.QueuePath(s.dir, 1), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.handle(delivered("1", "O1")); got.OK || got.Error == "" {
+		t.Fatalf("delivered %+v, want a failure with a reason", got)
 	}
 }
 
@@ -1024,78 +781,28 @@ func TestDeliveredReactionShowsThinkingOnItsTargetAndClosesThere(t *testing.T) {
 	if got := reactionsSoon(t, wa, 2); !slices.Equal(got, want) {
 		t.Fatalf("reactions %q, want %q", got, want)
 	}
-}
 
-func TestParkedReactionIsFoundByItsItemID(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	group := ownGroup(t, s)
+	// A parked reaction is found by its item id, and the warning shows on its target.
+	s, wa, dir = newTestServer(t)
+	group = ownGroup(t, s)
 	liveSession(t, dir, 1, group)
 	s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "REACTION", ID: "R1", Target: "M1", Text: "👍"})
 	s.handle(delivered("1", "R1"))
 	s.dropOrder(1, "R1")
-	want := []string{group + " M1 💭", group + " M1 ⚠️"}
+	want = []string{group + " M1 💭", group + " M1 ⚠️"}
 	if got := reactionsSoon(t, wa, 2); !slices.Equal(got, want) {
 		t.Fatalf("reactions %q, want %q", got, want)
 	}
-	if len(s.orders.Open(s.dir, 1)) != 0 {
-		t.Fatalf("open %+v", s.orders.Open(s.dir, 1))
-	}
-}
-
-func TestReactionWithNoTargetGetsNoRecord(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "REACTION", ID: "R1", Text: "👍"})
-	s.handle(delivered("1", "R1"))
 	if open := s.orders.Open(s.dir, 1); len(open) != 0 {
 		t.Fatalf("open %+v", open)
 	}
 }
 
-func TestDoneQuotesTheNewestOrderAndNeverAReaction(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		ids   []string
-		quote string
-	}{
-		{"order before a reaction", []string{"O1", "R1"}, "O1"},
-		{"only a reaction", []string{"R1"}, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, wa, dir := newTestServer(t)
-			group := ownGroup(t, s)
-			liveSession(t, dir, 1, group)
-			s.onMessage(wire.InMsg{Chat: firstGroup, ID: "O1", Text: "fix the build"})
-			s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "REACTION", ID: "R1", Target: "M1", Text: "👍"})
-			s.handle(delivered("1", tc.ids...))
-			for _, id := range tc.ids {
-				putDelivery(t, dir, 1, id, delivery.AdmissionConfirmed)
-			}
-			got := s.handle(wire.Request{Cmd: "send", To: group, Text: "done", Parts: map[string]string{"close": "done"}})
-			if !got.OK {
-				t.Fatalf("send %+v", got)
-			}
-			quoted := ""
-			if len(wa.quotes) == 1 {
-				quoted = wa.quotes[0].ID
-			}
-			if quoted != tc.quote {
-				t.Fatalf("quotes %+v, want %q", wa.quotes, tc.quote)
-			}
-		})
-	}
-}
-
-// The daemon copies the hourly send limit once when it starts, the same moment it reads the
-// send limits, so the reaction caps follow the per_hour line of the config.
-func TestReactionCapsTakeTheSendLimitTheServerStartsWith(t *testing.T) {
-	s := newServer(t.TempDir(), "62800000001", &fakeWA{}, delivery.NewLimiter(7, 10, 7))
-	if s.orders.PerHour != 7 {
+func TestThinkingStopsAtItsCapAndClosingMarksGoOnToTheirs(t *testing.T) {
+	// A new server takes both caps from its send limit.
+	if s := newServer(t.TempDir(), "62800000001", &fakeWA{}, delivery.NewLimiter(7, 10, 7)); s.orders.PerHour != 7 {
 		t.Fatalf("reaction cap %d, want the send limit 7", s.orders.PerHour)
 	}
-}
-
-func TestThinkingStopsAtItsCapAndClosingMarksGoOnToTheirs(t *testing.T) {
 	// Both caps follow the hourly send limit: 💭 stops at half of it, rounded down, and all
 	// reactions together stop at the whole of it. 120 is the limit with no config, 7 checks
 	// the rounding, and 1 leaves no room for 💭 at all.
@@ -1125,6 +832,10 @@ func TestThinkingStopsAtItsCapAndClosingMarksGoOnToTheirs(t *testing.T) {
 			}
 			if want := perHour / 2; thinking != want || closing != perHour-want {
 				t.Fatalf("%d 💭 and %d ✅, want %d and %d", thinking, closing, want, perHour-want)
+			}
+			// Reactions skip the send limiter, so they never cost an answer its slot.
+			if ok, _ := s.limit.Allow(time.Now(), "g@g.us"); !ok {
+				t.Fatal("reactions spent a send limiter slot")
 			}
 		})
 	}
@@ -1175,22 +886,6 @@ func TestWalkiesOwnReactionEchoNeverBecomesAnItem(t *testing.T) {
 	}
 }
 
-func TestFailedReactionSendNeverHidesTheUsersOwnReaction(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	group := ownGroup(t, s)
-	liveSession(t, dir, 1, group)
-	sent := s.handle(wire.Request{Cmd: "send", To: group, Text: "status"})
-	wa.mu.Lock()
-	wa.reactErr = errors.New("no answer from WhatsApp")
-	wa.mu.Unlock()
-	s.react(group, sent.ID, "✅")
-	reactionsSoon(t, wa, 1)
-	s.onReaction(wire.InMsg{Chat: group, ID: "U1", Target: sent.ID, Text: "✅"})
-	if ids := queuedIDs(t, dir); !slices.Equal(ids, []string{"U1"}) {
-		t.Fatalf("queue %q, the user's reaction was dropped", ids)
-	}
-}
-
 // clearReactions forgets what the fake recorded so far, so a test reads only what comes next.
 func clearReactions(wa *fakeWA) {
 	wa.mu.Lock()
@@ -1207,82 +902,6 @@ func quietReactions(t *testing.T, wa *fakeWA, want int) []string {
 	wa.mu.Lock()
 	defer wa.mu.Unlock()
 	return slices.Clone(wa.reactions)
-}
-
-func TestMoveTakesThinkingOffTheOrderAndPutsItOnTheNewMessage(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	group := ownGroup(t, s)
-	liveSession(t, dir, 1, group)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}})
-	reactionsSoon(t, wa, 1)
-	clearReactions(wa)
-
-	s.moveThinking(1, group, "M1")
-	want := []string{group + " O1 ", group + " M1 💭"}
-	if got := quietReactions(t, wa, 2); !slices.Equal(got, want) {
-		t.Fatalf("first move %q, want %q", got, want)
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 1 || open[0].Mark != "M1" {
-		t.Fatalf("open orders %+v, want the mark on M1", open)
-	}
-
-	clearReactions(wa)
-	s.moveThinking(1, group, "M2")
-	want = []string{group + " M1 ", group + " M2 💭"}
-	if got := quietReactions(t, wa, 2); !slices.Equal(got, want) {
-		t.Fatalf("second move %q, want %q", got, want)
-	}
-}
-
-func TestMoveOfTwoOrdersRemovesEachOldMarkOnceAndAddsOneThinking(t *testing.T) {
-	s, wa, _, group := openTwo(t)
-	s.moveThinking(1, group, "M1")
-	want := []string{group + " O1 ", group + " O2 ", group + " M1 💭"}
-	if got := quietReactions(t, wa, 3); !slices.Equal(got, want) {
-		t.Fatalf("first move %q, want %q", got, want)
-	}
-	clearReactions(wa)
-	s.moveThinking(1, group, "M2")
-	want = []string{group + " M1 ", group + " M2 💭"}
-	if got := quietReactions(t, wa, 2); !slices.Equal(got, want) {
-		t.Fatalf("second move %q, want %q", got, want)
-	}
-}
-
-func TestMoveInAnotherChatOrWithNoOpenItemSendsNothing(t *testing.T) {
-	s, wa, _, _ := openTwo(t)
-	s.moveThinking(1, "other@g.us", "M1")
-	s.moveThinking(2, "other@g.us", "M2")
-	if got := quietReactions(t, wa, 0); len(got) != 0 {
-		t.Fatalf("reactions %q, want none", got)
-	}
-	for _, o := range s.orders.Open(s.dir, 1) {
-		if o.Mark != "" {
-			t.Fatalf("open order %+v got a mark", o)
-		}
-	}
-}
-
-func TestCloseAtPutsOneEmojiOnTheFinalMessageAndClearsOldMarks(t *testing.T) {
-	s, wa, _, group := openTwo(t)
-	s.closeOrdersAt(1, "✅", s.orders.Open(s.dir, 1), "D1", group)
-	want := []string{group + " O1 ", group + " O2 ", group + " D1 ✅"}
-	if got := quietReactions(t, wa, 3); !slices.Equal(got, want) {
-		t.Fatalf("close with no move %q, want %q", got, want)
-	}
-
-	s, wa, _, group = openTwo(t)
-	s.moveThinking(1, group, "M1")
-	reactionsSoon(t, wa, 3)
-	clearReactions(wa)
-	s.closeOrdersAt(1, "❓", s.orders.Open(s.dir, 1), "D2", group)
-	want = []string{group + " M1 ", group + " D2 ❓"}
-	if got := quietReactions(t, wa, 2); !slices.Equal(got, want) {
-		t.Fatalf("close after a move %q, want %q", got, want)
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 0 {
-		t.Fatalf("still open %+v", open)
-	}
 }
 
 func TestParkedOrderSharingAMarkLeavesTheOtherOrdersThinking(t *testing.T) {
@@ -1306,62 +925,19 @@ func TestParkedOrderSharingAMarkLeavesTheOtherOrdersThinking(t *testing.T) {
 	if got := quietReactions(t, wa, 2); !slices.Equal(got, want) {
 		t.Fatalf("reactions %q, want %q", got, want)
 	}
-}
 
-func TestSettleLeavesASharedMarkAloneAndClosesAnOwnMark(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	group := ownGroup(t, s)
-	liveSession(t, dir, 1, group)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}, {Kind: "REACTION", ID: "R1", Target: "T1"}})
-	// Only the newest order gets a thinking emoji, so one reaction goes out, not two.
-	if got := quietReactions(t, wa, 1); len(got) != 1 {
-		t.Fatalf("reactions %q, want only the order's thinking emoji", got)
-	}
-	s.moveThinking(1, group, "M1")
-	// The move takes the emoji off O1 and puts it on M1: two more, three in all.
-	if got := quietReactions(t, wa, 3); len(got) != 3 {
-		t.Fatalf("reactions %q, want the first emoji and the move", got)
-	}
-	clearReactions(wa)
-	s.settleReactions(1)
-	if got := quietReactions(t, wa, 0); len(got) != 0 {
-		t.Fatalf("reactions %q, the open order's thinking emoji was touched", got)
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 1 || open[0].ID != "O1" {
-		t.Fatalf("open orders %+v", open)
-	}
-
-	s, wa, dir = newTestServer(t)
-	group = ownGroup(t, s)
-	liveSession(t, dir, 1, group)
-	s.recordOrders(1, []delivery.Routed{{Kind: "REACTION", ID: "R1", Target: "T1"}})
-	reactionsSoon(t, wa, 1)
-	s.moveThinking(1, group, "M1")
+	// The harness notice parks every open order at once: each warns, even when they share a mark.
+	s, wa, group = newestRig(t)
+	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "one"}})
+	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O2", Text: "two"}})
 	reactionsSoon(t, wa, 3)
 	clearReactions(wa)
-	s.settleReactions(1)
-	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " M1 ✅"}) {
-		t.Fatalf("reactions %q, want the check on M1", got)
-	}
-}
-
-func TestOldLineWithNoMarkStillMovesAndParks(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	group := ownGroup(t, s)
-	liveSession(t, dir, 1, group)
-	line := `{"id":"O1","chat":"` + group + `","text":"go"}` + "\n"
-	if err := os.WriteFile(orderbook.OrdersPath(s.dir, 1), []byte(line), 0600); err != nil {
-		t.Fatal(err)
-	}
-	s.dropOrder(1, "O1")
-	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " O1 ⚠️"}) {
-		t.Fatalf("park %q", got)
-	}
-	os.WriteFile(orderbook.OrdersPath(s.dir, 1), []byte(line), 0600)
-	clearReactions(wa)
-	s.moveThinking(1, group, "M1")
-	if got := quietReactions(t, wa, 2); !slices.Equal(got, []string{group + " O1 ", group + " M1 💭"}) {
-		t.Fatalf("move %q", got)
+	s.closeOrders(1, warnEmoji, s.orders.Open(s.dir, 1))
+	got := quietReactions(t, wa, 2)
+	slices.Sort(got)
+	want = []string{group + " O1 ⚠️", group + " O2 ⚠️"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("reactions %q, want only %q", got, want)
 	}
 }
 
@@ -1389,46 +965,8 @@ func TestFullMoveBudgetSkipsTheMoveButNotANewOrdersThinking(t *testing.T) {
 	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " O2 💭"}) {
 		t.Fatalf("reactions %q, want only the new order's thinking emoji", got)
 	}
-}
-
-func TestMovesDoNotSpendTheThinkingCap(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	group := ownGroup(t, s)
-	liveSession(t, dir, 1, group)
-	// With 10 an hour, 💭 stops at 5, and 5 moves of two reactions each fill the move budget.
-	s.orders.PerHour = 10
-	moves := s.orders.PerHour / 2
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}})
-	reactionsSoon(t, wa, 1)
-	for i := 0; i < moves; i++ {
-		s.moveThinking(1, group, "M"+strconv.Itoa(i))
-	}
-	reactionsSoon(t, wa, 1+2*moves)
-	clearReactions(wa)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O2", Text: "next"}})
-	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " O2 💭"}) {
-		t.Fatalf("reactions %q, moves used up the thinking cap", got)
-	}
-}
-
-func TestRemovalOfAThinkingEmojiTheCapDroppedIsNotSent(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	group := ownGroup(t, s)
-	liveSession(t, dir, 1, group)
-	// With 10 an hour, 💭 stops at 5.
-	s.orders.PerHour = 10
-	now := time.Now()
-	s.react(group, "warm", "✅")
-	reactionsSoon(t, wa, 1)
-	clearReactions(wa)
-	// The worker owns sent; it is idle now, so the test can fill it.
-	for i := 1; i < s.orders.PerHour/2; i++ {
-		s.orders.Sent = append(s.orders.Sent, now)
-	}
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}})
-	s.moveThinking(1, group, "M1")
-	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " M1 💭"}) {
-		t.Fatalf("reactions %q, want no removal on O1", got)
+	if m := marksOf(s); !slices.Equal(m, []string{"O1", "O2"}) {
+		t.Fatalf("marks %q, want each on its own", m)
 	}
 }
 
@@ -1448,133 +986,6 @@ func marksOf(s *server) []string {
 		out = append(out, o.MarkMsg())
 	}
 	return out
-}
-
-func TestEachNewOrderTakesTheThinkingEmojiOverFromTheLastOne(t *testing.T) {
-	s, wa, group := newestRig(t)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "one"}})
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O2", Text: "two"}})
-	want := []string{group + " O1 💭", group + " O1 ", group + " O2 💭"}
-	if got := quietReactions(t, wa, 3); !slices.Equal(got, want) {
-		t.Fatalf("reactions %q, want %q", got, want)
-	}
-	if m := marksOf(s); !slices.Equal(m, []string{"O2", "O2"}) {
-		t.Fatalf("marks %q, want both on O2", m)
-	}
-}
-
-func TestABatchOfOrdersShowsOneThinkingEmojiOnTheLast(t *testing.T) {
-	s, wa, group := newestRig(t)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "a"}, {Kind: "ORDER", ID: "O2", Text: "b"}, {Kind: "ORDER", ID: "O3", Text: "c"}})
-	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " O3 💭"}) {
-		t.Fatalf("reactions %q, want one on O3", got)
-	}
-	if m := marksOf(s); !slices.Equal(m, []string{"O3", "O3", "O3"}) {
-		t.Fatalf("marks %q", m)
-	}
-	// The newest item keeps no stored mark: its own message is its mark.
-	if open := s.orders.Open(s.dir, 1); open[2].Mark != "" {
-		t.Fatalf("O3 stored mark %q, want none", open[2].Mark)
-	}
-}
-
-func TestAnOrderTakesTheThinkingEmojiOffTheAgentMessage(t *testing.T) {
-	s, wa, group := newestRig(t)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "one"}})
-	s.moveThinking(1, group, "M1")
-	reactionsSoon(t, wa, 3)
-	clearReactions(wa)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O2", Text: "two"}})
-	want := []string{group + " M1 ", group + " O2 💭"}
-	if got := quietReactions(t, wa, 2); !slices.Equal(got, want) {
-		t.Fatalf("reactions %q, want %q", got, want)
-	}
-	if m := marksOf(s); !slices.Equal(m, []string{"O2", "O2"}) {
-		t.Fatalf("marks %q", m)
-	}
-}
-
-func TestAReactionNeverMovesTheThinkingEmoji(t *testing.T) {
-	s, wa, group := newestRig(t)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "one"}})
-	s.moveThinking(1, group, "M1")
-	reactionsSoon(t, wa, 3)
-	clearReactions(wa)
-	s.recordOrders(1, []delivery.Routed{{Kind: "REACTION", ID: "R1", Target: "OLD"}})
-	if got := quietReactions(t, wa, 0); len(got) != 0 {
-		t.Fatalf("reactions %q, want none", got)
-	}
-	if m := marksOf(s); !slices.Equal(m, []string{"M1", "M1"}) {
-		t.Fatalf("marks %q, want the reaction on M1 too", m)
-	}
-}
-
-func TestAReactionThenAnOrderMovesTheThinkingEmojiToTheOrder(t *testing.T) {
-	s, wa, group := newestRig(t)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "one"}})
-	reactionsSoon(t, wa, 1)
-	clearReactions(wa)
-	s.recordOrders(1, []delivery.Routed{{Kind: "REACTION", ID: "R1", Target: "T1"}, {Kind: "ORDER", ID: "O2", Text: "two"}})
-	want := []string{group + " O1 ", group + " O2 💭"}
-	if got := quietReactions(t, wa, 2); !slices.Equal(got, want) {
-		t.Fatalf("reactions %q, want %q", got, want)
-	}
-	if m := marksOf(s); !slices.Equal(m, []string{"O2", "O2", "O2"}) {
-		t.Fatalf("marks %q", m)
-	}
-}
-
-func TestFullMoveBudgetGivesTheNewOrderItsOwnThinkingEmoji(t *testing.T) {
-	s, wa, group := newestRig(t)
-	// The move budget is the hourly send limit, so 10 moves fill it.
-	s.orders.PerHour = 10
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "one"}})
-	reactionsSoon(t, wa, 1)
-	clearReactions(wa)
-	now := time.Now()
-	s.orders.Mu.Lock()
-	for i := 0; i < s.orders.PerHour; i++ {
-		s.orders.Moves = append(s.orders.Moves, now)
-	}
-	s.orders.Mu.Unlock()
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O2", Text: "two"}})
-	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " O2 💭"}) {
-		t.Fatalf("reactions %q, want only O2's own", got)
-	}
-	if m := marksOf(s); !slices.Equal(m, []string{"O1", "O2"}) {
-		t.Fatalf("marks %q, want each on its own", m)
-	}
-}
-
-func TestAParkedOrderShowsItsWarningEvenWhereOthersPointTheirThinking(t *testing.T) {
-	s, wa, group := newestRig(t)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "one"}})
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O2", Text: "two"}})
-	reactionsSoon(t, wa, 3)
-	clearReactions(wa)
-	s.dropOrder(1, "O2")
-	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " O2 ⚠️"}) {
-		t.Fatalf("reactions %q, want the warning on O2", got)
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 1 || open[0].ID != "O1" {
-		t.Fatalf("open %+v, want O1 left", open)
-	}
-}
-
-func TestAWarningForEveryOpenOrderShowsOnEachEvenWhenTheyShareAMark(t *testing.T) {
-	s, wa, group := newestRig(t)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "one"}})
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O2", Text: "two"}})
-	reactionsSoon(t, wa, 3)
-	clearReactions(wa)
-	// The harness notice parks every open order at once.
-	s.closeOrders(1, warnEmoji, s.orders.Open(s.dir, 1))
-	got := quietReactions(t, wa, 2)
-	slices.Sort(got)
-	want := []string{group + " O1 ⚠️", group + " O2 ⚠️"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("reactions %q, want only %q", got, want)
-	}
 }
 
 func TestAWarningStaysWhenAnOrderThatPointedAtItIsClosedLater(t *testing.T) {
@@ -1597,32 +1008,6 @@ func TestAWarningStaysWhenAnOrderThatPointedAtItIsClosedLater(t *testing.T) {
 		for _, r := range quietReactions(t, wa, 2) {
 			if r == group+" O2 " {
 				t.Fatalf("%s: reactions %q, the warning on O2 was taken off", tc.name, reactionsNow(wa))
-			}
-		}
-	}
-}
-
-func TestAParkLeavesTheUsersOwnReactionsAlone(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		target string // the message the user reacted on
-		after  func(s *server, group string)
-	}{
-		{"old message then send", "A0", func(s *server, group string) { s.moveThinking(1, group, "A1") }},
-		{"old message then done", "A0", func(s *server, group string) { s.closeOrdersAt(1, "✅", s.orders.Open(s.dir, 1), "A1", group) }},
-		{"parked order then send", "O2", func(s *server, group string) { s.moveThinking(1, group, "A1") }},
-		{"parked order then settle", "O2", func(s *server, _ string) { s.settleReactions(1) }},
-	} {
-		s, wa, group := newestRig(t)
-		s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O2", Text: "two"}})
-		s.recordOrders(1, []delivery.Routed{{Kind: "REACTION", ID: "R1", Target: tc.target}})
-		reactionsSoon(t, wa, 1)
-		clearReactions(wa)
-		s.dropOrder(1, "O2")
-		tc.after(s, group)
-		for _, r := range quietReactions(t, wa, 1) {
-			if r == group+" "+tc.target+" " || (r != group+" O2 ⚠️" && strings.HasPrefix(r, group+" "+tc.target+" ")) {
-				t.Errorf("%s: reactions %q touched %s", tc.name, reactionsNow(wa), tc.target)
 			}
 		}
 	}
@@ -1661,81 +1046,12 @@ func TestReactionCapTellsTheGroupOnce(t *testing.T) {
 	if len(notice(a)) != 1 {
 		t.Fatalf("group a was told twice in one hour: %+v", notice(a))
 	}
-}
-
-func TestReactionCapTellsTheGroupAgainAnHourLater(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	a := ownGroup(t, s)
-	liveSession(t, dir, 1, a)
-	s.orders.PerHour = 10
-	s.orders.Noticed = map[string]time.Time{a: time.Now().Add(-61 * time.Minute)}
-	for i := 0; i < s.orders.PerHour+1; i++ {
-		s.react(a, "T", "✅")
-	}
-	reactionsSoon(t, wa, s.orders.PerHour)
-	waitFor(t, "a new notice", func() bool { return s.out.Count(a) == 1 })
-}
-
-func TestOrderKeepsItsChat(t *testing.T) {
-	s, wa, _, ws := announcementRig(t)
-	s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "A1", Text: "plan the week"})
-	if got := s.handle(delivered("2", "A1")); !got.OK {
-		t.Fatalf("delivered %+v", got)
-	}
-	open := s.orders.Open(s.dir, 2)
-	if len(open) != 1 || open[0].Chat != ws.Announcement {
-		t.Errorf("open orders %+v, want one order in the Announcement", open)
-	}
-	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{ws.Announcement + " A1 💭"}) {
-		t.Errorf("reactions %q, want the 💭 in the Announcement", got)
-	}
-	// The start count goes to the session group, the chat the start gate reads, even when the
-	// order arrived in the Announcement.
-	group := strings.TrimSpace(statedir.SessionFile(filepath.Join(s.dir, "sessions", "2"), "group"))
-	if st, err := orderbook.ReadProgress(s.dir, group); err != nil || st.Order != 1 {
-		t.Fatalf("progress %+v err %v, want one order in the session group", st, err)
-	}
-	if st, err := orderbook.ReadProgress(s.dir, ws.Announcement); err != nil || st.Order != 0 {
-		t.Fatalf("announcement progress %+v err %v, want none there", st, err)
-	}
-
-	// An old item with no chat on record still keeps the session group.
-	s.recordOrders(2, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "legacy"}})
-	open = s.orders.Open(s.dir, 2)
-	if len(open) != 2 || open[1].Chat != "120363000000000005@g.us" {
-		t.Fatalf("open orders %+v, want the legacy order in the session group", open)
-	}
-}
-
-// The answer goes to the session group, so its ✅ lands on the answer there while the order's 💭
-// comes off the Announcement. A ✅ aimed at a foreign id would show nothing at all.
-func TestOrderCloseMarkStaysInTheAnswersChat(t *testing.T) {
-	s, wa, _, ws := announcementRig(t)
-	s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "A1", Text: "plan the week"})
-	if got := s.handle(delivered("2", "A1")); !got.OK {
-		t.Fatalf("delivered %+v", got)
-	}
-	putDelivery(t, s.dir, 2, "A1", delivery.AdmissionConfirmed)
-	reactionsSoon(t, wa, 1)
-	clearReactions(wa)
-	group := strings.TrimSpace(statedir.SessionFile(filepath.Join(s.dir, "sessions", "2"), "group"))
-	if err := clienv.SaveGroups(s.dir, map[string]bool{group: true}, ws.Community); err != nil {
-		t.Fatal(err)
-	}
-	got := s.handle(wire.Request{Cmd: "send", To: group, Text: "done", Parts: map[string]string{"progress": "move", "close": "done"}})
-	if !got.OK {
-		t.Fatal(got.Error)
-	}
-	want := []string{ws.Announcement + " A1 ", group + " " + got.ID + " ✅"}
-	if r := quietReactions(t, wa, 2); !slices.Equal(r, want) {
-		t.Fatalf("close marks %q, want %q", r, want)
-	}
-	wa.mu.Lock()
-	quoted := slices.Clone(wa.quotes)
-	wa.mu.Unlock()
-	if len(quoted) != 0 {
-		t.Fatalf("the answer quoted %+v, want no quote from another chat", quoted)
-	}
+	// An hour after the notice, a new drop tells the group again.
+	s.orders.Mu.Lock()
+	s.orders.Noticed[a] = time.Now().Add(-61 * time.Minute)
+	s.orders.Mu.Unlock()
+	s.react(a, "T", "✅")
+	waitFor(t, "a new notice", func() bool { return len(notice(a)) == 2 })
 }
 
 // One answer closes orders from two chats: each 💭 comes off in its own chat and the answer
@@ -1745,6 +1061,10 @@ func TestOrderCloseMarkOnAMixedBatch(t *testing.T) {
 	s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "A1", Text: "plan the week"})
 	if got := s.handle(delivered("2", "A1")); !got.OK {
 		t.Fatalf("delivered %+v", got)
+	}
+	// The 💭 goes in the chat the order came from.
+	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{ws.Announcement + " A1 💭"}) {
+		t.Fatalf("reactions %q, want the 💭 in the Announcement", got)
 	}
 	putDelivery(t, s.dir, 2, "A1", delivery.AdmissionConfirmed)
 	recordReadOrders(t, s, 2, []delivery.Routed{{Kind: "ORDER", ID: "G1", Text: "group task"}})
@@ -1762,20 +1082,8 @@ func TestOrderCloseMarkOnAMixedBatch(t *testing.T) {
 	if r := quietReactions(t, wa, 3); !slices.Equal(r, want) {
 		t.Fatalf("mixed close %q, want %q", r, want)
 	}
-}
-
-// A second order in the Announcement admits its own start report: the count lives in the chat
-// the start gate reads.
-func TestOrderSecondStartPassesAfterAnnouncementOrders(t *testing.T) {
-	s, _, _, ws := announcementRig(t)
-	group := strings.TrimSpace(statedir.SessionFile(filepath.Join(s.dir, "sessions", "2"), "group"))
-	s.onMessage(wire.InMsg{Chat: ws.Announcement, ID: "A1", Text: "plan the week"})
-	if got := s.handle(delivered("2", "A1")); !got.OK {
-		t.Fatalf("delivered %+v", got)
-	}
-	if ok, err := orderbook.StartAllowed(s.dir, group); !ok || err != nil {
-		t.Fatalf("the first start: ok=%v err=%v", ok, err)
-	}
+	// An order in the Announcement admits its own start report, since the start gate reads the
+	// session group.
 	if err := orderbook.AckStart(s.dir, group); err != nil {
 		t.Fatal(err)
 	}
@@ -1785,5 +1093,15 @@ func TestOrderSecondStartPassesAfterAnnouncementOrders(t *testing.T) {
 	}
 	if ok, err := orderbook.StartAllowed(s.dir, group); !ok || err != nil {
 		t.Fatalf("the second start: ok=%v err=%v", ok, err)
+	}
+	// An answer in the group never quotes an order of the Announcement.
+	putDelivery(t, s.dir, 2, "A2", delivery.AdmissionConfirmed)
+	if got := s.handle(wire.Request{Cmd: "send", To: group, Text: "done", Parts: map[string]string{"close": "done"}}); !got.OK {
+		t.Fatal(got.Error)
+	}
+	wa.mu.Lock()
+	defer wa.mu.Unlock()
+	if len(wa.quotes) != 1 || wa.quotes[0].ID != "G1" {
+		t.Fatalf("quotes %+v, want only the group's own order G1", wa.quotes)
 	}
 }

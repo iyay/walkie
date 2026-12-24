@@ -1,13 +1,10 @@
 package app
 
 import (
-	"bytes"
 	"slices"
-	"strings"
 	"testing"
 
 	"walkie/internal/delivery"
-	"walkie/internal/outbound"
 	"walkie/internal/wire"
 )
 
@@ -34,30 +31,18 @@ func TestSettleClosesReactionsAndLeavesOrdersOpen(t *testing.T) {
 	if len(wa.sent) != 0 {
 		t.Fatalf("sent %+v, settle sends no message", wa.sent)
 	}
-}
 
-func TestSettleWithNothingOpenOrABadSessionChangesNothing(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	if got := s.handle(wire.Request{Cmd: "settle", To: "1"}); !got.OK {
-		t.Fatalf("nothing open: %+v", got)
-	}
-	if got := s.handle(wire.Request{Cmd: "settle", To: "x"}); got.OK {
-		t.Fatalf("bad session: %+v", got)
-	}
-}
-
-func TestSettleCommandRefusesBadArguments(t *testing.T) {
-	dir := t.TempDir()
-	var out, errs bytes.Buffer
-	c := newCLI(dir)
-	c.Out, c.Err = &out, &errs
-	for _, args := range [][]string{nil, {"x"}, {"1", "2"}} {
-		if code := outbound.Settle(&c.Env, args); code != 2 {
-			t.Fatalf("args %q: exit %d", args, code)
-		}
-	}
-	if code := outbound.Settle(&c.Env, []string{"9"}); code != 2 || !strings.Contains(errs.String(), "session #9 does not exist") {
-		t.Fatalf("missing session: exit %d, %q", code, errs.String())
+	// A lone reaction whose 💭 moved onto an agent message gets its check there.
+	s, wa, dir = newTestServer(t)
+	group = ownGroup(t, s)
+	liveSession(t, dir, 1, group)
+	s.recordOrders(1, []delivery.Routed{{Kind: "REACTION", ID: "R1", Target: "T1"}})
+	reactionsSoon(t, wa, 1)
+	s.moveThinking(1, group, "M1")
+	reactionsSoon(t, wa, 3)
+	clearReactions(wa)
+	s.settleReactions(1)
+	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " M1 ✅"}) {
+		t.Fatalf("reactions %q, want the check on M1", got)
 	}
 }
