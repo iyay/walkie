@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,7 +80,7 @@ func NotifyText(dir, text string) {
 
 // ProbeNtfy sends one push the user can ignore, so a saved server is one that works.
 func ProbeNtfy(server, topic, token string) (int, error) {
-	req, err := http.NewRequest("POST", server+"/"+url.PathEscape(topic), strings.NewReader("walkie server check, ignore this"))
+	req, err := http.NewRequest("POST", push.TopicURL(server, topic), strings.NewReader("walkie server check, ignore this"))
 	if err != nil {
 		return 0, err
 	}
@@ -89,7 +88,7 @@ func ProbeNtfy(server, topic, token string) (int, error) {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := push.Client(10 * time.Second).Do(req)
 	if err != nil {
 		return 0, err
 	}

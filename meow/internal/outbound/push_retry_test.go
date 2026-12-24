@@ -23,7 +23,8 @@ func noPushWaits(t *testing.T) {
 	t.Cleanup(func() { push.Sleep = old })
 }
 
-// answerServer answers each post with the next status in the list, then 200.
+// answerServer answers each post with the next status in the list, then 200. A redirect leads to
+// another path of this server.
 func answerServer(t *testing.T, codes ...int) (*httptest.Server, *int) {
 	t.Helper()
 	var mu sync.Mutex
@@ -36,6 +37,9 @@ func answerServer(t *testing.T, codes ...int) (*httptest.Server, *int) {
 		}
 		posts++
 		mu.Unlock()
+		if code/100 == 3 {
+			w.Header().Set("Location", "/moved")
+		}
 		w.WriteHeader(code)
 	}))
 	t.Cleanup(srv.Close)
@@ -43,7 +47,8 @@ func answerServer(t *testing.T, codes ...int) (*httptest.Server, *int) {
 }
 
 // One bad moment at the push server must not lose the push: a transport error, 429 and 5xx are
-// tried again, at most three posts in all. Any other answer ends at once.
+// tried again, at most three posts in all. Any other answer ends at once. Only a redirect that
+// keeps the message is followed.
 func TestPushRetriesARefusedPost(t *testing.T) {
 	noPushWaits(t)
 	for _, tc := range []struct {
@@ -59,6 +64,9 @@ func TestPushRetriesARefusedPost(t *testing.T) {
 		{"429 then 200", []int{429}, 2, true},
 		{"400", []int{400}, 1, false},
 		{"401", []int{401}, 1, false},
+		// After a 301 a client asks again with GET and no message. The 200 for that is no sent push.
+		{"301 drops the message", []int{301}, 1, false},
+		{"308 keeps the message", []int{308}, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

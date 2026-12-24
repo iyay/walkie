@@ -89,15 +89,17 @@ func TestNotificationCommandsServerProbeSaves(t *testing.T) {
 	_, _, dir := newTestServer(t)
 	topicState(t, dir, "walkie-abc")
 
-	code, out, errOut := runTestCLI(t, dir, "server", n.URL, "tok123")
+	// Some users type a slash at the end. The probe must still go to the topic.
+	typed := n.URL + "/"
+	code, out, errOut := runTestCLI(t, dir, "server", typed, "tok123")
 	if code != 0 {
 		t.Fatalf("server: exit %d (%q %q)", code, out, errOut)
 	}
 	if got := n.got(); len(got) != 1 || got[0].path != "/walkie-abc" {
 		t.Fatalf("probe pushed %+v, want one ping to the topic", got)
 	}
-	if got := strings.TrimSpace(statedir.SessionFile(dir, "ntfy-url")); got != n.URL {
-		t.Fatalf("saved server is %q, want %q", got, n.URL)
+	if got := strings.TrimSpace(statedir.SessionFile(dir, "ntfy-url")); got != typed {
+		t.Fatalf("saved server is %q, want %q", got, typed)
 	}
 	if got := strings.TrimSpace(statedir.SessionFile(dir, "ntfy-token")); got != "tok123" {
 		t.Fatalf("saved token is %q", got)
@@ -130,6 +132,16 @@ func TestNotificationCommandsServerKeepsOldSettingsOnAFailedProbe(t *testing.T) 
 	code, out, errOut := runTestCLI(t, dir, "server", refused.URL, "bad")
 	if code != 1 || !strings.Contains(errOut, "refused the token") {
 		t.Fatalf("refused probe: exit %d, out %q err %q", code, out, errOut)
+	}
+	// This server moves every post with 301, so the message gets lost on the way.
+	moved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			http.Redirect(w, r, "/moved", http.StatusMovedPermanently)
+		}
+	}))
+	t.Cleanup(moved.Close)
+	if code, out, errOut := runTestCLI(t, dir, "server", moved.URL); code != 1 || !strings.Contains(errOut, "http 301") {
+		t.Fatalf("a server that moves posts: exit %d, out %q err %q", code, out, errOut)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ntfy-url")); !os.IsNotExist(err) {
 		t.Fatalf("a failed probe must save nothing: %v", err)
@@ -173,7 +185,8 @@ func TestNotificationCommandsAlertLogsAndPushes(t *testing.T) {
 	n := newNoticeServer(t)
 	_, _, dir := newTestServer(t)
 	topicState(t, dir, "walkie-abc")
-	if err := os.WriteFile(filepath.Join(dir, "ntfy-url"), []byte(n.URL+"\n"), 0600); err != nil {
+	// The saved address ends in a slash. The push must still go to the topic.
+	if err := os.WriteFile(filepath.Join(dir, "ntfy-url"), []byte(n.URL+"/\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	outbound.NotifyText(dir, "pairing code: ABCD-EFGH")
@@ -183,7 +196,7 @@ func TestNotificationCommandsAlertLogsAndPushes(t *testing.T) {
 	}
 	if got := n.got(); len(got) != 1 {
 		t.Fatalf("pushes %+v, want one", got)
-	} else if p := got[0]; p.title != "walkie" || p.priority != "high" || p.body != "pairing code: ABCD-EFGH" {
+	} else if p := got[0]; p.path != "/walkie-abc" || p.title != "walkie" || p.priority != "high" || p.body != "pairing code: ABCD-EFGH" {
 		t.Fatalf("push %+v", p)
 	}
 	// A topic turned off is no consent to push.

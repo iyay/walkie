@@ -46,8 +46,35 @@ func NtfyToken(dir, server string) string {
 // sameServer says whether two addresses are one server. Only spaces around them and slashes at
 // their end may differ: a wrong no costs a refused push, a wrong yes gives a token away.
 func sameServer(a, b string) bool {
-	a, b = strings.TrimRight(strings.TrimSpace(a), "/"), strings.TrimRight(strings.TrimSpace(b), "/")
+	a, b = bareServer(a), bareServer(b)
 	return a != "" && a == b
+}
+
+// bareServer is a server address without the spaces around it and the slashes at its end.
+func bareServer(typed string) string { return strings.TrimRight(strings.TrimSpace(typed), "/") }
+
+// TopicURL is the address a push to topic is posted to. Some servers answer two slashes in a row
+// with a redirect and do not take the push.
+func TopicURL(server, topic string) string {
+	return bareServer(server) + "/" + url.PathEscape(topic)
+}
+
+// maxRedirects is Go's own limit. A client loses it once it has a redirect rule of its own.
+const maxRedirects = 10
+
+// Client is the HTTP client for every request to a push server.
+func Client(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: checkRedirect}
+}
+
+// checkRedirect follows a redirect only when the message goes along. After a 301, 302 or 303 a
+// client asks again with GET and no message, and the 200 for that would pass for a sent push.
+// A redirect that is not followed comes back to the caller as the answer, with its own status.
+func checkRedirect(next *http.Request, via []*http.Request) error {
+	if next.Method != via[0].Method || len(via) >= maxRedirects {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 // NtfyTopic is the topic the user subscribed to. Empty or "off" means no pushes.
@@ -85,7 +112,7 @@ func NtfyTo(server, token, dir, title, note, click string, high bool) error {
 	if click != "" {
 		query.Set("click", click)
 	}
-	target := server + "/" + url.PathEscape(topic) + "?" + query.Encode()
+	target := TopicURL(server, topic) + "?" + query.Encode()
 	// A token with a line break would split into two headers on the wire.
 	if token != "" && strings.ContainsAny(token, "\r\n") {
 		return errors.New("token has a line break, refusing")
@@ -120,7 +147,7 @@ func postPush(target, token, note string, high bool, deadline time.Time) (again 
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	timeout := min(PostTimeout, time.Until(deadline))
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := Client(timeout).Do(req)
 	if err != nil {
 		return true, err
 	}
