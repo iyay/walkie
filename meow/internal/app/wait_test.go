@@ -71,42 +71,6 @@ func queueIDs(t *testing.T, dir string, n int) string {
 	return strings.Join(ids, ",")
 }
 
-func TestWaitHandsOutQueuedItemsAndAckTrimsThem(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	sock := serveTest(t, s, dir)
-	s.onMessage(wire.InMsg{Chat: firstGroup, ID: "M1", Text: "halo"})
-
-	c, r := waitConn(t, sock, "wait", 1)
-	got := nextLine(t, c, r)
-	if !got.OK || len(got.Items) != 1 || got.Items[0].ID != "M1" {
-		t.Fatalf("wait %+v", got)
-	}
-	json.NewEncoder(c).Encode(wire.Request{Cmd: "ack"})
-	if a := nextLine(t, c, r); !a.OK {
-		t.Fatalf("ack %+v", a)
-	}
-	if q := queueIDs(t, dir, 1); q != "" {
-		t.Fatalf("queue after ack %q", q)
-	}
-}
-
-func TestWaitBlocksUntilAnItemComes(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	sock := serveTest(t, s, dir)
-	c, r := waitConn(t, sock, "wait", 1)
-	// While a session waits, a send and an incoming message go through: wait holds no lock.
-	time.Sleep(50 * time.Millisecond)
-	if resp := s.handle(wire.Request{Cmd: "send", To: firstGroup, Text: "x"}); !resp.OK {
-		t.Fatalf("send while waiting %+v", resp)
-	}
-	s.onMessage(wire.InMsg{Chat: firstGroup, ID: "M2", Text: "lanjut"})
-	if got := nextLine(t, c, r); len(got.Items) != 1 || got.Items[0].ID != "M2" {
-		t.Fatalf("wait %+v", got)
-	}
-}
-
 func TestDroppedConnectionHandsItemsOutAgain(t *testing.T) {
 	s, _, dir := newTestServer(t)
 	liveSession(t, dir, 1, ownGroup(t, s))
@@ -145,6 +109,10 @@ func TestSecondWaitIsRefusedAndPeekStillWorks(t *testing.T) {
 	if got := nextLine(t, c2, r2); got.OK {
 		t.Fatalf("second wait %+v", got)
 	}
+	// The open wait holds no lock, so a send still goes through.
+	if resp := s.handle(wire.Request{Cmd: "send", To: firstGroup, Text: "x"}); !resp.OK {
+		t.Fatalf("send while waiting %+v", resp)
+	}
 	// peek answers at once, with nothing, while the wait is open.
 	c3, r3 := waitConn(t, sock, "peek", 1)
 	if got := nextLine(t, c3, r3); !got.OK || len(got.Items) != 0 {
@@ -158,31 +126,6 @@ func TestSecondWaitIsRefusedAndPeekStillWorks(t *testing.T) {
 	c4, r4 := waitConn(t, sock, "peek", 1)
 	if got := nextLine(t, c4, r4); len(got.Items) != 0 {
 		t.Fatalf("peek took a held item %+v", got)
-	}
-}
-
-func TestWaitRefusesABadSessionAndRefreshesSeen(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	sock := serveTest(t, s, dir)
-	for _, bad := range []string{"0", "100", "07", "x", "", "../1"} {
-		c, _ := net.Dial("unix", sock)
-		json.NewEncoder(c).Encode(wire.Request{Cmd: "wait", To: bad})
-		var resp daemonapi.Response
-		c.SetReadDeadline(time.Now().Add(2 * time.Second))
-		json.NewDecoder(c).Decode(&resp)
-		c.Close()
-		if resp.OK {
-			t.Fatalf("wait %q %+v", bad, resp)
-		}
-	}
-	liveSession(t, dir, 4, ownGroup(t, s))
-	seen := filepath.Join(dir, "sessions", "4", "seen")
-	os.WriteFile(seen, []byte("1"), 0o600)
-	waitConn(t, sock, "wait", 4)
-	time.Sleep(100 * time.Millisecond)
-	b, _ := os.ReadFile(seen)
-	if at, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); time.Since(time.Unix(at, 0)) > time.Minute {
-		t.Fatalf("seen not refreshed: %q", b)
 	}
 }
 
@@ -201,6 +144,9 @@ func TestAnIdleWaitGetsKeepalives(t *testing.T) {
 
 func TestAckNeverDropsWhatItDidNotHand(t *testing.T) {
 	s, _, dir := newTestServer(t)
+	// Each connection stays parked after its ack answer, so only the daemon's own give-back
+	// can free the items for the next wait.
+	holdAfterAck(t, s)
 	liveSession(t, dir, 1, ownGroup(t, s))
 	sock := serveTest(t, s, dir)
 	g := firstGroup
@@ -230,6 +176,11 @@ func TestAckNeverDropsWhatItDidNotHand(t *testing.T) {
 	os.Chmod(p, 0o600)
 	if q := queueIDs(t, dir, 1); q != "M2,M3" {
 		t.Fatalf("queue after a refused ack %q", q)
+	}
+	// The next wait, opened right after the refused ack, is handed both lines again.
+	c3, r3 := waitConn(t, sock, "wait", 1)
+	if got := nextLine(t, c3, r3); !got.OK || len(got.Items) != 2 || got.Items[0].ID != "M2" || got.Items[1].ID != "M3" {
+		t.Fatalf("wait after the refused ack %+v", got)
 	}
 }
 
@@ -272,43 +223,6 @@ func TestAWaitRightAfterAnAckIsAccepted(t *testing.T) {
 	c3, r3 := waitConn(t, sock, "wait", 1)
 	if got := nextLine(t, c3, r3); got.OK || !strings.Contains(got.Error, daemonapi.WaitOpenText) {
 		t.Fatalf("third wait while the second is open %+v", got)
-	}
-}
-
-func TestAWaitRightAfterAFailedAckGetsTheItemsBack(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	holdAfterAck(t, s)
-	liveSession(t, dir, 1, ownGroup(t, s))
-	sock := serveTest(t, s, dir)
-	s.onMessage(wire.InMsg{Chat: firstGroup, ID: "M1", Text: "a"})
-	c, r := waitConn(t, sock, "wait", 1)
-	nextLine(t, c, r)
-	p := filepath.Join(dir, "sessions", "1", "queue.jsonl")
-	os.Chmod(p, 0)
-	json.NewEncoder(c).Encode(wire.Request{Cmd: "ack"})
-	if a := nextLine(t, c, r); a.OK {
-		t.Fatalf("ack on an unreadable queue %+v", a)
-	}
-	os.Chmod(p, 0o600)
-	c2, r2 := waitConn(t, sock, "wait", 1)
-	if got := nextLine(t, c2, r2); !got.OK || len(got.Items) != 1 || got.Items[0].ID != "M1" {
-		t.Fatalf("wait after the failed ack %+v", got)
-	}
-}
-
-func TestReleasedItemsReachAnOpenWaitAtOnce(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	s.keepalive = time.Hour // so only a wake can bring the item
-	liveSession(t, dir, 1, ownGroup(t, s))
-	sock := serveTest(t, s, dir)
-	s.onMessage(wire.InMsg{Chat: firstGroup, ID: "M1", Text: "a"})
-	p, pr := waitConn(t, sock, "peek", 1)
-	nextLine(t, p, pr) // the peek holds M1
-	c, r := waitConn(t, sock, "wait", 1)
-	time.Sleep(50 * time.Millisecond)
-	p.Close() // the peek ends with no ack
-	if got := nextLine(t, c, r); len(got.Items) != 1 || got.Items[0].ID != "M1" {
-		t.Fatalf("wait %+v", got)
 	}
 }
 

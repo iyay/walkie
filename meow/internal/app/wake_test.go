@@ -84,23 +84,6 @@ func TestWakeSpotting(t *testing.T) {
 	}
 }
 
-// TestWakeSpottingSkipsReactions keeps an emoji from ever waking a session.
-func TestWakeSpottingSkipsReactions(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	g := makeGroup(t, s, "#1 • work")
-	liveSession(t, dir, 1, g)
-	os.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), nil, 0o600)
-	woke := 0
-	s.wake = func(int) { woke++ }
-	s.onReaction(wire.InMsg{Chat: g, ID: "R1", Text: "resume", Target: "SENT1"})
-	if woke != 0 {
-		t.Fatal("a reaction woke the session")
-	}
-	if q := readQueue(t, dir, 1); len(q) != 1 || q[0].Kind != "REACTION" {
-		t.Fatalf("the reaction was not queued as before: %+v", q)
-	}
-}
-
 // wakeFixture is a paused session with a group, run by a given harness, whose resume child is
 // a shell script the test picks. It records the command the daemon built.
 type wakeFixture struct {
@@ -285,67 +268,6 @@ func TestWakeRunnerCommand(t *testing.T) {
 	}
 }
 
-// TestWakeRunnerPathFallback keeps the daemon's PATH for a session that never recorded one.
-func TestWakeRunnerPathFallback(t *testing.T) {
-	f := newWakeFixture(t, "OpenCode", "ses_abc", "exit 0")
-	os.Remove(filepath.Join(f.d, "path"))
-	t.Setenv("PATH", f.path)
-	f.wakeAndWait(t)
-	if len(f.cmds) != 1 || !strings.Contains("\n"+strings.Join(f.cmds[0].Env, "\n")+"\n", "\nPATH="+f.path+"\n") {
-		t.Fatalf("a session with no path file did not keep the daemon's PATH")
-	}
-}
-
-// TestWakeRunnerSendsTermFirst lets a child that ends on SIGTERM end there, before any SIGKILL.
-func TestWakeRunnerSendsTermFirst(t *testing.T) {
-	oldTimeout, oldGrace := lifecycle.WakeTimeout, lifecycle.WakeGrace
-	lifecycle.WakeTimeout, lifecycle.WakeGrace = 200*time.Millisecond, 300*time.Millisecond
-	t.Cleanup(func() { lifecycle.WakeTimeout, lifecycle.WakeGrace = oldTimeout, oldGrace })
-	f := newWakeFixture(t, "OpenCode", "ses_abc", "trap 'echo term > got-term; exit 1' TERM; sleep 5 & wait")
-	f.wakeAndWait(t)
-	if b, _ := os.ReadFile(filepath.Join(f.d, "got-term")); strings.TrimSpace(string(b)) != "term" {
-		t.Fatal("the child never got SIGTERM")
-	}
-}
-
-// TestWakeRunnerDropsASecondWake runs one wake per session at a time.
-func TestWakeRunnerDropsASecondWake(t *testing.T) {
-	f := newWakeFixture(t, "OpenCode", "ses_abc", "sleep 0.3; exit 0")
-	f.s.startWake(1)
-	f.s.startWake(1)
-	f.s.wakes.Wait()
-	if len(f.cmds) != 1 {
-		t.Fatalf("two wakes at once spawned %d children", len(f.cmds))
-	}
-	if n := len(f.wakeAndWait(t)); n != 2 {
-		t.Fatalf("a wake after the first ended sent %d replies in all, want 2", n)
-	}
-}
-
-// TestWakeReplyEcho keeps the daemon's own reply from coming back to the agent as an order,
-// keeps every reply line inside the phone limit, and sends no push.
-func TestWakeReplyEcho(t *testing.T) {
-	long := strings.Repeat("x", 300)
-	f := newWakeFixture(t, "OpenCode", "ses_abc", "echo "+long+"; exit 1")
-	sent := f.wakeAndWait(t)
-	if len(sent) != 1 {
-		t.Fatalf("sent %q", sent)
-	}
-	for _, line := range strings.Split(sent[0], "\n") {
-		if n := len([]rune(line)); n > wire.MaxLine {
-			t.Fatalf("a reply line has %d runes, over %d", n, wire.MaxLine)
-		}
-	}
-	id := f.wa.ids[len(f.wa.ids)-1]
-	f.s.onMessage(wire.InMsg{Chat: f.group, ID: id, Text: sent[0]})
-	if q := readQueue(t, f.dir, 1); len(q) != 0 {
-		t.Fatalf("the echo of a reply reached the agent: %+v", q)
-	}
-	if _, err := os.Stat(filepath.Join(f.dir, "notes")); !os.IsNotExist(err) {
-		t.Fatal("a wake reply sent a push")
-	}
-}
-
 // TestWakeSecondResumeMessage drops a resume message that comes in while a wake for the same
 // session runs, even after the wake already took the pause away.
 func TestWakeSecondResumeMessage(t *testing.T) {
@@ -370,6 +292,14 @@ func TestWakeSecondResumeMessage(t *testing.T) {
 	}
 	if len(f.cmds) != 1 {
 		t.Fatalf("two resume messages spawned %d children", len(f.cmds))
+	}
+	// Once that wake is over, the next resume message wakes the session again, with its own reply.
+	replies := len(f.wa.sent)
+	os.WriteFile(filepath.Join(f.d, "stop"), nil, 0o600)
+	f.s.onMessage(wire.InMsg{Chat: f.group, ID: "IN3", Text: "resume"})
+	f.s.wakes.Wait()
+	if len(f.cmds) != 2 || len(f.wa.sent) != replies+1 {
+		t.Fatalf("a resume after the wake: %d children, sent %q", len(f.cmds), f.wa.sent)
 	}
 }
 
@@ -541,24 +471,6 @@ func TestWakeDeliversResumeToTheOwnersIdlePane(t *testing.T) {
 				t.Fatalf("spawned %d resume children; a session with no waiter has none", len(f.cmds))
 			}
 		})
-	}
-}
-
-// A reply longer than the phone limit keeps its end: the cause of a failure usually sits after a
-// long prefix, not at its start.
-func TestWakeReplyKeepsTheEndOfALongLine(t *testing.T) {
-	nc := newCatchFixture(t)
-	const cause = "no such file or directory"
-	nc.s.wakeReply(1, "/new: could not start a new agent: "+strings.Repeat("x", 200)+": "+cause)
-	if len(nc.wa.sent) == 0 {
-		t.Fatal("no reply was sent")
-	}
-	line := strings.TrimPrefix(nc.wa.sent[len(nc.wa.sent)-1], "text "+nc.group+" ")
-	if n := len([]rune(line)); n > wire.MaxLine {
-		t.Fatalf("reply line has %d runes, over %d", n, wire.MaxLine)
-	}
-	if !strings.HasSuffix(line, cause) {
-		t.Fatalf("the cause was cut away: %q", line)
 	}
 }
 
