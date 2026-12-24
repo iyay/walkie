@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -35,6 +34,8 @@ func feedbackTestItem() FeedbackItem {
 }
 func TestFeedbackClientReceiptAndMetadata(t *testing.T) {
 	item := feedbackTestItem()
+	// The id of the WhatsApp message stays on this machine.
+	item.MessageID = "3EB0LOCALMESSAGE"
 	client := feedbackTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -43,25 +44,14 @@ func TestFeedbackClientReceiptAndMetadata(t *testing.T) {
 		if len(body) != 5 || body["feedback_text"] != item.Text || body["token"] != feedbackTestToken || body["feedback_id"] != item.ID {
 			t.Errorf("unexpected payload fields: %+v", body)
 		}
+		if strings.Contains(fmt.Sprint(body), item.MessageID) {
+			t.Errorf("payload carries the message ID: %+v", body)
+		}
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "feedback_id": item.ID, "duplicate": false})
 	})
 	result := client.Send(context.Background(), item, FeedbackConfig{Endpoint: feedbackTestEndpoint, Token: feedbackTestToken})
 	if !result.OK {
 		t.Fatalf("valid receipt: %+v", result)
-	}
-}
-func TestFeedbackClientPayloadHoldsNoMessageID(t *testing.T) {
-	item := feedbackTestItem()
-	item.MessageID = "3EB0LOCALMESSAGE"
-	client := feedbackTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(b), item.MessageID) || strings.Contains(string(b), "message") {
-			t.Errorf("payload carries the message ID: %s", b)
-		}
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "feedback_id": item.ID, "duplicate": false})
-	})
-	if result := client.Send(context.Background(), item, FeedbackConfig{Endpoint: feedbackTestEndpoint, Token: feedbackTestToken}); !result.OK {
-		t.Fatalf("receipt %+v", result)
 	}
 }
 func TestFeedbackClientRejectsFalseReceipts(t *testing.T) {

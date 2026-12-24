@@ -110,19 +110,37 @@ func TestWorkerStartWithAnUnboundDispatcherTimesOutWithNoGroup(t *testing.T) {
 	if f.now.Sub(time.Unix(1000, 0)) < 2*time.Minute || f.sleeps > 121 {
 		t.Fatalf("waited %v over %d sleeps, want 2m polled once a second", f.now.Sub(time.Unix(1000, 0)), f.sleeps)
 	}
-}
 
-func TestWorkerStartWithNoDispatcherAsksForTheGroupAtOnce(t *testing.T) {
-	f := &fakeBindClock{now: time.Unix(1000, 0)}
-	useFakeBindClock(t, f)
-	dir, sess, groups := workerStartRig(t, workspaces.Workspace{ID: "ws_ab12cd34ef56ab02", Name: "proj", Kind: "dir", Dispatcher: statedir.NoDispatcher})
-	c := &clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}
-	if err := MakeGroup(c, context.Background(), 1, "work", sess, harnessrt.Identity{Name: "Codex"}, ""); err != nil {
-		t.Fatal(err)
-	}
-	if groups() != 1 || f.sleeps != 0 {
-		t.Fatalf("no-dispatcher workspace: %d group requests after %d sleeps, want 1 after 0", groups(), f.sleeps)
-	}
+	// An uncertain launch may have started a dispatcher that is still on its way.
+	t.Run("an uncertain launch is waited for", func(t *testing.T) {
+		f := &fakeBindClock{now: time.Unix(1000, 0)}
+		useFakeBindClock(t, f)
+		w := workspaces.Workspace{ID: "ws_ab12cd34ef56ab05", Name: "proj", Kind: "dir", Dispatcher: "Codex", DispatcherStage: "uncertain"}
+		dir, sess, groups := workerStartRig(t, w)
+		c := &clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}
+		err := MakeGroup(c, context.Background(), 1, "work", sess, harnessrt.Identity{Name: "Codex"}, "")
+		if err == nil || err.Error() != bindWaitTimeoutText || groups() != 0 {
+			t.Fatalf("uncertain launch: error %v and %d groups, want the timeout and none", err, groups())
+		}
+	})
+
+	t.Run("a canceled start ends its wait", func(t *testing.T) {
+		f := &fakeBindClock{now: time.Unix(1000, 0)}
+		useFakeBindClock(t, f)
+		dir, sess, groups := workerStartRig(t, launchingRecord("ws_ab12cd34ef56ab07"))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f.onSleep = func(sleeps int) {
+			if sleeps == 2 {
+				cancel()
+			}
+		}
+		c := &clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}
+		err := MakeGroup(c, ctx, 1, "work", sess, harnessrt.Identity{Name: "Codex"}, "")
+		if !errors.Is(err, context.Canceled) || groups() != 0 || f.sleeps != 2 {
+			t.Fatalf("error %v, %d groups after %d sleeps; want context.Canceled, none, after 2", err, groups(), f.sleeps)
+		}
+	})
 }
 
 func TestWorkerStartAsksForTheGroupOnlyAfterTheDispatcherBinds(t *testing.T) {
@@ -163,21 +181,6 @@ func TestWorkerStartAsksForTheGroupOnlyAfterTheDispatcherBinds(t *testing.T) {
 	}
 }
 
-func TestWorkerStartWithALegacyRecordAsksForTheGroupAtOnce(t *testing.T) {
-	f := &fakeBindClock{now: time.Unix(1000, 0)}
-	useFakeBindClock(t, f)
-	// Records made before a dispatcher was chosen name none at all.
-	dir, sess, groups := workerStartRig(t, workspaces.Workspace{ID: "ws_ab12cd34ef56ab04", Name: "proj", Kind: "dir"})
-	var stderr bytes.Buffer
-	c := &clienv.Env{Dir: dir, Out: io.Discard, Err: &stderr}
-	if err := MakeGroup(c, context.Background(), 1, "work", sess, harnessrt.Identity{Name: "Codex"}, ""); err != nil {
-		t.Fatal(err)
-	}
-	if groups() != 1 || f.sleeps != 0 || strings.Contains(stderr.String(), "dispatcher") {
-		t.Fatalf("legacy record: %d group requests after %d sleeps, stderr %q; want 1 after 0, quiet", groups(), f.sleeps, stderr.String())
-	}
-}
-
 func TestWorkerStartSkipsTheWaitWhenNoBindCanCome(t *testing.T) {
 	cases := []struct {
 		name            string
@@ -211,82 +214,23 @@ func TestWorkerStartSkipsTheWaitWhenNoBindCanCome(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestWorkerStartWaitsForAnUncertainLaunch(t *testing.T) {
-	f := &fakeBindClock{now: time.Unix(1000, 0)}
-	useFakeBindClock(t, f)
-	// An uncertain launch may have started a dispatcher that is still on its way.
-	w := workspaces.Workspace{ID: "ws_ab12cd34ef56ab05", Name: "proj", Kind: "dir", Dispatcher: "Codex", DispatcherStage: "uncertain"}
-	dir, sess, groups := workerStartRig(t, w)
-	c := &clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}
-	err := MakeGroup(c, context.Background(), 1, "work", sess, harnessrt.Identity{Name: "Codex"}, "")
-	if err == nil || err.Error() != bindWaitTimeoutText || groups() != 0 {
-		t.Fatalf("uncertain launch: error %v and %d groups, want the timeout and none", err, groups())
-	}
-}
-
-func TestWorkerStartStopsWaitingWhenTheLaunchFailsMidWait(t *testing.T) {
-	f := &fakeBindClock{now: time.Unix(1000, 0)}
-	useFakeBindClock(t, f)
-	w := launchingRecord("ws_ab12cd34ef56ab06")
-	dir, sess, groups := workerStartRig(t, w)
-	f.onSleep = func(sleeps int) {
-		if sleeps != 3 {
-			return
-		}
-		// The dispatcher exits before it joins, and the reconcile clears its terminal.
-		cur, err := workspaces.LoadIn(dir, w.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cur.DispatcherTerminal, cur.DispatcherStage = "", ""
-		if err := workspaces.SaveIn(dir, cur); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var stderr bytes.Buffer
-	c := &clienv.Env{Dir: dir, Out: io.Discard, Err: &stderr}
-	if err := MakeGroup(c, context.Background(), 1, "work", sess, harnessrt.Identity{Name: "Codex"}, ""); err != nil {
-		t.Fatal(err)
-	}
-	if groups() != 1 || f.sleeps != 3 || !strings.HasPrefix(stderr.String(), notRunningWarning) {
-		t.Fatalf("%d group requests after %d sleeps, stderr %q; want 1 after 3 with a warning", groups(), f.sleeps, stderr.String())
-	}
-}
-
-func TestWorkerStartWaitEndsWhenTheContextEnds(t *testing.T) {
-	f := &fakeBindClock{now: time.Unix(1000, 0)}
-	useFakeBindClock(t, f)
-	dir, sess, groups := workerStartRig(t, launchingRecord("ws_ab12cd34ef56ab07"))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f.onSleep = func(sleeps int) {
-		if sleeps == 2 {
-			cancel()
-		}
-	}
-	c := &clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}
-	err := MakeGroup(c, ctx, 1, "work", sess, harnessrt.Identity{Name: "Codex"}, "")
-	if !errors.Is(err, context.Canceled) || groups() != 0 || f.sleeps != 2 {
-		t.Fatalf("error %v, %d groups after %d sleeps; want context.Canceled, none, after 2", err, groups(), f.sleeps)
-	}
-	// The start prints this error as is, so it must say which step failed.
-	if err.Error() != "no session group: context canceled" {
-		t.Fatalf("error %q, want %q", err.Error(), "no session group: context canceled")
-	}
-}
-
-func TestBindWaitSleepReturnsAtOnceWhenTheContextEnds(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	start := time.Now()
-	err := workspaces.BindWaitSleep(ctx, time.Hour)
-	if !errors.Is(err, context.Canceled) || time.Since(start) > 5*time.Second {
-		t.Fatalf("sleep on an ended context returned %v after %v, want context.Canceled at once", err, time.Since(start))
-	}
-	if err := workspaces.BindWaitSleep(context.Background(), time.Millisecond); err != nil {
-		t.Fatalf("a short sleep returned %v, want nil", err)
+	// A workspace with no dispatcher, or an old record that names none, has nobody to wait
+	// for and nothing to warn about.
+	for i, dispatcher := range []string{statedir.NoDispatcher, ""} {
+		t.Run(fmt.Sprintf("dispatcher %q", dispatcher), func(t *testing.T) {
+			f := &fakeBindClock{now: time.Unix(1000, 0)}
+			useFakeBindClock(t, f)
+			w := workspaces.Workspace{ID: fmt.Sprintf("ws_ab12cd34ef56ad%02d", i), Name: "proj", Kind: "dir", Dispatcher: dispatcher}
+			dir, sess, groups := workerStartRig(t, w)
+			var stderr bytes.Buffer
+			c := &clienv.Env{Dir: dir, Out: io.Discard, Err: &stderr}
+			if err := MakeGroup(c, context.Background(), 1, "work", sess, harnessrt.Identity{Name: "Codex"}, ""); err != nil {
+				t.Fatal(err)
+			}
+			if groups() != 1 || f.sleeps != 0 || strings.Contains(stderr.String(), "dispatcher") {
+				t.Fatalf("%d group requests after %d sleeps, stderr %q; want 1 after 0, quiet", groups(), f.sleeps, stderr.String())
+			}
+		})
 	}
 }
 

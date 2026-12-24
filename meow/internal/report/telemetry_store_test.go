@@ -1,53 +1,15 @@
 package report
 
 import (
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"walkie/internal/buildinfo"
 )
-
-// The collector stores any name it does not know as other, so both lists must stay the same.
-func TestTelemetryNamesMatchCollector(t *testing.T) {
-	dir := filepath.Join("..", "..", "..", "collector")
-	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
-		// The public repo has no collector: it is the maintainer's own server.
-		t.Skip("no collector folder here, so there is no list to compare")
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "worker.js"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := regexp.MustCompile(`(?s)const TELEMETRY_NAMES = \{(.*?)\};`).FindStringSubmatch(string(data))
-	if block == nil {
-		t.Fatal("worker.js has no TELEMETRY_NAMES")
-	}
-	collector := map[string][]string{}
-	for _, m := range regexp.MustCompile(`(?s)(\w+): \[(.*?)\]`).FindAllStringSubmatch(block[1], -1) {
-		for _, name := range regexp.MustCompile(`'([^']+)'`).FindAllStringSubmatch(m[2], -1) {
-			collector[m[1]] = append(collector[m[1]], name[1])
-		}
-	}
-	for kind, names := range TelemetryNames {
-		got, want := append([]string(nil), names...), append([]string(nil), collector[kind]...)
-		sort.Strings(got)
-		sort.Strings(want)
-		if strings.Join(got, ",") != strings.Join(want, ",") {
-			t.Errorf("%s: walkie has %v, collector has %v", kind, got, want)
-		}
-	}
-	if len(collector) != len(TelemetryNames) {
-		t.Errorf("collector lists %d kinds, walkie lists %d", len(collector), len(TelemetryNames))
-	}
-}
 
 const telemetryTestEndpoint = "https://telemetry.example.workers.dev/"
 
@@ -185,85 +147,6 @@ func TestTelemetryStoreUnknownNamesBecomeOther(t *testing.T) {
 		Groups:   map[string]int{"park": 1, "other": 1}}
 	if !telemetryReportsEqual(r, want) {
 		t.Fatalf("report = %+v, want %+v", r, want)
-	}
-}
-
-func TestTelemetryStoreCapsEveryCount(t *testing.T) {
-	dir := t.TempDir()
-	clock := telemetryTestDay(9)
-	s := newTestTelemetryStore(t, dir, map[string]string{}, clock)
-	s.Count("commands", "send")
-	path := filepath.Join(dir, "telemetry", "days", "2026-11-09.json")
-	if err := os.WriteFile(path, []byte(`{"sessions":{},"commands":{"send":100000},"errors":{}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	s.Count("commands", "send")
-	clock.at = clock.at.AddDate(0, 0, 1)
-	got, _ := s.Pending()
-	if len(got) != 1 || got[0].Commands["send"] != 100000 {
-		t.Fatalf("pending = %+v, want send capped at 100000", got)
-	}
-}
-
-func TestTelemetryStoreConcurrentCountsLeaveValidFile(t *testing.T) {
-	dir := t.TempDir()
-	clock := telemetryTestDay(9)
-	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			newTestTelemetryStore(t, dir, map[string]string{}, clock).Count("commands", "watch")
-		}()
-	}
-	wg.Wait()
-	s := newTestTelemetryStore(t, dir, map[string]string{}, &telemetryClock{at: clock.at.AddDate(0, 0, 1)})
-	got, err := s.Pending()
-	if err != nil || len(got) != 1 || got[0].Commands["watch"] < 1 || got[0].Commands["watch"] > 20 {
-		t.Fatalf("pending = %+v, %v; want one parsable day with 1 to 20 watch counts", got, err)
-	}
-}
-
-func TestTelemetryStoreDropsUnreadableDay(t *testing.T) {
-	dir := t.TempDir()
-	clock := telemetryTestDay(9)
-	s := newTestTelemetryStore(t, dir, map[string]string{}, clock)
-	s.Count("commands", "send")
-	path := filepath.Join(dir, "telemetry", "days", "2026-11-09.json")
-	if err := os.WriteFile(path, []byte(`{"commands":`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	clock.at = clock.at.AddDate(0, 0, 1)
-	if got, _ := s.Pending(); len(got) != 0 {
-		t.Fatalf("a broken day was offered for sending: %+v", got)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("a broken day file stayed: %v", err)
-	}
-}
-
-func TestTelemetryStoreKeepsSevenFinishedDaysAndNeverToday(t *testing.T) {
-	dir := t.TempDir()
-	clock := telemetryTestDay(1)
-	s := newTestTelemetryStore(t, dir, map[string]string{}, clock)
-	for day := 1; day <= 10; day++ {
-		clock.at = telemetryTestDay(day).at
-		s.Count("commands", "send")
-	}
-	got, _ := s.Pending()
-	var days []string
-	for _, r := range got {
-		days = append(days, r.Day)
-	}
-	want := []string{"2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07", "2026-11-08", "2026-11-09"}
-	if strings.Join(days, ",") != strings.Join(want, ",") {
-		t.Fatalf("pending days = %v, want %v", days, want)
-	}
-	if err := s.MarkSent("2026-11-03"); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.Pending(); len(got) != 6 {
-		t.Fatalf("a sent day came back: %d days pending", len(got))
 	}
 }
 

@@ -5,18 +5,6 @@ import (
 	"testing"
 )
 
-// A group note keeps the end of a reason, where the cause of a failure usually sits.
-func TestLineKeepsTheCauseOfALongReason(t *testing.T) {
-	const cause = "no such file or directory"
-	got := Line(strings.Repeat("p", 200) + ": " + cause)
-	if n := len([]rune(got)); n > 160 {
-		t.Fatalf("detail line has %d runes", n)
-	}
-	if !strings.HasSuffix(got, cause) {
-		t.Fatalf("the cause was cut away: %q", got)
-	}
-}
-
 // A reason often holds a whatsmeow error, and those name accounts. A short reason goes to the
 // log, to the agent and to group notes, so no account id may survive in any form whatsmeow
 // writes. Group ids and message ids are walkie's own and stay.
@@ -50,5 +38,11 @@ func TestLineHidesAccountIDs(t *testing.T) {
 		if got := Line(text); strings.Contains(got, "88") || strings.Contains(got, "@lid") {
 			t.Errorf("an id survived the cut: %q", got)
 		}
+	}
+	// The cause of a failure sits at the end of a reason, so a cut keeps it.
+	const cause = "no such file or directory"
+	got := Line(strings.Repeat("p", 200) + ": " + cause)
+	if n := len([]rune(got)); n > 160 || !strings.HasSuffix(got, cause) {
+		t.Fatalf("a long reason became %d runes: %q", n, got)
 	}
 }

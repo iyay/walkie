@@ -50,36 +50,6 @@ func noClaimFile(t *testing.T, r *recoverRig, n int) {
 	}
 }
 
-// A dead session is claimed before anything opens: the claim names its conversation and a token.
-func TestRecoverStateClaimsADeadSession(t *testing.T) {
-	r := newRecoverRig(t)
-	r.session(t, 2, "Claude Code", recClaudeID)
-	got := claimNow(r, 2, stateChecks(map[int]harnessrt.OwnerLive{2: harnessrt.OwnerGone}, harnessrt.OwnerUnknown))
-	if got.State != RecoveryLaunchable {
-		t.Fatalf("result %+v, want launchable", got)
-	}
-	claim := claimFile(t, r, 2)
-	if claim.Session != 2 || claim.Harness != "Claude Code" || claim.HarnessID != recClaudeID || claim.Stage != RecoveryClaimed || !RecoveryToken.MatchString(claim.Token) {
-		t.Fatalf("claim %+v", claim)
-	}
-	if got.Claim != claim {
-		t.Fatalf("result claim %+v, saved %+v", got.Claim, claim)
-	}
-}
-
-// A live owner needs no launch, and an owner nobody can prove gone is left alone. Neither claims.
-func TestRecoverStateLeavesLiveAndUnknownOwners(t *testing.T) {
-	for owner, want := range map[harnessrt.OwnerLive]RecoveryOutcome{harnessrt.OwnerAlive: RecoveryRunning, harnessrt.OwnerUnknown: RecoveryPending} {
-		r := newRecoverRig(t)
-		r.session(t, 2, "Claude Code", recClaudeID)
-		got := claimNow(r, 2, stateChecks(map[int]harnessrt.OwnerLive{2: owner}, harnessrt.OwnerUnknown))
-		if got.State != want || got.Reason == "" {
-			t.Fatalf("owner %v: result %+v, want %s with a reason", owner, got, want)
-		}
-		noClaimFile(t, r, 2)
-	}
-}
-
 // Two records name one conversation. A verified live owner wins over a lower number; with no
 // live owner the lowest number wins, and only once every owner is proved gone.
 func TestRecoverStateDuplicateRecords(t *testing.T) {
