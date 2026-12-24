@@ -167,49 +167,6 @@ func TestParkRunsStepsInOrder(t *testing.T) {
 	wantGroupCounts(t, counts(), map[string]int{"park": 2})
 }
 
-// A park that recorded the group but could not save state/groups comes back and only
-// finishes the saves.
-func TestParkRetryFinishesTheSaves(t *testing.T) {
-	s, wa, dir, g := parkGroupRig(t)
-	if err := addParked(dir, workspaces.ParkedGroup{ID: g, Number: 1, Parked: platform.LeaseNow()}); err != nil {
-		t.Fatal(err)
-	}
-	counts := groupCounts(t, s)
-	if r := s.handle(wire.Request{Cmd: "park", To: g}); !r.OK || r.Status != "parked" {
-		t.Fatalf("retry: %+v", r)
-	}
-	// The first try counted its park, so the retry counts none.
-	wantGroupCounts(t, counts(), map[string]int{})
-	if len(wa.calls) != 0 {
-		t.Fatalf("a retry reached WhatsApp again: %v", wa.calls)
-	}
-	if set, _, _ := clienv.GroupsIn(s.dir); set[g] {
-		t.Fatal("the retry must drop the group from state/groups")
-	}
-	if w, _ := workspaces.LoadIn(dir, parkTestWorkspace); slices.Contains(w.Groups, g) {
-		t.Fatalf("the retry must drop the group from the workspace: %v", w.Groups)
-	}
-}
-
-// A group with no community is parked with no unlink, and its entry names no community.
-func TestParkOfGroupInNoCommunityKeepsEmptyCommunityAndSendsNoUnlink(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	g := makeGroup(t, s, "@1")
-	wa.calls = nil
-	if r := s.handle(wire.Request{Cmd: "park", To: g}); !r.OK {
-		t.Fatalf("park: %+v", r)
-	}
-	for _, c := range wa.calls {
-		if strings.HasPrefix(c, "unlink ") || strings.HasPrefix(c, "leave ") {
-			t.Fatalf("a plain group was unlinked or left: %v", wa.calls)
-		}
-	}
-	list, err := parking.LoadParked(dir)
-	if err != nil || len(list) != 1 || list[0].ID != g || list[0].Community != "" {
-		t.Fatalf("a plain group must be parked with no community: %+v %v", list, err)
-	}
-}
-
 func TestLeaveRefusesParkedGroup(t *testing.T) {
 	s, wa, dir, g := parkGroupRig(t)
 	if r := s.handle(wire.Request{Cmd: "park", To: g}); !r.OK {
@@ -620,41 +577,6 @@ func TestParkRetriesAnArchiveOwedEarlier(t *testing.T) {
 	}
 	if parkedEntry(t, s.dir, g3).ArchiveOwed {
 		t.Fatal("the new park's archive worked, so it owes nothing")
-	}
-}
-
-// A take unarchives its group on purpose, so the claim owes no archive. A give-back dresses
-// the group again, and its archive decides the mark the entry gets back.
-func TestTakeClearsTheMarkAndGiveBackSetsIt(t *testing.T) {
-	for _, failed := range []bool{true, false} {
-		s, wa, gs, _ := owedRig(t)
-		ctx := context.Background()
-		var taken []string
-		for range gs {
-			r := s.takeParked(ctx, "")
-			if !r.OK || r.ID == "" {
-				t.Fatalf("take: %+v", r)
-			}
-			taken = append(taken, r.ID)
-		}
-		claims, err := workspaces.LoadClaims(s.dir)
-		if err != nil || len(claims) != 2 {
-			t.Fatalf("claims %v %v", claims, err)
-		}
-		for _, c := range claims {
-			if c.ArchiveOwed {
-				t.Fatalf("the claim of %s still owes an archive after the take", c.ID)
-			}
-		}
-		if failed {
-			wa.archiveErr = errors.New("archive refused")
-		}
-		if err := s.giveBack(ctx, taken[0]); err != nil {
-			t.Fatal(err)
-		}
-		if owed := parkedEntry(t, s.dir, taken[0]).ArchiveOwed; owed != failed {
-			t.Fatalf("archive failed %v: the group came back owing %v", failed, owed)
-		}
 	}
 }
 

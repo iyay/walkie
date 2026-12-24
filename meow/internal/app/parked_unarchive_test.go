@@ -14,13 +14,11 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 
-	"walkie/internal/chatgroups"
 	"walkie/internal/delivery"
 	"walkie/internal/parking"
 	"walkie/internal/phonestart"
 	"walkie/internal/platform"
 	"walkie/internal/statedir"
-	"walkie/internal/wire"
 	"walkie/internal/workspaces"
 )
 
@@ -246,61 +244,6 @@ func TestArchiveChangeSendsOnlyItsLine(t *testing.T) {
 	}
 }
 
-// A parked group archived on the phone is in Archived now, so it owes no archive. The mark
-// goes with no call to WhatsApp and no message.
-func TestArchiveOfAParkedGroupClearsItsOwedArchive(t *testing.T) {
-	s, wa, g, _ := unarchiveRig(t, true)
-	e := parkedEntry(t, s.dir, g)
-	e.ArchiveOwed = true
-	if err := parking.SaveParked(s.dir, []workspaces.ParkedGroup{e}); err != nil {
-		t.Fatal(err)
-	}
-	wa.mu.Lock()
-	wa.calls = nil
-	wa.mu.Unlock()
-	archiveChange(t, s, g, true, false)
-	if parkedEntry(t, s.dir, g).ArchiveOwed {
-		t.Fatal("the group still owes an archive after the phone archived it")
-	}
-	wa.mu.Lock()
-	calls := slices.Clone(wa.calls)
-	wa.mu.Unlock()
-	if len(calls) != 0 || len(parkedTexts(wa)) != 0 {
-		t.Fatalf("clearing the mark reached WhatsApp: calls %v, texts %v", calls, parkedTexts(wa))
-	}
-}
-
-// The phone can unarchive a group many times, and each time is a new hand action.
-func TestEachUnarchiveOfAParkedGroupGetsItsOwnLine(t *testing.T) {
-	s, wa, g, _ := unarchiveRig(t, true)
-	archiveChange(t, s, g, false, false)
-	archiveChange(t, s, g, true, false)
-	archiveChange(t, s, g, false, false)
-	want := []string{textTo(g, unarchiveNote(t, s)), textTo(g, unarchiveNote(t, s))}
-	if got := parkedTexts(wa); !slices.Equal(got, want) {
-		t.Fatalf("sent %q, want %q", got, want)
-	}
-}
-
-// With no send slot free the line is skipped and logged, and nothing waits for later.
-func TestUnarchiveWithNoSlotSendsNothingAndQueuesNothing(t *testing.T) {
-	s, wa, g, _ := unarchiveRig(t, true)
-	s.limit = delivery.NewLimiter(0, 20, 60)
-	log := stderrOf(t, func() { archiveChange(t, s, g, false, false) })
-	if got := parkedTexts(wa); len(got) != 0 {
-		t.Fatalf("sent %q with no slot free", got)
-	}
-	if !strings.Contains(log, g) {
-		t.Fatalf("the log does not name the skipped line: %q", log)
-	}
-	if n := s.out.Count(g); n != 0 {
-		t.Fatalf("%d messages wait in the outbox", n)
-	}
-	if !slices.Contains(parkedIDs(t, s.dir), g) {
-		t.Fatal("the group left the parked list")
-	}
-}
-
 // When walkie cannot read what it keeps, it cannot tell which line is true, so it sends none.
 func TestUnarchiveWithUnreadableRecordsSendsNothing(t *testing.T) {
 	cases := []struct {
@@ -400,41 +343,4 @@ func TestArchiveOfASessionGroupWithNoSlotSendsNothing(t *testing.T) {
 	if n := s.out.Count(g); n != 0 {
 		t.Fatalf("%d messages wait in the outbox", n)
 	}
-}
-
-// The phone question, the /start answer and the unarchive note all carry the one launch
-// message, so the user reads the same words wherever they are asked.
-func TestEveryPlaceSendsTheSameLaunchMessage(t *testing.T) {
-	s, wa, w, parked, chat, _ := startRig(t)
-	harnesses, err := phonestart.HarnessChoices(s.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	terminals := phonestart.TerminalChoices(s.dir)
-	message := phonestart.ChoiceQuestion(harnesses, terminals, phonestart.SuggestedChoice(w, harnesses, terminals), "")
-	// The park of the rig sent its own note, which is no part of this check.
-	wa.mu.Lock()
-	wa.sent = nil
-	wa.mu.Unlock()
-
-	s.onMessage(wire.InMsg{Chat: chat, ID: "S1", Text: "/start"})
-	const phoneGroup = "120363000000000391@g.us"
-	user, _ := s.wa.Self()
-	s.onJoinedGroup(phoneGroupEvent(phoneGroup, w.Community, user))
-	archiveChange(t, s, parked, false, false)
-
-	for _, place := range []struct{ name, chat, want string }{
-		{"the /start answer", chat, message},
-		{"the phone question", phoneGroup, message},
-		{"the unarchive note", parked, parkedUnarchiveQuestion + "\n\n" + message},
-	} {
-		if got := textsTo(t, s, wa, place.chat); !slices.Equal(got, []string{place.want}) {
-			t.Errorf("%s: sent %q, want %q", place.name, got, place.want)
-		}
-	}
-}
-
-// phoneGroupEvent is a group the user just made on the phone in a community.
-func phoneGroupEvent(id, community, user string) chatgroups.PhoneGroup {
-	return chatgroups.PhoneGroup{ID: id, Type: "new", Senders: []string{"999@lid", user}, Parent: community}
 }

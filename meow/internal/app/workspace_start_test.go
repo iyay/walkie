@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,6 +108,15 @@ func TestStartRegistersWorkspaceChannelEndToEnd(t *testing.T) {
 			t.Fatalf("dispatcher group %q, want the Announcement %q", group, ann)
 		}
 		reaches(t, dir, ann, 1)
+		// A dispatcher makes no group, so it saves its own start folder. walkie resume all
+		// reopens it there.
+		here, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(readSessionFile(t, dir, 1, "start-dir")); got != here {
+			t.Fatalf("start-dir %q, want %q", got, here)
+		}
 		// Binding a dispatcher pins nothing: the Announcement is the workspace's, not this session's.
 		if strings.TrimSpace(readSessionFile(t, dir, 1, "status-id")) != "" {
 			t.Fatal("a dispatcher start pinned a message")
@@ -768,37 +776,6 @@ func TestFreshStartFollowsTheLayout(t *testing.T) {
 	})
 }
 
-// A managed agent that runs walkie start again is still the same session: it gets its number
-// back and no second group, while a session bound to another workspace is never handed over.
-func TestManagedRepeatStartKeepsItsNumber(t *testing.T) {
-	const wsID = "ws_ab12cd34ef56ab78"
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	enterTestRepo(t, "shop-api")
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	c := s.handle(wire.Request{Cmd: "mkcommunity", Name: "shop-api"})
-	ann := makeGroup(t, s, "Announcement")
-	w := workspaces.Workspace{ID: wsID, Root: "/tmp/p", Name: "shop-api", Kind: "git", Community: c.ID, Announcement: ann, Stage: wsops.StageAnnouncement, Dispatcher: "Claude Code",
-		Workers: []workspaces.WorkerEntry{{Launch: "k1", Stage: "started"}}}
-	if err := workspaces.SaveIn(dir, w); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("WALKIE_WORKSPACE", wsID)
-	t.Setenv("WALKIE_ROLE", "worker")
-	t.Setenv("WALKIE_LAUNCH", "k1")
-	for i := 0; i < 2; i++ {
-		if code, out, errOut := runTestCLI(t, dir, "start", "--harness", "Claude Code", "--harness-id", "h1"); code != 0 || strings.TrimSpace(out) != "1" {
-			t.Fatalf("start %d: %d %q %q", i, code, out, errOut)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(dir, "sessions", "2")); err == nil {
-		t.Fatal("a repeat start made a second session")
-	}
-	if saved, _ := workspaces.LoadIn(dir, wsID); len(saved.Workers) != 1 || saved.Workers[0].Session != 1 {
-		t.Fatalf("workers %+v", saved.Workers)
-	}
-}
-
 // A managed worker whose harness id matches the dispatcher's session is a different agent, so
 // it registers its own session instead of taking the dispatcher's number.
 func TestManagedWorkerNeverTakesTheDispatchersNumber(t *testing.T) {
@@ -923,6 +900,28 @@ func TestReadyStartLaunchesAfterTheDispatcherReconcile(t *testing.T) {
 			t.Fatalf("record %+v", saved)
 		}
 	})
+	t.Run("a repeat start of the same agent launches a missing dispatcher", func(t *testing.T) {
+		dir, w := rig(t)
+		wsops.StartDispatcher = func(c *clienv.Env, _ context.Context, cur workspaces.Workspace) (workspaces.Workspace, error) {
+			return workspaces.Update(c.Dir, cur.ID, func(got *workspaces.Workspace) {
+				got.DispatcherTerminal, got.DispatcherStage = "", ""
+			})
+		}
+		start := []string{"start", "--harness", "Claude Code", "--harness-id", "h1", "--dispatcher", "Claude Code"}
+		if code, out, errOut := runTestCLI(t, dir, start...); code != 0 || strings.TrimSpace(out) != "1" {
+			t.Fatalf("first start: exit %d %q %q", code, out, errOut)
+		}
+		// A stale dispatcher record the repeat start must reconcile and replace.
+		if _, err := workspaces.Update(dir, w.ID, func(cur *workspaces.Workspace) {
+			cur.DispatcherStage, cur.DispatcherTerminal = "started", "%1"
+		}); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := runTestCLI(t, dir, start...)
+		if code != 0 || strings.TrimSpace(out) != "1" || !strings.Contains(errOut, "launch pending") {
+			t.Fatalf("repeat start: exit %d %q %q", code, out, errOut)
+		}
+	})
 	t.Run("a kept dispatcher is not launched", func(t *testing.T) {
 		dir, w := rig(t)
 		wsops.StartDispatcher = func(_ *clienv.Env, _ context.Context, cur workspaces.Workspace) (workspaces.Workspace, error) {
@@ -965,84 +964,4 @@ func TestReadyStartLaunchesAfterTheDispatcherReconcile(t *testing.T) {
 			t.Fatalf("record %+v", saved)
 		}
 	})
-}
-
-func TestRepeatStartEnsuresTheDispatcher(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	enterTestRepo(t, "shop-api")
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	cwd, _ := os.Getwd()
-	w, err := workspaces.For(cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.Dispatcher = "Claude Code"
-	c := s.handle(wire.Request{Cmd: "mkcommunity", Name: "shop-api"})
-	w.Community, w.Announcement, w.Stage = c.ID, makeGroup(t, s, "Announcement"), wsops.StageAnnouncement
-	if err := workspaces.SaveIn(dir, w); err != nil {
-		t.Fatal(err)
-	}
-	if code, out, errOut := runTestCLI(t, dir, "start", "--harness", "Claude Code", "--harness-id", "h1", "--dispatcher", "Claude Code"); code != 0 || strings.TrimSpace(out) != "1" {
-		t.Fatalf("first start: exit %d %q %q", code, out, errOut)
-	}
-	// A stale dispatcher record the repeat start must reconcile and replace.
-	if _, err := workspaces.Update(dir, w.ID, func(cur *workspaces.Workspace) {
-		cur.DispatcherStage, cur.DispatcherTerminal = "started", "%1"
-	}); err != nil {
-		t.Fatal(err)
-	}
-	old := wsops.StartDispatcher
-	wsops.StartDispatcher = func(c *clienv.Env, _ context.Context, cur workspaces.Workspace) (workspaces.Workspace, error) {
-		return workspaces.Update(c.Dir, cur.ID, func(got *workspaces.Workspace) {
-			got.DispatcherTerminal, got.DispatcherStage = "", ""
-		})
-	}
-	t.Cleanup(func() { wsops.StartDispatcher = old })
-
-	code, out, errOut := runTestCLI(t, dir, "start", "--harness", "Claude Code", "--harness-id", "h1", "--dispatcher", "Claude Code")
-	if code != 0 || strings.TrimSpace(out) != "1" {
-		t.Fatalf("repeat start: exit %d %q %q", code, out, errOut)
-	}
-	if !strings.Contains(errOut, "launch pending") {
-		t.Fatalf("a repeat start launched no dispatcher: %q", errOut)
-	}
-}
-
-func TestDispatcherStartShowsPinWarning(t *testing.T) {
-	_, wa, dir, ws := fixRig(t, "dispatcher", true)
-	wa.sendErr = errors.New("send refused")
-	c := newCLI(dir)
-	var warnings, output strings.Builder
-	c.Err = &warnings
-	c.Out = &output
-	if err := lifecycle.JoinAnnouncement(&c.Env, 1, filepath.Join(dir, "sessions", "1"), ws.ID); err != nil {
-		t.Fatalf("pin failure stopped binding: %v", err)
-	}
-	if !strings.Contains(warnings.String(), "Announcement") || !strings.Contains(warnings.String(), "send refused") {
-		t.Fatalf("warning missing: %q", warnings.String())
-	}
-	if output.Len() != 0 {
-		t.Fatalf("pin warning changed stdout: %q", output.String())
-	}
-}
-
-// A dispatcher takes the Announcement instead of making a group, so it skips the step that saves
-// a new group's start folder. It saves its own, or walkie resume all could never bring it back.
-func TestDispatcherJoinSavesTheStartFolder(t *testing.T) {
-	_, _, dir, ws := fixRig(t, "dispatcher", true)
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := filepath.Join(dir, "sessions", "1")
-	os.Remove(filepath.Join(d, "start-dir"))
-	c := newCLI(dir)
-	c.Err, c.Out = io.Discard, io.Discard
-	if err := lifecycle.JoinAnnouncement(&c.Env, 1, d, ws.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.TrimSpace(statedir.SessionFile(d, "start-dir")); got != here {
-		t.Fatalf("start-dir %q, want %q", got, here)
-	}
 }

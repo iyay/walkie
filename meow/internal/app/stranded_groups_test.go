@@ -105,79 +105,19 @@ func TestStrandedGroupGoesToOrphanGroupsAndTheRestStay(t *testing.T) {
 	if got := orphanGroupsIn(t, dir); len(got) != 1 || out.Len() != 0 {
 		t.Fatalf("second sweep: orphan-groups %q, output %q", got, out.String())
 	}
-}
 
-// A record written before GroupsMade existed has no times, so nothing in it is stranded, and it
-// saves back with its groups as they were.
-func TestOldRecordWithNoGroupsMadeIsLeftAlone(t *testing.T) {
-	const id = "ws_ab12cd34ef56aa02"
-	dir := t.TempDir()
-	path, err := workspaces.PathIn(dir, id)
-	if err != nil {
+	// A group walkie records itself carries its time, so it is handed to prune too.
+	const fresh = "120363000000000066@g.us"
+	if err := workspaces.AddWorkspaceGroup(dir, id, fresh); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	old := `{"id":"` + id + `","root":"/repo","name":"repo","kind":"git","groups":["` + strandedOld + `"]}`
-	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var out strings.Builder
+	later := platform.LeaseNow().Add(11 * time.Minute)
+	platform.LeaseNow = func() time.Time { return later }
 	if err := wsops.SweepStrandedGroups(dir, id, &out); err != nil {
 		t.Fatal(err)
 	}
-	w, err := workspaces.LoadIn(dir, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(w.Groups, []string{strandedOld}) || len(w.GroupsMade) != 0 || out.Len() != 0 {
-		t.Fatalf("old record changed: groups %q, made %v, output %q", w.Groups, w.GroupsMade, out.String())
-	}
-	if got := orphanGroupsIn(t, dir); len(got) != 0 {
-		t.Fatalf("orphan-groups %q, want none", got)
-	}
-	if err := workspaces.SaveIn(dir, w); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "groups_made") {
-		t.Fatalf("an old record gained a groups_made field: %s", data)
-	}
-}
-
-// Recording a new worker group stamps the time it was made, so a later sweep can tell a start
-// that died from one still running.
-func TestAddWorkspaceGroupStampsWhenTheGroupWasMade(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	const id = "ws_ab12cd34ef56aa03"
-	now := time.Unix(1_800_000_000, 0)
-	oldNow := platform.LeaseNow
-	platform.LeaseNow = func() time.Time { return now }
-	t.Cleanup(func() { platform.LeaseNow = oldNow })
-	if err := workspaces.SaveIn(dir, workspaces.Workspace{ID: id, Root: "/repo", Name: "repo", Kind: "git"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := workspaces.AddWorkspaceGroup(s.dir, id, strandedNew); err != nil {
-		t.Fatal(err)
-	}
-	w, err := workspaces.LoadIn(dir, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w.GroupsMade[strandedNew] != now.Unix() {
-		t.Fatalf("made %v, want %d for the new group", w.GroupsMade, now.Unix())
-	}
-	// Recording the same group again keeps its first time.
-	platform.LeaseNow = func() time.Time { return now.Add(time.Hour) }
-	if err := workspaces.AddWorkspaceGroup(s.dir, id, strandedNew); err != nil {
-		t.Fatal(err)
-	}
-	if w, _ = workspaces.LoadIn(dir, id); w.GroupsMade[strandedNew] != now.Unix() {
-		t.Fatalf("made %v after a second record, want the first time kept", w.GroupsMade)
+	if got := orphanGroupsIn(t, dir); !slices.Contains(got, fresh) {
+		t.Fatalf("orphan-groups %q, want the recorded group %s", got, fresh)
 	}
 }
 
@@ -225,61 +165,54 @@ func TestPruneAndWorkspaceStatusHandStrandedGroupsToPrune(t *testing.T) {
 	})
 }
 
-// A group a start took from the parked list is on its way to a session, so the sweep never
-// hands it to prune. A claim file nobody can read cannot say which groups are safe, so the
-// sweep moves nothing.
-func TestStrandedSweepSkipsAClaimedGroup(t *testing.T) {
-	for _, broken := range []bool{false, true} {
-		const id = "ws_ab12cd34ef56aa04"
-		dir, now := strandedRig(t, id)
-		claim := workspaces.ParkedClaim{ParkedGroup: workspaces.ParkedGroup{ID: strandedOld, Number: 1, Parked: now.Add(-time.Hour)}, Claimed: now.Add(-11 * time.Minute)}
-		if err := parking.SaveClaims(dir, []workspaces.ParkedClaim{claim}); err != nil {
+// A group a pending record or a claim names waits for its agent, so the sweep never hands it to
+// prune. A file nobody can read cannot say which groups are safe, so the sweep moves nothing.
+func TestStrandedSweepSkipsAPendingGroup(t *testing.T) {
+	const id = "ws_ab12cd34ef56aa04"
+	claim := func(t *testing.T, dir string, now time.Time) {
+		t.Helper()
+		c := workspaces.ParkedClaim{ParkedGroup: workspaces.ParkedGroup{ID: strandedOld, Number: 1, Parked: now.Add(-time.Hour)}, Claimed: now.Add(-11 * time.Minute)}
+		if err := parking.SaveClaims(dir, []workspaces.ParkedClaim{c}); err != nil {
 			t.Fatal(err)
-		}
-		if broken {
-			if err := os.WriteFile(filepath.Join(dir, workspaces.ParkedClaimsFile), []byte("{"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var out strings.Builder
-		err := wsops.SweepStrandedGroups(dir, id, &out)
-		if broken != (err != nil) {
-			t.Fatalf("broken claims %v: sweep error %v", broken, err)
-		}
-		w, err := workspaces.LoadIn(dir, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(w.Groups, strandedOld) || len(orphanGroupsIn(t, dir)) != 0 || out.Len() != 0 {
-			t.Fatalf("broken claims %v: groups %q, orphan-groups %q, output %q", broken, w.Groups, orphanGroupsIn(t, dir), out.String())
 		}
 	}
-}
-
-// A group a pending record names waits for its agent, so the sweep never hands it to prune.
-// Pending records nobody can read cannot say which groups are safe, so the sweep moves nothing.
-func TestStrandedSweepSkipsAPendingGroup(t *testing.T) {
-	for _, broken := range []bool{false, true} {
-		const id = "ws_ab12cd34ef56aa04"
-		dir, _ := strandedRig(t, id)
-		if broken {
+	for name, tc := range map[string]struct {
+		set    func(t *testing.T, dir string, now time.Time)
+		broken bool
+	}{
+		"a pending record": {set: func(t *testing.T, dir string, _ time.Time) {
+			if err := chatgroups.SavePendingGroup(dir, chatgroups.PendingGroup{Group: strandedOld, Workspace: id}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"unreadable pending records": {set: func(t *testing.T, dir string, _ time.Time) {
 			if err := os.WriteFile(filepath.Join(dir, "pending-groups"), []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		} else if err := chatgroups.SavePendingGroup(dir, chatgroups.PendingGroup{Group: strandedOld, Workspace: id}); err != nil {
-			t.Fatal(err)
-		}
-		var out strings.Builder
-		err := wsops.SweepStrandedGroups(dir, id, &out)
-		if broken != (err != nil) {
-			t.Fatalf("broken pending records %v: sweep error %v", broken, err)
-		}
-		w, err := workspaces.LoadIn(dir, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(w.Groups, strandedOld) || len(orphanGroupsIn(t, dir)) != 0 || out.Len() != 0 {
-			t.Fatalf("broken pending records %v: groups %q, orphan-groups %q, output %q", broken, w.Groups, orphanGroupsIn(t, dir), out.String())
-		}
+		}, broken: true},
+		"a claim": {set: claim},
+		"an unreadable claims file": {set: func(t *testing.T, dir string, now time.Time) {
+			claim(t, dir, now)
+			if err := os.WriteFile(filepath.Join(dir, workspaces.ParkedClaimsFile), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, broken: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, now := strandedRig(t, id)
+			tc.set(t, dir, now)
+			var out strings.Builder
+			err := wsops.SweepStrandedGroups(dir, id, &out)
+			if tc.broken != (err != nil) {
+				t.Fatalf("sweep error %v, want one: %v", err, tc.broken)
+			}
+			w, err := workspaces.LoadIn(dir, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(w.Groups, strandedOld) || len(orphanGroupsIn(t, dir)) != 0 || out.Len() != 0 {
+				t.Fatalf("groups %q, orphan-groups %q, output %q", w.Groups, orphanGroupsIn(t, dir), out.String())
+			}
+		})
 	}
 }

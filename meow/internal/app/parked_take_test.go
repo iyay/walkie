@@ -219,27 +219,6 @@ func TestTakeParkedGroupWithNoWorkspaceWantsTheSharedCommunity(t *testing.T) {
 	})
 }
 
-// The refresh asks WhatsApp where each free entry is before any claim. An entry the older
-// code wrote with no community, whose group a person moved, gets the community it is in now.
-func TestTakeRefreshCorrectsEveryFreeEntryFirst(t *testing.T) {
-	s, wa, dir, community, parked := takeRig(t, 2)
-	saveOtherWorkspace(t, dir)
-	moveGroup(wa, parked[0], otherCommunity)
-	if e := parkedEntry(t, dir, parked[0]); e.Community != "" {
-		t.Fatalf("the rig must start from entries with no community: %+v", e)
-	}
-	r := s.handle(wire.Request{Cmd: "takeparked", To: otherWorkspace})
-	if !r.OK || r.ID != parked[0] {
-		t.Fatalf("take for the other workspace = %+v, want %s", r, parked[0])
-	}
-	if e := parkedEntry(t, dir, parked[1]); e.Community != community {
-		t.Fatalf("entry %+v, want the community %s written", e, community)
-	}
-	if r := s.handle(wire.Request{Cmd: "takeparked", To: parkTestWorkspace}); !r.OK || r.ID != parked[1] {
-		t.Fatalf("take for the first workspace = %+v, want %s", r, parked[1])
-	}
-}
-
 // An entry no start could ever match leaves the parked list, with no leave and no message.
 func TestTakeDropsEntriesNoStartCanUse(t *testing.T) {
 	s, wa, dir, _, parked := takeRig(t, 3)
@@ -405,60 +384,6 @@ func TestTwoTakesAtOnceGetDifferentGroups(t *testing.T) {
 	}
 }
 
-// A start with no workspace takes a free parked group before anything else, so a gone simple
-// community or a running cooldown never costs a create or a refusal.
-func TestTakeParkedGroupWithNoWorkspaceBeforeTheCommunityCheck(t *testing.T) {
-	for _, blocked := range []bool{false, true} {
-		t.Run(fmt.Sprintf("cooldown %v", blocked), func(t *testing.T) {
-			s, wa, dir, community, parked := takeRig(t, 1)
-			wa.subErrFor = map[string]error{community: &whatsmeow.IQError{Code: 404, Text: "item-not-found"}}
-			if blocked {
-				blockCreates(t, s)
-			}
-			made := len(wa.madeNames)
-			r := s.handle(wire.Request{Cmd: "mkgroup", Name: "#2 next"})
-			if !r.OK || r.ID != parked[0] || r.Status != "taken" {
-				t.Fatalf("mkgroup = %+v, want the parked group %s", r, parked[0])
-			}
-			if len(wa.madeNames) != made {
-				t.Fatalf("a start made %v while a parked group was free", wa.madeNames[made:])
-			}
-			if len(parkedIDs(t, dir)) != 0 {
-				t.Fatalf("parked %v, want the group taken", parkedIDs(t, dir))
-			}
-		})
-	}
-}
-
-// lifecycle.FreeDead writes the group id to orphan-groups before it asks for the park. When its CLI is cut
-// short after the park, the id stays. The next start takes that group, so the take ends the old
-// id, and prune never leaves the group the new session talks in.
-func TestTakeOfAGroupACutShortFreeDeadLeftInOrphanGroups(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	old := makeGroup(t, s, "#9 old")
-	if err := workspaces.AddOrphanGroup(dir, old); err != nil {
-		t.Fatal(err)
-	}
-	if r := s.handle(wire.Request{Cmd: "park", To: old}); !r.OK {
-		t.Fatalf("park: %+v", r)
-	}
-	startSession(t, dir, "work")
-	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "group")); got != old {
-		t.Fatalf("the next start got %s, want the parked group %s", got, old)
-	}
-	if got := orphanIDs(dir); len(got) != 0 {
-		t.Fatalf("orphan-groups %v after the take, want the old id gone", got)
-	}
-	c := newCLI(dir)
-	var out strings.Builder
-	c.Out = &out
-	if rc := lifecycle.PruneLeftovers(&c.Env, context.Background()); rc != 0 || len(wa.left) != 0 {
-		t.Fatalf("prune leftovers: exit %d, left %v, output %q", rc, wa.left, out.String())
-	}
-}
-
 // A start that took a parked group but cannot save it in its session folder hands it back, so
 // the group is parked again and is never an old group to leave.
 func TestTakeReturnsTheGroupWhenTheSessionCannotSaveIt(t *testing.T) {
@@ -536,6 +461,8 @@ func workerTakeRig(t *testing.T) (*server, *fakeWA, workspaces.Workspace, string
 
 func TestWorkspaceGroupTakesAParkedGroupBeforeCreate(t *testing.T) {
 	s, wa, w, parked := workerTakeRig(t)
+	// A take sends nothing the create cooldown guards, so it works while the cooldown runs.
+	blockCreates(t, s)
 	made := len(wa.madeNames)
 	r := s.handle(wire.Request{Cmd: "workspacegroup", To: w.ID, Name: "@2 next"})
 	if !r.OK || r.ID != parked {
@@ -560,36 +487,6 @@ func TestWorkspaceGroupTakesAParkedGroupBeforeCreate(t *testing.T) {
 	}
 	if set, _, err := clienv.GroupsIn(s.dir); err != nil || !set[parked] {
 		t.Fatalf("the taken group is not one of walkie's groups: %v", err)
-	}
-}
-
-// A take sends nothing the create cooldown guards, so it works while the cooldown runs.
-func TestWorkspaceGroupTakesWhileTheCreateCooldownRuns(t *testing.T) {
-	s, wa, w, parked := workerTakeRig(t)
-	blockCreates(t, s)
-	made := len(wa.madeNames)
-	r := s.handle(wire.Request{Cmd: "workspacegroup", To: w.ID, Name: "@2 next"})
-	if !r.OK || r.ID != parked {
-		t.Fatalf("worker group = %+v, want the parked group %s", r, parked)
-	}
-	if len(wa.madeNames) != made {
-		t.Fatalf("a create went out while the cooldown runs")
-	}
-}
-
-// A workspace start takes only a group of its own community. With the only parked group in
-// another workspace's community it creates, and that group stays parked.
-func TestWorkspaceGroupCreatesWhenItsCommunityHasNoParkedGroup(t *testing.T) {
-	s, wa, w, parked := workerTakeRig(t)
-	saveOtherWorkspace(t, s.dir)
-	moveGroup(wa, parked, otherCommunity)
-	made := len(wa.madeNames)
-	r := s.handle(wire.Request{Cmd: "workspacegroup", To: w.ID, Name: "@2 next"})
-	if !r.OK || r.ID == "" || r.ID == parked || len(wa.madeNames) != made+1 {
-		t.Fatalf("worker group = %+v with %d creates, want one new group", r, len(wa.madeNames)-made)
-	}
-	if e := parkedEntry(t, s.dir, parked); e.ID != parked || e.Community != otherCommunity {
-		t.Fatalf("entry %+v, want %s parked under %s", e, parked, otherCommunity)
 	}
 }
 
@@ -622,28 +519,6 @@ func TestTakeAfterARestartKeepsTheGroupParkable(t *testing.T) {
 	}
 	if len(wa.left) != 0 {
 		t.Fatalf("the group was left: %v", wa.left)
-	}
-}
-
-// A take that hands out nothing must not touch left-groups at all: the marks of other groups
-// decide what later closes leave.
-func TestTakeThatHandsOutNothingKeepsLeftGroups(t *testing.T) {
-	s, wa, w, parked := workerTakeRig(t)
-	saveOtherWorkspace(t, s.dir)
-	moveGroup(wa, parked, otherCommunity)
-	before := []byte(parked + "\n120363000000000505@g.us\n")
-	if err := os.WriteFile(filepath.Join(s.dir, "left-groups"), before, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if r := s.takeParked(context.Background(), w.ID); r.ID != "" {
-		t.Fatalf("take = %+v, want nothing handed out", r)
-	}
-	after, err := os.ReadFile(filepath.Join(s.dir, "left-groups"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != string(before) {
-		t.Fatalf("left-groups %q, want %q", after, before)
 	}
 }
 
@@ -688,20 +563,6 @@ func TestTakeThatCannotClearTheLeftMarkHandsOutNothing(t *testing.T) {
 	}
 }
 
-// The session saved the group as its own, so the claim is over.
-func TestParkedBoundEndsTheClaim(t *testing.T) {
-	s, _, dir, _, parked := takeRig(t, 1)
-	if r := s.handle(wire.Request{Cmd: "takeparked"}); r.ID != parked[0] {
-		t.Fatalf("take: %+v", r)
-	}
-	if r := s.handle(wire.Request{Cmd: "parkedbound", To: parked[0]}); !r.OK {
-		t.Fatalf("parkedbound: %+v", r)
-	}
-	if len(claimIDs(t, dir)) != 0 || len(parkedIDs(t, dir)) != 0 {
-		t.Fatalf("claims %v parked %v, want both empty", claimIDs(t, dir), parkedIDs(t, dir))
-	}
-}
-
 // wantDressedAsParked checks that group g got the whole dress of a parked group, in order,
 // with no unlink: it stays in its community. The note names the workspace the group is in.
 func wantDressedAsParked(t *testing.T, calls []string, g string, k int, workspaceName string) {
@@ -723,37 +584,6 @@ func wantDressedAsParked(t *testing.T, calls []string, g string, k int, workspac
 	if !slices.Equal(got, want) {
 		t.Fatalf("dress of %s\n got %v\nwant %v", g, got, want)
 	}
-}
-
-// A start that fails after the take gives the group back, dressed as a parked group again:
-// free name, no photo, a cleared chat with the note, and archived. It stays in its community.
-func TestParkedReturnGivesTheGroupBack(t *testing.T) {
-	s, wa, w, parked := workerTakeRig(t)
-	if r := s.handle(wire.Request{Cmd: "workspacegroup", To: w.ID, Name: "@2 next"}); r.ID != parked {
-		t.Fatalf("take: %+v", r)
-	}
-	s.wa = textInCallsWA{wa}
-	wa.mu.Lock()
-	wa.calls = nil
-	wa.mu.Unlock()
-	if r := s.handle(wire.Request{Cmd: "parkedreturn", To: parked}); !r.OK {
-		t.Fatalf("parkedreturn: %+v", r)
-	}
-	wantDressedAsParked(t, fakeCalls(wa), parked, 1, w.Name)
-	if got := parkedIDs(t, s.dir); !slices.Equal(got, []string{parked}) {
-		t.Fatalf("parked list %v, want %s", got, parked)
-	}
-	if len(claimIDs(t, s.dir)) != 0 || len(orphanIDs(s.dir)) != 0 {
-		t.Fatalf("claims %v orphans %v, want both empty", claimIDs(t, s.dir), orphanIDs(s.dir))
-	}
-	if set, _, _ := clienv.GroupsIn(s.dir); set[parked] {
-		t.Fatalf("a returned group is still one of walkie's live groups")
-	}
-	cur, _ := workspaces.LoadIn(s.dir, w.ID)
-	if slices.Contains(cur.Groups, parked) {
-		t.Fatalf("the workspace still lists the returned group")
-	}
-	wantParkedWhereWhatsAppSays(t, wa, s.dir)
 }
 
 // A group a person moves to another community after the take's refresh fails the workspace

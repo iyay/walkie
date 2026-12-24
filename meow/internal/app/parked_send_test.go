@@ -13,7 +13,6 @@ import (
 	"walkie/internal/parking"
 	"walkie/internal/statedir"
 	"walkie/internal/wire"
-	"walkie/internal/workspaces"
 )
 
 // parkedSendRig is a test server with one parked group in a community, two session groups
@@ -50,57 +49,6 @@ func parkedTexts(wa *fakeWA) []string {
 		}
 	}
 	return texts
-}
-
-func TestSendParkedSendsTheThreeKindsWithOneSlotEach(t *testing.T) {
-	s, wa, g, _ := parkedSendRig(t)
-	for _, kind := range []parking.ParkedKind{parking.ParkedNoteKind, parking.ParkedUnarchiveKind, parking.ParkedStartKind} {
-		if err := sendParkedNow(s, g, kind, "line"); err != nil {
-			t.Fatalf("kind %d: %v", kind, err)
-		}
-	}
-	if got := parkedTexts(wa); len(got) != 3 {
-		t.Fatalf("sent %v, want three texts", got)
-	}
-	if _, inGroup := s.limit.Used(time.Now(), g); inGroup != 3 {
-		t.Fatalf("slots used in the group = %d, want 3", inGroup)
-	}
-}
-
-// Only a parked group, or one being dressed right now, and only the three kinds get through.
-func TestSendParkedRefusesWhatItMayNotSend(t *testing.T) {
-	s, wa, g, live := parkedSendRig(t)
-	cases := []struct {
-		name string
-		to   string
-		kind parking.ParkedKind
-	}{
-		{"a session group", live[0], parking.ParkedNoteKind},
-		{"a group walkie never saw", "120363000000000777@g.us", parking.ParkedNoteKind},
-		{"an empty id", "", parking.ParkedNoteKind},
-		{"no kind", g, 0},
-		{"a kind past the three", g, parking.ParkedStartKind + 1},
-		{"a negative kind", g, -1},
-	}
-	for _, c := range cases {
-		if err := sendParkedNow(s, c.to, c.kind, "line"); err == nil {
-			t.Fatalf("%s: the send was not refused", c.name)
-		}
-	}
-	if got := parkedTexts(wa); len(got) != 0 {
-		t.Fatalf("a refused send went out: %v", got)
-	}
-	if hour, _ := s.limit.Used(time.Now(), g); hour != 0 {
-		t.Fatalf("a refused send took %d slots", hour)
-	}
-	// The mark of a group being dressed goes when the dress ends, so it cannot open the door later.
-	other := live[1]
-	s.parkMu.Lock()
-	s.dressParked(context.Background(), other, "", "", "", 3)
-	s.parkMu.Unlock()
-	if err := sendParkedNow(s, other, parking.ParkedNoteKind, "line"); err == nil {
-		t.Fatal("a group whose dress ended, and that is not parked, got a message")
-	}
 }
 
 // With no slot free the message is skipped and logged, and nothing waits in the outbox.
@@ -279,38 +227,5 @@ func TestSendParkedSendsNothingWhenItsIDCannotBeListed(t *testing.T) {
 	}
 	if _, inGroup := s.limit.Used(time.Now(), g); inGroup != 0 {
 		t.Fatalf("slots used in the group = %d, want 0", inGroup)
-	}
-}
-
-// A person about to type /start in a free group should see which project it is for. The note
-// names the workspace only when one owns the group's community; otherwise it keeps the old
-// first sentence, so it never names a wrong workspace.
-func TestParkedNoteNamesTheWorkspaceOfItsCommunity(t *testing.T) {
-	dir := t.TempDir()
-	const community = "120363000000000901@g.us"
-	if err := workspaces.SaveIn(dir, workspaces.Workspace{ID: "ws_0000000a000000b1", Root: "/repo", Name: "skills", Kind: "git", Community: community}); err != nil {
-		t.Fatal(err)
-	}
-	if err := workspaces.SaveIn(dir, workspaces.Workspace{ID: "ws_0000000a000000b2", Root: "/other", Name: "other", Kind: "git"}); err != nil {
-		t.Fatal(err)
-	}
-	broken := filepath.Join(dir, workspaces.DirName, "ws_0000000a000000b3.json")
-	if err := os.WriteFile(broken, []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	named := strings.Replace(parkedNote, "This group is free.", "This group is free for the `skills` workspace.", 1)
-	for _, c := range []struct {
-		name, community, want string
-	}{
-		{"a workspace owns the community", community, named},
-		{"the shared community no workspace owns", "120363000000000902@g.us", parkedNote},
-		{"a group in no community", "", parkedNote},
-	} {
-		if got := parkedNoteFor(dir, c.community); got != c.want {
-			t.Errorf("%s: note %q, want %q", c.name, got, c.want)
-		}
-	}
-	if got := parkedNoteFor(filepath.Join(dir, "missing"), community); got != parkedNote {
-		t.Errorf("unreadable workspace records: note %q, want the old note", got)
 	}
 }

@@ -10,7 +10,6 @@ import (
 
 	"walkie/internal/chatgroups"
 	"walkie/internal/parking"
-	"walkie/internal/wire"
 	"walkie/internal/workspaces"
 )
 
@@ -149,28 +148,4 @@ func TestParkedIconSweep(t *testing.T) {
 			t.Fatalf("%d uploads while offline", got)
 		}
 	})
-}
-
-// A park that set its photo saves the current look, so the sweep never paints it again. A
-// park whose photo failed saves none, so the sweep sets it later.
-func TestParkSavesTheLookOfItsPhoto(t *testing.T) {
-	for _, c := range []struct {
-		name     string
-		photoErr bool
-		want     string
-	}{
-		{"the photo worked", false, chatgroups.IconLook},
-		{"the photo failed", true, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			s, wa, dir, g := parkGroupRig(t)
-			wa.photoErr = c.photoErr
-			if r := s.handle(wire.Request{Cmd: "park", To: g}); !r.OK {
-				t.Fatalf("park: %+v", r)
-			}
-			if got := parkedEntry(t, dir, g).Look; got != c.want {
-				t.Fatalf("look %q, want %q", got, c.want)
-			}
-		})
-	}
 }

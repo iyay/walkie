@@ -433,6 +433,16 @@ func TestWorkspaceDispatcherRecordCompatibility(t *testing.T) {
 			}
 		})
 	}
+	t.Run("conflict/large owner starts", func(t *testing.T) {
+		dir := t.TempDir()
+		path, _ := workspaces.PathIn(dir, id)
+		os.MkdirAll(filepath.Dir(path), 0700)
+		// The two starts differ only past the point a float can hold.
+		statedir.WriteFile(path, `{"id":"ws_ab12cd34ef56ab78","root":"/tmp/p","name":"p","coordinator_start":9007199254740992,"dispatcher_start":9007199254740993}`)
+		if _, err := workspaces.LoadIn(dir, id); err == nil {
+			t.Fatal("different owner start values accepted")
+		}
+	})
 	for key, value := range fields {
 		t.Run("conflict/"+key, func(t *testing.T) {
 			dir := t.TempDir()
@@ -456,20 +466,6 @@ func TestWorkspaceDispatcherRecordCompatibility(t *testing.T) {
 				t.Fatal("conflict changed record")
 			}
 		})
-	}
-}
-
-func TestWorkspaceRejectsDistinctLargeOwnerStarts(t *testing.T) {
-	dir := t.TempDir()
-	id := "ws_ab12cd34ef56ab78"
-	path, _ := workspaces.PathIn(dir, id)
-	os.MkdirAll(filepath.Dir(path), 0700)
-	raw := `{"id":"ws_ab12cd34ef56ab78","root":"/tmp/p","name":"p","coordinator_start":9007199254740992,"dispatcher_start":9007199254740993}`
-	if err := statedir.WriteFile(path, raw); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := workspaces.LoadIn(dir, id); err == nil {
-		t.Fatal("different owner start values accepted")
 	}
 }
 

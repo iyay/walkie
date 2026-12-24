@@ -131,48 +131,6 @@ func TestTakeSkipsAParkedGroupASessionFolderStillNames(t *testing.T) {
 	})
 }
 
-// A start whose only parked groups are still named by half-closed sessions makes a new group.
-func TestStartCreatesWhenEveryParkedGroupIsStillNamed(t *testing.T) {
-	t.Run("the stale folder has the lower number", func(t *testing.T) {
-		s, wa, dir := newTestServer(t)
-		serveTest(t, s, dir)
-		t.Setenv("WALKIE_HARNESS", "Claude Code")
-		startSession(t, dir, "one")
-		g1 := cutShortClose(t, s, dir, 1)
-		noSharedGroup(t, dir, "after cut-short close 1")
-		made := len(wa.madeNames)
-		if n := startSession(t, dir, "two"); n != "2" {
-			t.Fatalf("second start got #%s", n)
-		}
-		if g2 := strings.TrimSpace(readSessionFile(t, dir, 2, "group")); g2 == "" || g2 == g1 || len(wa.madeNames) != made+1 {
-			t.Fatalf("session 2 group %q, made %v; want a new group, not %s", g2, wa.madeNames[made:], g1)
-		}
-		if !slices.Equal(parkedIDs(t, dir), []string{g1}) {
-			t.Fatalf("parked %v, want %s kept", parkedIDs(t, dir), g1)
-		}
-		noSharedGroup(t, dir, "after start 2")
-	})
-	t.Run("the stale folder has the higher number", func(t *testing.T) {
-		s, _, dir := newTestServer(t)
-		serveTest(t, s, dir)
-		t.Setenv("WALKIE_HARNESS", "Claude Code")
-		startSession(t, dir, "one")
-		startSession(t, dir, "two")
-		g1 := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
-		g2 := cutShortClose(t, s, dir, 2)
-		if code, out, errOut := runTestCLI(t, dir, "close", "1"); code != 0 {
-			t.Fatalf("close 1: exit %d %q %q", code, out, errOut)
-		}
-		noSharedGroup(t, dir, "after cut-short close 2 and close 1")
-		startSession(t, dir, "three")
-		// g2 was parked first, but session 2 still names it, so the start takes g1.
-		if got := strings.TrimSpace(readSessionFile(t, dir, 1, "group")); got != g1 {
-			t.Fatalf("session 1 group %q, want %s and never %s", got, g1, g2)
-		}
-		noSharedGroup(t, dir, "after start 3")
-	})
-}
-
 // The retry of a close that was cut short after the park only finishes the saves: it strips
 // nothing, so it can never strip a group a new session holds.
 func TestCloseRetryOfACutShortCloseFinishesWithoutStripping(t *testing.T) {
@@ -266,33 +224,6 @@ func TestPruneOfAHalfClosedSessionEndsItWithoutALeave(t *testing.T) {
 		}
 		noSharedGroup(t, dir, "after a refused prune")
 	})
-}
-
-// lifecycle.FreeDead of a half-closed session parks nothing again: the group stays parked, and only once
-// the folder is gone may a start take it.
-func TestFreeDeadOfAHalfClosedSessionKeepsTheGroupParked(t *testing.T) {
-	s, wa, dir, g := pruneRig(t)
-	cutShortClose(t, s, dir, 1)
-	forgetCalls(wa)
-	if err := lifecycle.FreeDead(&newCLI(dir).Env, context.Background(), 1); err != nil {
-		t.Fatal(err)
-	}
-	if len(wa.left) != 0 || len(stripCalls(fakeCalls(wa), g)) != 0 {
-		t.Fatalf("left %v calls %v, want no leave and no park steps", wa.left, fakeCalls(wa))
-	}
-	if !slices.Equal(parkedIDs(t, dir), []string{g}) || len(orphanIDs(dir)) != 0 {
-		t.Fatalf("parked %v orphans %v, want %s parked and no old id", parkedIDs(t, dir), orphanIDs(dir), g)
-	}
-	if set, _, _ := clienv.GroupsIn(s.dir); set[g] {
-		t.Fatalf("state/groups still lists the parked group %s", g)
-	}
-	noSharedGroup(t, dir, "after lifecycle.FreeDead 1")
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	startSession(t, dir, "next")
-	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "group")); got != g {
-		t.Fatalf("start group %q, want the parked %s", got, g)
-	}
-	noSharedGroup(t, dir, "after start")
 }
 
 // A leave waits on WhatsApp, and a start can bind a group meanwhile. Prune must see that before

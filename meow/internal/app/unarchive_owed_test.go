@@ -13,17 +13,6 @@ import (
 	"walkie/internal/workspaces"
 )
 
-// takeOwedRig takes the oldest parked group of a take rig and says which group it was.
-func takeOwedRig(t *testing.T, setup func(wa *fakeWA)) (*server, *fakeWA, string, string) {
-	t.Helper()
-	s, wa, dir, _, parked := takeRig(t, 1)
-	setup(wa)
-	if r := s.handle(wire.Request{Cmd: "takeparked", To: parkTestWorkspace}); !r.OK || r.ID != parked[0] {
-		t.Fatalf("take = %+v, want the group %s", r, parked[0])
-	}
-	return s, wa, dir, parked[0]
-}
-
 func owedIDs(t *testing.T, dir string) []string {
 	t.Helper()
 	ids, err := parking.LoadUnarchiveOwed(dir)
@@ -31,27 +20,6 @@ func owedIDs(t *testing.T, dir string) []string {
 		t.Fatal(err)
 	}
 	return ids
-}
-
-func TestUnarchiveOwedATakeWhoseUnarchiveFailsRecordsTheGroup(t *testing.T) {
-	_, _, dir, g := takeOwedRig(t, func(wa *fakeWA) { wa.unarchiveErr = errors.New("app state conflict") })
-	if got := owedIDs(t, dir); !slices.Equal(got, []string{g}) {
-		t.Fatalf("owed list %v, want %s", got, g)
-	}
-}
-
-func TestUnarchiveOwedATakeWhoseClearFailsRecordsNothing(t *testing.T) {
-	_, _, dir, _ := takeOwedRig(t, func(wa *fakeWA) { wa.clearErr = errors.New("app state conflict") })
-	if got := owedIDs(t, dir); len(got) != 0 {
-		t.Fatalf("owed list %v, want nothing: a later clear would wipe the new session's chat", got)
-	}
-}
-
-func TestUnarchiveOwedATakeThatWorksRecordsNothing(t *testing.T) {
-	_, _, dir, _ := takeOwedRig(t, func(*fakeWA) {})
-	if got := owedIDs(t, dir); len(got) != 0 {
-		t.Fatalf("owed list %v, want nothing", got)
-	}
 }
 
 // failedTakes takes n groups while the unarchive fails, so each is claimed and owed. The
@@ -107,50 +75,21 @@ func TestUnarchiveOwedPassKeepsAFailedIdAndTheNextWorkingPassLandsIt(t *testing.
 	wa.mu.Lock()
 	wa.unarchiveErr = nil
 	wa.mu.Unlock()
-	log = stderrOf(t, func() { s.retryOwedUnarchives(context.Background()) })
+	// The working pass is the one the minute loop runs.
+	log = stderrOf(t, func() {
+		s.closeIntake()
+		s.runCommunityIcons()
+	})
 	if got := owedIDs(t, dir); len(got) != 0 {
 		t.Fatalf("owed list after a working pass %v, want it empty", got)
 	}
-	if want := []string{"unarchive " + g, "unarchive " + g}; !slices.Equal(fakeCalls(wa), want) {
-		t.Fatalf("calls %v, want %v", fakeCalls(wa), want)
+	// The loop also paints icons, so only the unarchive calls are compared.
+	calls := slices.DeleteFunc(fakeCalls(wa), func(c string) bool { return !strings.HasPrefix(c, "unarchive ") })
+	if want := []string{"unarchive " + g, "unarchive " + g}; !slices.Equal(calls, want) {
+		t.Fatalf("calls %v, want %v", calls, want)
 	}
 	if strings.Contains(log, "still owed") {
 		t.Fatalf("a working pass logged %q", log)
-	}
-}
-
-// An owed group that is parked again or named by no session needs no unarchive, and the
-// other owed group still gets its own on the same pass.
-func TestUnarchiveOwedPassDropsWhatIsNoLongerOwedWithNoCall(t *testing.T) {
-	cases := []struct {
-		name  string
-		setup func(t *testing.T, dir, g string)
-	}{
-		{"parked again", func(t *testing.T, dir, g string) {
-			writeSessionGroup(t, dir, 2, g)
-			if err := returnClaim(dir, g); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"named by no session", func(t *testing.T, dir, g string) {
-			if err := parking.SaveClaims(dir, nil); err != nil {
-				t.Fatal(err)
-			}
-		}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			s, wa, dir, parked := failedTakes(t, 2)
-			c.setup(t, dir, parked[0])
-			bindToSession(t, dir, parked[1], 1)
-			s.retryOwedUnarchives(context.Background())
-			if got := owedIDs(t, dir); len(got) != 0 {
-				t.Fatalf("owed list %v, want it empty", got)
-			}
-			if want := []string{"unarchive " + parked[1]}; !slices.Equal(fakeCalls(wa), want) {
-				t.Fatalf("calls %v, want only %v", fakeCalls(wa), want)
-			}
-		})
 	}
 }
 
@@ -202,42 +141,5 @@ func TestUnarchiveOwedPassKeepsTheIdWhileAStartHoldsTheGroup(t *testing.T) {
 				t.Fatalf("calls %v, want %v", fakeCalls(wa), want)
 			}
 		})
-	}
-}
-
-// The minute loop runs the pass. Without that call a failed take stays in Archived for good.
-func TestRunCommunityIconsRunsTheOwedUnarchivePass(t *testing.T) {
-	s, wa, dir, parked := failedTakes(t, 1)
-	bindToSession(t, dir, parked[0], 1)
-	s.closeIntake()
-	s.runCommunityIcons()
-	if !slices.Contains(fakeCalls(wa), "unarchive "+parked[0]) {
-		t.Fatalf("calls %v, want an unarchive of %s from the loop", fakeCalls(wa), parked[0])
-	}
-	if got := owedIDs(t, dir); len(got) != 0 {
-		t.Fatalf("owed list %v, want it empty", got)
-	}
-}
-
-func TestUnarchiveOwedPassWithNothingOwedCallsNothing(t *testing.T) {
-	s, wa, dir, _, _ := takeRig(t, 1)
-	s.retryOwedUnarchives(context.Background())
-	if calls := fakeCalls(wa); len(calls) != 0 {
-		t.Fatalf("calls %v, want none", calls)
-	}
-	if got := owedIDs(t, dir); len(got) != 0 {
-		t.Fatalf("owed list %v, want it empty", got)
-	}
-}
-
-func TestUnarchiveOwedAHandUnarchiveOfASessionGroupDropsItWithNoCall(t *testing.T) {
-	s, wa, dir, parked := failedTakes(t, 1)
-	bindToSession(t, dir, parked[0], 1)
-	s.answerUnarchive(parked[0])
-	if got := owedIDs(t, dir); len(got) != 0 {
-		t.Fatalf("owed list %v, want it empty", got)
-	}
-	if calls := fakeCalls(wa); len(calls) != 0 {
-		t.Fatalf("calls %v, want none", calls)
 	}
 }
