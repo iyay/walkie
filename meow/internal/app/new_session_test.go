@@ -403,6 +403,12 @@ func TestNewFromWhatsAppPinsTheSavedTextWithTheCurrentBranchAndModel(t *testing.
 			want:  launcher.PinText(1, "", "Claude Code", "work", "unknown", "~/old/place", "live-branch", "saved model"),
 		},
 		{
+			name:  "an empty model file keeps the saved line",
+			saved: launcher.PinText(1, "", "Claude Code", "work", "unknown", "~/old/place", "old-branch", "saved model"),
+			file:  "",
+			want:  launcher.PinText(1, "", "Claude Code", "work", "unknown", "~/old/place", "live-branch", "saved model"),
+		},
+		{
 			// A posted pin is never changed, so the saved first line and labels stay.
 			name:  "a model with its own effort loses it",
 			saved: oldPinText("opus · max"),

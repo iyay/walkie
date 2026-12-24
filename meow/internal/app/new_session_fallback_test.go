@@ -542,6 +542,12 @@ func TestOpenAttachOpensATabInTheUsersTerminal(t *testing.T) {
 			!strings.Contains(a.calls[0][2], `set initial input of cfg to "'tmux' '-u' 'attach' '-t' 'walkie-ab12:it'\\''s \"my\" agent'" & linefeed`) {
 			t.Fatalf("cmd %q, err %v, calls %q", cmd, err, a.calls)
 		}
+		// A tab that does not open hands the user the command to run.
+		a = &attachRun{fail: errors.New("Failed to create tab")}
+		cmd, err = openAttach(context.Background(), a.run, "ghostty", attachRex, "", target)
+		if want := `tmux attach -t 'walkie-ab12:it'\''s "my" agent'`; err == nil || cmd != want {
+			t.Fatalf("a failed open: cmd %q, err %v", cmd, err)
+		}
 	})
 }
 
