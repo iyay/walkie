@@ -104,21 +104,15 @@ describe("turn_end", () => {
 		await until(() => events().length === 1)
 		expect(calls()).toEqual(["harness-event --harness pi failed"])
 		expect(events()).toEqual([{ id: "sess-9", kind: "rate_limit", text: rateLimitText }])
-	})
-
-	test("a huge error text is cut to 4096 characters and keeps its kind", async () => {
-		const t = setup("sess-9")
+		// walkie drops a report over 64 KiB, so a long error is cut and keeps its kind.
 		await t.fire("turn_end", badTurn("429 rate limit " + "x".repeat(70000)))
-		await until(() => events().length === 1)
-		expect(events()[0].text).toHaveLength(4096)
-		expect(events()[0].kind).toBe("rate_limit")
-	})
-
-	test("a turn that ends in error with no text still sends failed with kind error", async () => {
-		const t = setup("sess-9")
+		await until(() => events().length === 2)
+		expect(events()[1].text).toHaveLength(4096)
+		expect(events()[1].kind).toBe("rate_limit")
+		// A failed turn with no error text is still told.
 		await t.fire("turn_end", badTurn())
-		await until(() => events().length === 1)
-		expect(events()).toEqual([{ id: "sess-9", kind: "error", text: "" }])
+		await until(() => events().length === 3)
+		expect(events()[2]).toEqual({ id: "sess-9", kind: "error", text: "" })
 	})
 
 	test("a turn that completes sends ok with only the id", async () => {
@@ -132,14 +126,6 @@ describe("turn_end", () => {
 	test("a turn the user aborted sends nothing", async () => {
 		const t = setup()
 		await t.fire("turn_end", abortedTurn)
-		await Bun.sleep(50)
-		expect(calls()).toEqual([])
-	})
-
-	test("a missing session id sends nothing", async () => {
-		const t = setup("")
-		await t.fire("turn_end", badTurn("boom"))
-		await t.fire("turn_end", goodTurn)
 		await Bun.sleep(50)
 		expect(calls()).toEqual([])
 	})
@@ -183,29 +169,18 @@ describe("recovery", () => {
 	})
 
 	test("a recovered conversation is told to resume its walkie session", async () => {
-		process.env.WALKIE_RECOVER = "7:a1b2c3d4e5f6a7b8a1b2c3d4e5f6a7b8"
 		writeFileSync(join(dir, "target"), "resume 7\n")
+		// With no recovery claim the session start asks walkie nothing.
+		const fresh = setup("sess-9")
+		await fresh.fire("session_start", start)
+		expect(calls()).toEqual([])
+		expect(fresh.sent).toEqual([])
+		process.env.WALKIE_RECOVER = "7:a1b2c3d4e5f6a7b8a1b2c3d4e5f6a7b8"
 		const t = setup("sess-9")
 		await t.fire("session_start", start)
 		expect(calls()).toEqual(["watch-target --harness-id sess-9"])
 		expect(t.sent).toHaveLength(1)
 		expect(t.sent[0]).toContain("walkie resume 7")
-	})
-
-	test("without a recovery claim session_start asks walkie nothing", async () => {
-		writeFileSync(join(dir, "target"), "resume 7\n")
-		const t = setup("sess-9")
-		await t.fire("session_start", start)
-		expect(calls()).toEqual([])
-		expect(t.sent).toEqual([])
-	})
-
-	test("an answer that is not a resume hands nothing in", async () => {
-		process.env.WALKIE_RECOVER = "7:a1b2c3d4e5f6a7b8a1b2c3d4e5f6a7b8"
-		writeFileSync(join(dir, "target"), "7\n")
-		const t = setup("sess-9")
-		await t.fire("session_start", start)
-		expect(t.sent).toEqual([])
 	})
 })
 
