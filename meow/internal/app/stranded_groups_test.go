@@ -111,8 +111,13 @@ func TestStrandedGroupGoesToOrphanGroupsAndTheRestStay(t *testing.T) {
 	if err := workspaces.AddWorkspaceGroup(dir, id, fresh); err != nil {
 		t.Fatal(err)
 	}
-	later := platform.LeaseNow().Add(11 * time.Minute)
-	platform.LeaseNow = func() time.Time { return later }
+	// A group recorded again keeps its first time, so it is not young again.
+	made := platform.LeaseNow()
+	platform.LeaseNow = func() time.Time { return made.Add(5 * time.Minute) }
+	if err := workspaces.AddWorkspaceGroup(dir, id, fresh); err != nil {
+		t.Fatal(err)
+	}
+	platform.LeaseNow = func() time.Time { return made.Add(11 * time.Minute) }
 	if err := wsops.SweepStrandedGroups(dir, id, &out); err != nil {
 		t.Fatal(err)
 	}

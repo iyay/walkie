@@ -283,6 +283,8 @@ func TestPendingLaunchCarriesTheGroupAndItsToken(t *testing.T) {
 }
 
 func TestFailedLaunchRepliesAndCanBeTriedAgain(t *testing.T) {
+	// The row with a terminal space sends its launch to a fake Rex, which it keeps here.
+	var space *spaceRig
 	for name, tc := range map[string]struct {
 		set      func(t *testing.T, s *server, dir string, rec *launchRecorder, p chatgroups.PendingGroup)
 		choice   phonestart.GroupChoice
@@ -311,13 +313,14 @@ func TestFailedLaunchRepliesAndCanBeTriedAgain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := newSpaceRig(t, dir, w)
-			r.userSession(t, 1, w.ID, spaceA, true)
-			r.userSession(t, 2, w.ID, spaceB, true)
+			space = newSpaceRig(t, dir, w)
+			space.userSession(t, 1, w.ID, spaceA, true)
+			space.userSession(t, 2, w.ID, spaceB, true)
 		}, phonestart.GroupChoice{Harness: "Codex", Terminal: "rex"}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, wa, dir, rec, p := launchRig(t)
+			space = nil
 			tc.set(t, s, dir, rec, p)
 			s.runPendingLaunch(p, tc.choice)
 			if len(rec.launched) != tc.launched || len(wa.sent) != 1 {
@@ -326,6 +329,19 @@ func TestFailedLaunchRepliesAndCanBeTriedAgain(t *testing.T) {
 			back, err := chatgroups.LoadPendingGroup(dir, adoptGroup)
 			if err != nil || back.Launch != "" {
 				t.Fatalf("pending %+v %v", back, err)
+			}
+			if space == nil {
+				return
+			}
+			// The reply names both sessions that stand in the way.
+			if !strings.Contains(wa.sent[0], "#1, #2") {
+				t.Fatalf("sent %q, want the conflicting sessions named", wa.sent)
+			}
+			if runs, news := space.rex.counts(); len(runs) != 0 || news != 0 {
+				t.Fatalf("a refused phone launch opened tabs %v and %d spaces", runs, news)
+			}
+			if cur, _ := workspaces.LoadIn(dir, p.Workspace); len(cur.Workers) != 0 {
+				t.Fatalf("a refused phone launch recorded workers %+v", cur.Workers)
 			}
 		})
 	}
@@ -682,7 +698,15 @@ func TestAGoneTerminalFreesTheClaim(t *testing.T) {
 	if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "did not show up") {
 		t.Fatalf("sent %q", wa.sent)
 	}
-	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A2", Text: "codex tmux"})
+	var launched []phonestart.GroupChoice
+	s.adoptLaunch = func(_ chatgroups.PendingGroup, c phonestart.GroupChoice) { launched = append(launched, c) }
+	if err := terminals.SaveRexServer(dir, terminals.RexServer{Socket: "unix:///x", Program: "/opt/rex"}); err != nil {
+		t.Fatal(err)
+	}
+	s.onMessage(wire.InMsg{Chat: adoptGroup, ID: "A2", Text: "codex rex"})
+	if len(launched) != 1 {
+		t.Fatalf("launched %v sent %q", launched, wa.sent)
+	}
 	again, err := chatgroups.LoadPendingGroup(dir, adoptGroup)
 	if err != nil || again.Launch == "" || again.Launch == p.Launch {
 		t.Fatalf("the next answer got no new token: %+v %v", again, err)

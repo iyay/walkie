@@ -150,6 +150,13 @@ func TestAttachRefusesEachFailedCheck(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := newAttachRig(t)
+			// The owner check reads Claude's list of live sessions, so it gets an empty one here
+			// and not the one of the machine that runs the test.
+			claude := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(claude, "sessions"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CLAUDE_CONFIG_DIR", claude)
 			c.set(r)
 			before := strings.TrimSpace(statedir.SessionFile(r.d, "group"))
 			r.send(adoptGroup, "attach #4")
