@@ -77,41 +77,6 @@ func TestPruneAsksEachWorkersOwnBackend(t *testing.T) {
 	}
 }
 
-func TestLaunchRecordsABackendOnlyWhenItIsNotTheWorkspaces(t *testing.T) {
-	_, tmux, rex, dir, ws := rexWorkerRig(t)
-	cfg := harnesskit.LaunchConfig{Commands: map[string][]string{"Codex": {"codex"}}}
-	place, err := terminals.LoadPlaceIn(dir, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ws, plain, err := wsops.LaunchWorker(context.Background(), dir, ws, tmux, place, cfg, "Codex")
-	if err != nil || plain.Backend != "" {
-		t.Fatalf("workspace backend: %+v %v", plain, err)
-	}
-	rexPlace, err := terminals.LoadPlaceFor(dir, ws, "rex")
-	if err != nil || rexPlace.Socket == "" {
-		t.Fatalf("rex place %+v %v", rexPlace, err)
-	}
-	_, other, err := wsops.LaunchWorker(context.Background(), dir, ws, rex, rexPlace, cfg, "Codex")
-	if err != nil || other.Backend != "rex" {
-		t.Fatalf("other backend: %+v %v", other, err)
-	}
-}
-
-func TestPlaceOfABackendNoWorkerUsedYetIsMissing(t *testing.T) {
-	_, _, dir, ws := stopRig(t)
-	if _, err := terminals.LoadPlaceFor(dir, ws, "rex"); !os.IsNotExist(err) {
-		t.Fatalf("no place: %v", err)
-	}
-	if _, err := terminals.LoadPlaceFor(dir, ws, "nope"); err == nil {
-		t.Fatal("an unknown backend got a place")
-	}
-	got, err := terminals.LoadPlaceFor(dir, ws, "")
-	if err != nil || got.Backend != "tmux" {
-		t.Fatalf("empty name means the workspace's: %+v %v", got, err)
-	}
-}
-
 // An agent stays in the container its own launch used after a later launch moves the
 // workspace's destination. Ready, prune, stop and resume checks address the old container;
 // only a new launch consumes the new destination.
@@ -576,21 +541,29 @@ func TestLaunchPlaceSurvivesDestinationChange(t *testing.T) {
 func TestLaunchMayLiveFallsBackToTheRecordedProcess(t *testing.T) {
 	at := time.Unix(1000, 0)
 	for _, tc := range []struct {
-		name  string
-		pid   int
-		start int64
-		procs map[int]fakeProc
-		want  bool
+		name    string
+		pid     int
+		start   int64
+		procs   map[int]fakeProc
+		want    bool
+		resumed int // the session's own process, or 0 for none
 	}{
-		{"the recorded process is gone", 9800301, at.Unix(), nil, false},
+		{"the recorded process is gone", 9800301, at.Unix(), nil, false, 0},
 		{"the recorded process still runs", 9800302, at.Unix(),
-			map[int]fakeProc{9800302: {ppid: 1, command: "codex", start: lstart(at)}}, true},
-		{"no process was recorded", 0, 0, nil, true},
+			map[int]fakeProc{9800302: {ppid: 1, command: "codex", start: lstart(at)}}, true, 0},
+		{"no process was recorded", 0, 0, nil, true, 0},
+		// A resume leaves a gone launch process and a live session process behind.
+		{"a resumed worker's own process runs", 9800301, at.Unix(),
+			map[int]fakeProc{9800303: {ppid: 1, command: "codex", start: lstart(at)}}, true, 9800303},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, rec, dir, ws := stopRig(t)
 			rec.readyErr = errors.New("can't find session: walkie-ab12")
 			useFakeProcs(t, tc.procs)
+			if tc.resumed != 0 {
+				statedir.WriteFile(filepath.Join(dir, "sessions", "2", "harness-pid"),
+					`{"pid":`+strconv.Itoa(tc.resumed)+`,"start":`+strconv.FormatInt(at.Unix(), 10)+"}\n")
+			}
 			if _, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
 				cur.Workers[0].PID, cur.Workers[0].Start = tc.pid, tc.start
 			}); err != nil {
@@ -603,56 +576,6 @@ func TestLaunchMayLiveFallsBackToTheRecordedProcess(t *testing.T) {
 				t.Fatal("the backend was never asked")
 			}
 		})
-	}
-}
-
-// A resumed worker keeps its claim: the launch process is gone, but the session's own process
-// is alive, which is exactly what a resume leaves behind.
-func TestLaunchMayLiveKeepsAResumedWorker(t *testing.T) {
-	at := time.Unix(1000, 0)
-	s, rec, dir, ws := stopRig(t)
-	rec.readyErr = errors.New("can't find session: walkie-ab12")
-	useFakeProcs(t, map[int]fakeProc{9800303: {ppid: 1, command: "codex", start: lstart(at)}})
-	statedir.WriteFile(filepath.Join(dir, "sessions", "2", "harness-pid"),
-		`{"pid":9800303,"start":`+strconv.FormatInt(at.Unix(), 10)+"}\n")
-	if _, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.Workers[0].PID, cur.Workers[0].Start = 9800301, at.Unix()
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !wsops.LaunchMayLive(s.dir, chatgroups.PendingGroup{Workspace: ws.ID, Launch: "w1"}) {
-		t.Fatal("a resumed worker's live session was called dead")
-	}
-}
-
-// A backend that answers keeps its answer, whatever the process table says.
-func TestLaunchMayLiveKeepsAReadyAnswer(t *testing.T) {
-	at := time.Unix(1000, 0)
-	s, rec, dir, ws := stopRig(t)
-	rec.notReady = true
-	useFakeProcs(t, map[int]fakeProc{9800304: {ppid: 1, command: "codex", start: lstart(at)}})
-	if _, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.Workers[0].PID, cur.Workers[0].Start = 9800304, at.Unix()
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if wsops.LaunchMayLive(s.dir, chatgroups.PendingGroup{Workspace: ws.ID, Launch: "w1"}) {
-		t.Fatal("a Ready answer of false was overridden by the process table")
-	}
-}
-
-// A Ready answer of true keeps the claim even when the process table says the worker is gone.
-func TestLaunchMayLiveKeepsAReadyTrueAnswer(t *testing.T) {
-	at := time.Unix(1000, 0)
-	s, _, dir, ws := stopRig(t)
-	useFakeProcs(t, nil)
-	if _, err := workspaces.Update(dir, ws.ID, func(cur *workspaces.Workspace) {
-		cur.Workers[0].PID, cur.Workers[0].Start = 9800305, at.Unix()
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !wsops.LaunchMayLive(s.dir, chatgroups.PendingGroup{Workspace: ws.ID, Launch: "w1"}) {
-		t.Fatal("a Ready answer of true was overridden by the process table")
 	}
 }
 

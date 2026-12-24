@@ -187,6 +187,18 @@ func TestWorkspaceRexSpaceFirstStartWins(t *testing.T) {
 	w := spaceWorkspace(t, dir, "rex")
 	r := newSpaceRig(t, dir, w)
 
+	// A session with no workspace, and one whose pane proves nothing, claim no space.
+	r.userSession(t, 3, "", spaceB, true)
+	r.userSession(t, 4, w.ID, spaceB, false)
+	for _, n := range []int{3, 4} {
+		if err := terminals.ClaimRexSpace(context.Background(), terminals.RealTermRun, dir, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := terminals.LoadRexSpace(dir, w.ID); !os.IsNotExist(err) {
+		t.Fatalf("an unproved start saved a destination: %v", err)
+	}
+
 	r.userSession(t, 1, w.ID, spaceA, true)
 	if err := terminals.ClaimRexSpace(context.Background(), terminals.RealTermRun, dir, 1); err != nil {
 		t.Fatal(err)
@@ -218,23 +230,6 @@ func TestWorkspaceRexSpaceFirstStartWins(t *testing.T) {
 	}
 	if _, news := r.rex.counts(); news != 0 {
 		t.Fatalf("rex new ran %d times for a live destination", news)
-	}
-}
-
-func TestWorkspaceRexSpaceClaimNeedsProof(t *testing.T) {
-	dir := t.TempDir()
-	w := spaceWorkspace(t, dir, "rex")
-	r := newSpaceRig(t, dir, w)
-	// A legacy session with no workspace binding, and a bound one whose pane proves nothing.
-	r.userSession(t, 1, "", spaceA, true)
-	r.userSession(t, 2, w.ID, spaceB, false)
-	for _, n := range []int{1, 2} {
-		if err := terminals.ClaimRexSpace(context.Background(), terminals.RealTermRun, dir, n); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := terminals.LoadRexSpace(dir, w.ID); !os.IsNotExist(err) {
-		t.Fatalf("an unproved start saved a destination: %v", err)
 	}
 }
 

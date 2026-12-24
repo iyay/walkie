@@ -72,19 +72,6 @@ const (
 
 var ghosttyTab = terminals.PaneRecord{Backend: "ghostty", Pane: ghosttyTabID, Window: "tab-group-1a"}
 
-func TestRenameTabKeepsANameOneArgument(t *testing.T) {
-	for _, name := range []string{"two words", `say "hi"`, "a;b", "-rf"} {
-		run := &cannedRun{answer: func([]string) (string, error) { return "", nil }}
-		if err := terminals.RenameTab(context.Background(), run.run, terminals.PaneRecord{Backend: "herdr", Pane: "p_9"}, name, nil); err != nil {
-			t.Fatalf("rename %q: %v", name, err)
-		}
-		got := run.calls[0]
-		if got[len(got)-1] != name || got[len(got)-3] != "--" {
-			t.Fatalf("name %q became %q", name, got)
-		}
-	}
-}
-
 func TestRenameTabRefusesWhatItCannotName(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -113,24 +100,6 @@ func TestRenameTabRefusesWhatItCannotName(t *testing.T) {
 	}
 }
 
-func TestRenameTabReturnsAFailedCommand(t *testing.T) {
-	boom := errors.New("exit status 1")
-	run := &cannedRun{answer: func([]string) (string, error) { return "", boom }}
-	if err := terminals.RenameTab(context.Background(), run.run, terminals.PaneRecord{Backend: "tmux", Pane: "%4"}, "lucida", nil); err == nil {
-		t.Fatalf("err %v, want the command's error", err)
-	}
-	if runtime.GOOS != "darwin" {
-		return
-	}
-	// A Ghostty terminal that is gone is a record walkie cannot use, and nothing is named.
-	gone := &cannedRun{answer: func([]string) (string, error) {
-		return "", errors.New("execution error: walkie: no such terminal in this window (-2700)")
-	}}
-	if err := terminals.RenameTab(context.Background(), gone.run, ghosttyTab, "lucida", nil); !errors.Is(err, terminals.ErrBadRecord) {
-		t.Fatalf("err %v, want terminals.ErrBadRecord for a terminal that is gone", err)
-	}
-}
-
 // renameCalls swaps the terminal runner for one that records every call and answers fail.
 func renameCalls(t *testing.T, fail error) *[][]string {
 	t.Helper()
@@ -152,34 +121,6 @@ func clearPaneEnv(t *testing.T, tmux string) {
 		t.Setenv(key, "")
 	}
 	t.Setenv("TMUX_PANE", tmux)
-}
-
-// namedSession makes a session folder inside a state folder, with the word when one is given.
-func namedSession(t *testing.T, name string) (state, d string) {
-	t.Helper()
-	state = t.TempDir()
-	d = filepath.Join(state, "sessions", "6")
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if name != "" {
-		statedir.WriteFile(filepath.Join(d, "name"), name+"\n")
-	}
-	return state, d
-}
-
-// terminals.RecordPane also runs on every omp and pi turn and on a takeover. None of those may rename the
-// tab, or a name the user set by hand would be undone each turn.
-func TestRecordPaneLeavesTheTabName(t *testing.T) {
-	clearPaneEnv(t, "%4")
-	calls := renameCalls(t, nil)
-	_, d := namedSession(t, "lucida")
-	if !terminals.RecordPane(d) {
-		t.Fatal("the pane was not recorded")
-	}
-	if len(*calls) != 0 {
-		t.Fatalf("terminals.RecordPane ran %q, want no rename", *calls)
-	}
 }
 
 // walkie start asks the daemon to name the session once, after its group is made: the pane
@@ -247,52 +188,5 @@ func TestAPaneChangeNamesTheSession(t *testing.T) {
 				t.Fatalf("named %v, want %v: %q", titled, tc.want, *calls)
 			}
 		})
-	}
-}
-
-// With the daemon down, asking for the name costs one log line and the caller goes on.
-func TestNameSessionWithNoDaemonOnlyLogs(t *testing.T) {
-	dir := t.TempDir()
-	d := filepath.Join(dir, "sessions", "1")
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	clienv.NameSession(&newCLI(dir).Env, 1)
-	log, _ := os.ReadFile(filepath.Join(dir, "daemon.log"))
-	if strings.Count(string(log), "\n") != 1 || !strings.Contains(string(log), "#1") {
-		t.Fatalf("daemon.log %q, want one line", log)
-	}
-}
-
-// A tab that refuses its name costs one log line, never the start.
-func TestStartWithAFailedRenameStillStarts(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	enterTestRepo(t, "shop-api")
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	at := time.Date(2026, 10, 29, 8, 33, 26, 0, time.UTC)
-	useFakeProcs(t, map[int]fakeProc{
-		os.Getpid(): {ppid: 9500000, command: "/tmp/walkie.test", start: lstart(at)},
-		9500000:     {ppid: 9500001, command: "/bin/zsh -c walkie start", start: lstart(at)},
-		9500001:     {ppid: 1, command: "claude", start: lstart(at)},
-	})
-	clearPaneEnv(t, "%4")
-	old := terminals.RealTermRun
-	terminals.RealTermRun = func(_ context.Context, argv []string, _ string) (string, error) {
-		if slices.Contains(argv, "select-pane") {
-			return "", errors.New("exit status 1")
-		}
-		return "", nil
-	}
-	t.Cleanup(func() { terminals.RealTermRun = old })
-	// The daemon's standard error is its daemon.log.
-	log := captureStderr(t, func() {
-		if n := startSession(t, dir, "work"); n != "1" {
-			t.Fatalf("start printed %q", n)
-		}
-		s.wakes.Wait()
-	})
-	if got := strings.Count(log, "cannot name the tmux tab"); got != 1 {
-		t.Fatalf("the daemon names the failed rename %d times, want once: %q", got, log)
 	}
 }

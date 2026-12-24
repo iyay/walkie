@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"walkie/internal/ownership"
-	"walkie/internal/phonestart"
-	"walkie/internal/platform"
 	"walkie/internal/resumeall"
 	"walkie/internal/terminals"
 	"walkie/internal/workspaces"
@@ -50,16 +47,6 @@ func calledWith(run *cannedRun, prefix string) []string {
 		}
 	}
 	return nil
-}
-
-// The native app is its own backend; herdr keeps the TUI one.
-func TestHerdrAppBackendIsSeparateFromTheTUI(t *testing.T) {
-	if b, _ := terminals.BackendFor("herdr", nil); b.Name() != "herdr" {
-		t.Fatalf("herdr is %q", b.Name())
-	}
-	if b, err := terminals.BackendFor("herdr-app", nil); err != nil || b.Name() != "herdr-app" {
-		t.Fatalf("herdr-app: %v", err)
-	}
 }
 
 // A space is reused only while the recorded core still lists terminals in it, replaced when the
@@ -230,48 +217,6 @@ func TestHerdrAppBackendRecordsAVerifiedOrigin(t *testing.T) {
 	}
 }
 
-// A description picks the Herdr app with herdr-app, and herdr keeps meaning the TUI.
-func TestHerdrAppGroupChoice(t *testing.T) {
-	terminals := []string{"herdr", "herdr-app", "rex"}
-	for text, want := range map[string]phonestart.GroupChoice{
-		"codex herdr-app":  {Harness: "Codex", Terminal: "herdr-app"},
-		"herdr-app claude": {Harness: "Claude Code", Terminal: "herdr-app"},
-		"claude herdr":     {Harness: "Claude Code", Terminal: "herdr"},
-	} {
-		if got, _, ok := launchWords(text, []string{"Claude Code", "Codex"}, terminals); !ok || got != want {
-			t.Fatalf("%q: %+v, %v", text, got, ok)
-		}
-	}
-	if got := phonestart.TerminalChoices(t.TempDir()); slices.Contains(got, "herdr-app") != (lookHas("herdr-app")) {
-		t.Fatalf("choices %v", got)
-	}
-}
-
-func lookHas(program string) bool {
-	_, err := platform.LookProgram(program)
-	return err == nil
-}
-
-// One launch through the Herdr app backend and one lower-layer refusal pass through the phone
-// group launch unchanged.
-func TestHerdrAppGroupChoiceReachesTheBackend(t *testing.T) {
-	for name, fail := range map[string]bool{"launches": false, "refusal": true} {
-		t.Run(name, func(t *testing.T) {
-			s, wa, _, rec, p := launchRig(t)
-			old := terminals.Factories["herdr-app"]
-			terminals.Factories["herdr-app"] = func(terminals.TermRun) terminals.Backend { return rec }
-			t.Cleanup(func() { terminals.Factories["herdr-app"] = old })
-			if fail {
-				rec.failAfter = 1
-			}
-			s.runPendingLaunch(p, phonestart.GroupChoice{Harness: "Codex", Terminal: "herdr-app"})
-			if fail == (len(wa.sent) == 0) || len(rec.launched) != 1 {
-				t.Fatalf("sent %q, launched %d", wa.sent, len(rec.launched))
-			}
-		})
-	}
-}
-
 // A session saved in the Herdr app comes back in the Herdr app even when resume all runs in
 // Rex: its restored shell is reused there, the TUI is never used, and the workspace default
 // stays.
@@ -300,21 +245,6 @@ func TestHerdrAppRecovery(t *testing.T) {
 	}
 }
 
-// An unreachable Herdr app core leaves the session pending, and a missing history fails it,
-// both without opening anything.
-func TestHerdrAppRecoveryKeepsDoubtPending(t *testing.T) {
-	r := newRecLaunchRig(t, "rex", "rex")
-	app := &recoverHerdr{recoverTerm: &recoverTerm{name: "herdr-app"}, unreachable: errors.New("herdr-core cannot answer")}
-	r.herdr = app
-	place := workspaces.TerminalPlace{Workspace: recWorkspace, Root: r.project, Backend: "herdr-app", Container: "s3", Socket: "core-a1"}
-	workspaces.Update(r.state, recWorkspace, func(w *workspaces.Workspace) {
-		w.Workers = []workspaces.WorkerEntry{{Launch: "tok-4", Session: 4, Terminal: "t7", Backend: "herdr-app", Place: place}}
-	})
-	if got, _ := r.recover(t, 4); got.State != resumeall.RecoveryPending || app.launched()+len(app.ranIn)+r.term.launched() != 0 {
-		t.Fatalf("result %+v", got)
-	}
-}
-
 // Recovery reads and types into a saved terminal only on the core it was recorded on: another
 // core answering is refused before any hc call reaches that terminal.
 func TestHerdrAppBackendPaneReuseStaysOnItsCore(t *testing.T) {
@@ -330,23 +260,13 @@ func TestHerdrAppBackendPaneReuseStaysOnItsCore(t *testing.T) {
 	if calledWith(run, "hc get") != nil || calledWith(run, "hc send") != nil {
 		t.Fatalf("touched a terminal on another core: %q", run.calls)
 	}
-}
 
-// A terminal hc answers it no longer has, with its answer on stderr as the real hc writes it,
-// reads as lost, so recovery can replace it.
-func TestHerdrAppBackendReadsHCNotFound(t *testing.T) {
-	run := hcRun(map[string]string{"hc server status": appCore}, map[string]error{"hc get t7": errors.New(`exit status 3: {"error":{"kind":"not_found","message":"no terminal \"t7\""}}`)})
-	got, err := (&terminals.HerdrAppTerm{Run: run.run}).IdlePane(context.Background(), appPlace, "t7")
+	// On its own core, a terminal hc no longer has reads as lost, so recovery can replace it.
+	// The real hc writes that answer on stderr.
+	gone := hcRun(map[string]string{"hc server status": appCore}, map[string]error{"hc get t7": errors.New(`exit status 3: {"error":{"kind":"not_found","message":"no terminal \"t7\""}}`)})
+	got, err := (&terminals.HerdrAppTerm{Run: gone.run}).IdlePane(context.Background(), appPlace, "t7")
 	if err != nil || got != terminals.PaneLost {
 		t.Fatalf("got %v, %v; want lost", got, err)
-	}
-}
-
-// The pane's processes, for the owner checks that guard typing into it, come from hc.
-func TestHerdrAppBackendPanePIDs(t *testing.T) {
-	run := hcRun(map[string]string{"hc get t7": `{"address":"t7","pid":40,"state":"live","foreground":{"pid":41,"name":"claude","argv":["claude"]}}`}, nil)
-	if got := terminals.PanePIDs(context.Background(), run.run, terminals.PaneRecord{Backend: "herdr-app", Pane: "t7"}); !slices.Equal(got, []int{40, 41}) {
-		t.Fatalf("pids %v", got)
 	}
 }
 

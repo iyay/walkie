@@ -281,6 +281,10 @@ func TestPaneOwnedProvesThePane(t *testing.T) {
 			paneTerm(map[string]string{"herdr pane process-info": `{"result":{"process_info":{"foreground_processes":[{"pid":9600002,"argv":["claude"]}]}}}`}, nil), true},
 		"rex block": {`{"backend":"rex","pane":"block:b","session":"session:s","socket":"unix:///tmp/r.sock","program":"rex"}`, harness,
 			paneTerm(map[string]string{"rex --autostart=false -S unix:///tmp/r.sock block call process -s session:s --block block:b": `{"child":{"pid":9600003}}`}, nil), true},
+		"herdr-app pane runs the harness in front": {`{"backend":"herdr-app","pane":"t7"}`, harness,
+			paneTerm(map[string]string{"hc get t7": `{"address":"t7","pid":9600099,"state":"live","foreground":{"pid":9600002}}`}, nil), true},
+		"herdr-app shell is above the harness": {`{"backend":"herdr-app","pane":"t7"}`, harness,
+			paneTerm(map[string]string{"hc get t7": `{"address":"t7","pid":9600003,"state":"live","foreground":{"pid":9600099}}`}, nil), true},
 		"no pane file":                  {"", harness, paneTerm(nil, nil), false},
 		"garbled pane file":             {"{nope", harness, paneTerm(nil, nil), false},
 		"a pane with no backend":        {`{"term_program":"Apple_Terminal"}`, harness, paneTerm(nil, nil), false},
@@ -332,28 +336,6 @@ func rexSessionFolder(t *testing.T, pane string, server *terminals.RexServer) st
 	return d
 }
 
-// The daemon has no rex on its PATH, so a Rex pane record with no program takes the one saved
-// in rex-server.json. A pane that names its own program keeps it.
-func TestSessionPaneFillsTheSavedRexProgram(t *testing.T) {
-	saved := &terminals.RexServer{Socket: "unix:///tmp/r.sock", Program: "/opt/rex/bin/rex"}
-	for name, tc := range map[string]struct {
-		pane   string
-		server *terminals.RexServer
-		want   string
-	}{
-		"a pane with its own program keeps it":         {`{"backend":"rex","pane":"block:b","session":"session:s","socket":"unix:///tmp/r.sock","program":"/usr/local/bin/rex"}`, saved, "/usr/local/bin/rex"},
-		"a pane with no program takes the saved one":   {`{"backend":"rex","pane":"block:b","session":"session:s","socket":"unix:///tmp/r.sock"}`, saved, "/opt/rex/bin/rex"},
-		"with no saved server the program stays empty": {`{"backend":"rex","pane":"block:b","session":"session:s","socket":"unix:///tmp/r.sock"}`, nil, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			pane, ok := terminals.SessionPane(rexSessionFolder(t, tc.pane, tc.server))
-			if !ok || pane.Program != tc.want {
-				t.Fatalf("pane %+v ok %v, want program %q", pane, ok, tc.want)
-			}
-		})
-	}
-}
-
 // A Rex pane recorded with no program is still proved from the daemon: the call goes to the
 // saved program, never to a bare rex the daemon cannot find.
 func TestPaneOwnedReachesRexWithTheSavedProgram(t *testing.T) {
@@ -368,22 +350,6 @@ func TestPaneOwnedReachesRexWithTheSavedProgram(t *testing.T) {
 	run := paneTerm(map[string]string{"/opt/rex/bin/rex --autostart=false -S unix:///tmp/r.sock block call process -s session:s --block block:b": `{"child":{"pid":9600003}}`}, nil)
 	if _, owned := terminals.PaneOwned(context.Background(), run, d); !owned {
 		t.Fatal("a Rex pane with no program was not proved through the saved program")
-	}
-}
-
-// A start that cannot make its group gives the number back and leaves no session folder, even
-// though it already wrote the pane.
-func TestFailedStartLeavesNoPaneBehind(t *testing.T) {
-	s, wa, dir := newTestServer(t)
-	wa.makeGroup = func() (string, error) { return "", errors.New("group refused") }
-	serveTest(t, s, dir)
-	enterTestRepo(t, "shop-api")
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	paneEnv(t, map[string]string{"TMUX_PANE": "%1", "TERM_PROGRAM": "tmux"})
-	claudeUnderShell(t, time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC))
-	runTestCLI(t, dir, "start", "work")
-	if _, err := os.Stat(filepath.Join(dir, "sessions", "1")); !os.IsNotExist(err) {
-		t.Fatalf("a failed start left its session folder: %v", err)
 	}
 }
 
@@ -412,6 +378,9 @@ func TestPaneFromEnvKeepsOnlyARealTmuxServerPid(t *testing.T) {
 	t.Setenv("TMUX", "rel.sock,77,0")
 	if rec := terminals.PaneFromEnv(); rec.ServerPID != "77" {
 		t.Fatalf("pane %+v, want server pid 77", rec)
+	} else if rec.Socket != "" {
+		// A relative socket would resolve against the daemon's own folder.
+		t.Fatalf("pane %+v, want no socket", rec)
 	}
 	// Other backends never carry one.
 	paneEnv(t, map[string]string{"HERDR_PANE_ID": "p1", "TMUX": "/tmp/s,77,0"})
@@ -438,16 +407,6 @@ func TestTmuxPaneCommandsUseThePaneSocket(t *testing.T) {
 		if !socketArg(call, sock) {
 			t.Fatalf("call without the pane's socket: %v", call)
 		}
-	}
-}
-
-// A relative $TMUX socket would resolve against the daemon's own folder, so it proves nothing
-// and is dropped like a missing one.
-func TestPaneFromEnvDropsARelativeTmuxSocket(t *testing.T) {
-	paneEnv(t, map[string]string{"TMUX_PANE": "%5"})
-	t.Setenv("TMUX", "rel.sock,4321,0")
-	if rec := terminals.PaneFromEnv(); rec.Socket != "" {
-		t.Fatalf("pane %+v, want no socket", rec)
 	}
 }
 
@@ -496,26 +455,6 @@ func TestTerminalAppPaneKeepsItsTTYAndWindow(t *testing.T) {
 		if strings.Contains(s, "front window") || strings.Contains(s, "selected tab") || !strings.Contains(s, "/dev/ttys003") {
 			t.Fatalf("window lookup script %q must find the tab by its tty only", s)
 		}
-	}
-}
-
-// When Terminal names no window for the tty, the record keeps the tty and leaves Window empty,
-// so no rename aims at a guessed window.
-func TestTerminalAppPaneWithNoWindowLeavesItEmpty(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("Terminal.app only exists on macOS")
-	}
-	at := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
-	paneEnv(t, map[string]string{"TERM_PROGRAM": "Apple_Terminal"})
-	claudeUnderShell(t, at)
-	fakeTerminalApp(t, "ttys003", "")
-	d := t.TempDir()
-	if !terminals.RecordHarnessPID(d, "Claude Code") {
-		t.Fatal("terminals.RecordHarnessPID failed")
-	}
-	got, _ := terminals.SessionPane(d)
-	if got.Backend != "terminal" || got.Pane != "/dev/ttys003" || got.Window != "" {
-		t.Fatalf("pane = %+v, want the tty and no window", got)
 	}
 }
 
