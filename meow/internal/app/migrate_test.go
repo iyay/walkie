@@ -1048,7 +1048,8 @@ func TestACutRestoreIsFinishedBeforeANewStateFolder(t *testing.T) {
 	var shown strings.Builder
 	seams := upkeep.MigrationSeams{Now: time.Now, FreeSpace: func(string) (int64, error) { return 1 << 30, nil }, DaemonRunning: func(string) bool { return false }}
 	// Recover stops after this step, since the folder holds no record. Only the step counts here.
-	upkeep.RecoverWith(upkeep.RecoverOptions{Dir: dir}, seams, &clienv.Env{Dir: dir, Err: &shown})
+	// Walkie's own folder is another one here, so only the named folder can be finished.
+	upkeep.RecoverWith(upkeep.RecoverOptions{Dir: dir}, seams, &clienv.Env{Dir: t.TempDir(), Err: &shown})
 	if data, _ := os.ReadFile(filepath.Join(dir, "self")); string(data) != "from the backup\n" || !strings.Contains(shown.String(), "cut short") {
 		t.Fatalf("recover did not finish the cut restore: state holds %q, said %q", data, shown.String())
 	}

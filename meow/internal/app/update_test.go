@@ -638,16 +638,27 @@ func TestRefusedOrFailedUpdateRemovesNoVersion(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
-		{name: "state write fails", opts: func(t *testing.T) upkeep.UpdateOptions {
+		{noSwitch: true, name: "unreadable record", opts: func(t *testing.T) upkeep.UpdateOptions {
 			return upkeep.UpdateOptions{Bundle: updateBundle(t, "0.1.4", releases.CurrentTarget())}
 		}, running: stopped,
 			breakIt: func(t *testing.T, c *cli, home, dir string) {
-				// A folder where the state file belongs makes the final rename fail.
+				// A folder where the state file belongs makes the record unreadable, so the
+				// update is refused before anything is staged or switched.
 				path := releases.UpdateStatePath(home)
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "state write fails", opts: func(t *testing.T) upkeep.UpdateOptions {
+			return upkeep.UpdateOptions{Bundle: updateBundle(t, "0.1.4", releases.CurrentTarget())}
+		}, running: stopped,
+			breakIt: func(t *testing.T, c *cli, home, dir string) {
+				// The record stays readable, so the update reaches its switch. A folder where
+				// the temp record goes makes only the write of the new record fail.
+				if err := os.MkdirAll(releases.UpdateStatePath(home)+".tmp", 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}},
