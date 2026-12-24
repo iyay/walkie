@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,10 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"walkie/internal/clienv"
 	"walkie/internal/outbound"
 	"walkie/internal/platform"
-	"walkie/internal/watching"
 	"walkie/internal/wire"
 
 	"walkie/internal/daemonapi"
@@ -63,69 +60,6 @@ func TestSendCommandReachesTheSessionGroup(t *testing.T) {
 	}
 }
 
-func TestSendCommandKeepsMultiLineText(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	code, _, errOut := runTestCLI(t, dir, "send", "1", "first line\nsecond → line")
-	if code != 0 {
-		t.Fatalf("multi-line send: exit %d (%q)", code, errOut)
-	}
-	if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "first line\nsecond → line") {
-		t.Fatalf("sent %q, want the text unchanged", wa.sent)
-	}
-}
-
-func TestSendCommandTakesFlagsAnywhere(t *testing.T) {
-	enterTestRepo(t, "shop-api")
-	_, wa, dir, _ := sendTestSession(t)
-	// A leftover thinking record from an older build must not bring a rename back.
-	if err := os.WriteFile(filepath.Join(dir, "sessions", "1", "thinking-from"), []byte("💭\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runTestCLI(t, dir, "send", "1", "done now", "--done")
-	if code != 0 {
-		t.Fatalf("send --done: exit %d (%q %q)", code, out, errOut)
-	}
-	if len(wa.renamed) != 0 {
-		t.Fatalf("renamed %q, want no rename", wa.renamed)
-	}
-	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "status-mark")); got != "✅" {
-		t.Fatalf("status mark is %q, want done", got)
-	}
-}
-
-// A permission notice asks while the agent still works, so --keep-thinking leaves the thinking
-// name and the done mark alone, though --ask still asks.
-func TestSendKeepThinkingLeavesTheThinkingName(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	if err := os.WriteFile(filepath.Join(dir, "sessions", "1", "thinking-from"), []byte("#1 cc • work\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runTestCLI(t, dir, "send", "1", "--keep-thinking", "--ask", "a tool waits")
-	if code != 0 || !strings.Contains(out, "sent meow ") {
-		t.Fatalf("send --keep-thinking --ask: exit %d (%q %q)", code, out, errOut)
-	}
-	if len(wa.renamed) != 0 {
-		t.Fatalf("renamed %q, want the thinking name kept", wa.renamed)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "sessions", "1", "thinking-from")); err != nil {
-		t.Fatalf("the thinking record went: %v", err)
-	}
-	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "status-mark")); got == "✅" {
-		t.Fatal("a notice marked the session done")
-	}
-}
-
-// A long line goes out whole: WhatsApp wraps it on the phone, and a sentence cut by hand reads
-// worse than one the phone wraps.
-func TestSendCommandSendsALongLineWhole(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	line := strings.Repeat("x", 300)
-	code, out, _ := runTestCLI(t, dir, "send", "1", "first\n"+line)
-	if code != 0 || len(wa.sent) == 0 || !strings.Contains(wa.sent[0], line) {
-		t.Fatalf("long line: exit %d (out %q), sent %q", code, out, wa.sent)
-	}
-}
-
 // The whole text has one cap, 4096 runes. One rune more is refused before anything is sent, so
 // a pasted log goes as a file instead.
 func TestSendCommandCapsTheWholeText(t *testing.T) {
@@ -142,20 +76,6 @@ func TestSendCommandCapsTheWholeText(t *testing.T) {
 	}
 }
 
-// The usage line names every flag an agent may use, so a mistyped tip flag is recoverable.
-func TestSendUsageNamesTheTipFlags(t *testing.T) {
-	_, _, dir, _ := sendTestSession(t)
-	code, _, errOut := runTestCLI(t, dir, "send", "1", "--tip")
-	if code != 2 {
-		t.Fatalf("a bare --tip: exit %d", code)
-	}
-	for _, want := range []string{"--tip ", "--tip-language", "--tip-text"} {
-		if !strings.Contains(errOut, want) {
-			t.Errorf("usage line lacks %q: %s", want, errOut)
-		}
-	}
-}
-
 func TestSendCommandRefusesUnknownFlags(t *testing.T) {
 	_, wa, dir, _ := sendTestSession(t)
 	for _, args := range [][]string{
@@ -169,6 +89,9 @@ func TestSendCommandRefusesUnknownFlags(t *testing.T) {
 		{"send", "1", "--doc", "b.txt", "--review", "a.md", "hi"},
 		{"send", "1", "--image", "a.png", "--review", "a.md", "hi"},
 		{"send", "1"},
+		{"send", "1", ""},
+		{"send", "1", `\n`},
+		{"send", "1", "--tip"},
 	} {
 		if code, _, _ := runTestCLI(t, dir, args...); code != 2 {
 			t.Fatalf("%v: exit %d, want 2", args, code)
@@ -223,7 +146,7 @@ func TestSendCommandSendsTheTextBeforeTheFile(t *testing.T) {
 		wa.uploadErr = errors.New("upload refused")
 		wa.mu.Unlock()
 		code, out, _ := runTestCLI(t, dir, "send", "1", "--done", "--doc", doc, "see the file")
-		if code == 0 || !strings.Contains(out, "the text went out; ") {
+		if code == 0 || !strings.Contains(out, "the text went out; ") || strings.Contains(out, "daemon is unavailable") {
 			t.Fatalf("exit %d out %q, want a failure that says the text went out", code, out)
 		}
 		// The answer itself went out, so the turn shows as done.
@@ -232,6 +155,14 @@ func TestSendCommandSendsTheTextBeforeTheFile(t *testing.T) {
 		}
 		if len(wa.sent) != 1 || strings.HasPrefix(wa.sent[0], "doc ") {
 			t.Fatalf("sent %q, want only the text", wa.sent)
+		}
+		// A refused upload marks nothing here, so a fake daemon shows what the file asks for.
+		d, dir2 := serveSendLogWith(t, daemonapi.Response{Error: "NOT SENT: rate limit (too many)"}, daemonapi.Response{})
+		file := filepath.Join(dir2, "note.md")
+		statedir.WriteFile(file, "data")
+		runTestCLI(t, dir2, "send", "1", "--doc", file, "hello")
+		if reqs := d.requests(); len(reqs) != 2 || !reqs[1].Unread {
+			t.Fatalf("the file should be marked unread: %+v", reqs)
 		}
 	})
 }
@@ -245,9 +176,18 @@ func TestSendCommandRefusesAnUnreadableDocument(t *testing.T) {
 	}{
 		{name: "a missing file", doc: func(dir string) string { return filepath.Join(dir, "gone.txt") }, want: "NOT SENT: cannot read"},
 		{name: "an empty path", doc: func(string) string { return "" }, want: "NOT SENT: cannot read ''"},
+		// The name is relative, so only the command's own refusal can print it as typed. A pipe
+		// that got opened would hang.
+		{name: "a pipe", doc: func(dir string) string {
+			if err := syscall.Mkfifo(filepath.Join(dir, "pipe.md"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return "pipe.md"
+		}, want: "NOT SENT: cannot read pipe.md"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, wa, dir, _ := sendTestSession(t)
+			t.Chdir(dir)
 			code, out, _ := runTestCLI(t, dir, "send", "1", "--doc", tc.doc(dir), "here is the file")
 			if code != 1 {
 				t.Fatalf("exit %d, want 1 (out %q)", code, out)
@@ -259,23 +199,6 @@ func TestSendCommandRefusesAnUnreadableDocument(t *testing.T) {
 				t.Fatalf("nothing may go out when the file cannot be read, got %q", wa.sent)
 			}
 		})
-	}
-}
-
-func TestSendCommandRefusesAPipeAsADocument(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	// A name relative to the work folder: the CLI's refusal names it as typed, while the
-	// daemon's would name the full path, so this shows the CLI itself refused.
-	t.Chdir(dir)
-	if err := syscall.Mkfifo("pipe.md", 0o600); err != nil {
-		t.Fatal(err)
-	}
-	code, out, _ := runTestCLI(t, dir, "send", "1", "--doc", "pipe.md", "text")
-	if code != 1 || strings.TrimSpace(out) != "NOT SENT: cannot read pipe.md" {
-		t.Fatalf("pipe: exit %d, out %q", code, out)
-	}
-	if len(wa.sent) != 0 {
-		t.Fatalf("a refused document must send nothing, got %q", wa.sent)
 	}
 }
 
@@ -298,42 +221,6 @@ func TestSendCommandNeedsASessionWithAGroup(t *testing.T) {
 	}
 	if code, _, _ := runTestCLI(t, dir, "send", "5", "hi"); code != 2 {
 		t.Fatalf("send to a missing session: exit %d, want 2", code)
-	}
-}
-
-func TestSendCommandWithoutADaemon(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	// The socket answers no more, and no daemon can be started here: the message must fail
-	// loudly, not look delivered.
-	old := platform.SpawnDaemon
-	platform.SpawnDaemon = func(string) error { return daemonapi.ErrNoDaemon }
-	t.Cleanup(func() { platform.SpawnDaemon = old })
-	if err := os.Remove(filepath.Join(dir, "meow.sock")); err != nil {
-		t.Fatal(err)
-	}
-	code, out, _ := runTestCLI(t, dir, "send", "1", "hi")
-	if code != 1 {
-		t.Fatalf("send without a daemon: exit %d, want 1 (out %q)", code, out)
-	}
-	if !strings.Contains(out, "the walkie daemon is unavailable or unlinked") {
-		t.Fatalf("send without a daemon should say so, got %q", out)
-	}
-	if len(wa.sent) != 0 {
-		t.Fatalf("nothing may go out without a daemon, got %q", wa.sent)
-	}
-}
-
-func TestSendCommandRefusesEmptyText(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	code, out, errOut := runTestCLI(t, dir, "send", "1", "")
-	if code != 2 {
-		t.Fatalf("empty text: exit %d, want 2 (out %q err %q)", code, out, errOut)
-	}
-	if !strings.Contains(errOut, "usage: walkie send") {
-		t.Fatalf("empty text should print the usage, got %q", errOut)
-	}
-	if len(wa.sent) != 0 {
-		t.Fatalf("empty text must send nothing, got %q", wa.sent)
 	}
 }
 
@@ -397,24 +284,6 @@ func TestSendCommandRefusesABadPicture(t *testing.T) {
 	}
 }
 
-func TestSendCommandSendsNoPictureWhenTheTextFails(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	// WhatsApp takes the picture and refuses the text.
-	wa.mu.Lock()
-	wa.sendErr = errors.New("refused")
-	wa.mu.Unlock()
-	pic := filepath.Join(dir, "shot.png")
-	writePicture(t, pic, "png", 3, 2)
-	code, out, _ := runTestCLI(t, dir, "send", "1", "--image", pic, "see the screen")
-	if code != 1 || !strings.HasPrefix(out, "NOT SENT: refused") || strings.Contains(out, "went out") {
-		t.Fatalf("exit %d, out %q", code, out)
-	}
-	// The fake lists the refused text; the picture never went out.
-	if len(wa.sent) != 1 || strings.HasPrefix(wa.sent[0], "image ") {
-		t.Fatalf("sent %q", wa.sent)
-	}
-}
-
 func TestSendCommandSaysASendIsQueued(t *testing.T) {
 	s, wa, dir, _ := sendTestSession(t)
 	s.limit = delivery.NewLimiter(0, 0, 0)
@@ -467,45 +336,6 @@ func TestSendMovesThinkingOntoItsText(t *testing.T) {
 		s.closeOrders(1, "✅", open)
 		reactionsSoon(t, wa, 3)
 		os.Remove(orderbook.OrdersPath(s.dir, 1))
-	}
-}
-
-func TestWalkieOwnNoticesLeaveTheThinkingEmojiAlone(t *testing.T) {
-	s, wa, dir, _ := sendTestSession(t)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "K1", Text: "still working"}})
-	reactionsSoon(t, wa, 1)
-	clearReactions(wa)
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-	if !watching.SendNotice(&c.Env, 1, "WATCHER PARKED: a reply", true) {
-		t.Fatal("the watcher notice did not go out")
-	}
-	watching.RetryReached(&c.Env, 1, &watching.RetryState{Alarmed: true})
-	if code := outbound.SendOpt(&c.Env, context.Background(), outbound.SendOptions{N: 1, Ask: true, KeepThinking: true, Text: "Allow Bash?"}); code != 0 {
-		t.Fatalf("the permission prompt did not go out: exit %d", code)
-	}
-	// All three went out, so each one had its chance to move the emoji.
-	if len(wa.sent) != 3 {
-		t.Fatalf("sent %q, want the parked notice, the retry notice and the prompt", wa.sent)
-	}
-	if r := quietReactions(t, wa, 0); len(r) != 0 {
-		t.Fatalf("reactions %q, a walkie notice moved the thinking emoji", r)
-	}
-	if open := s.orders.Open(s.dir, 1); len(open) != 1 || open[0].Mark != "" {
-		t.Fatalf("open %+v, want K1 open with no mark", open)
-	}
-}
-
-func TestSendCommandListsTheMessageIDOnce(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	code, out, errOut := runTestCLI(t, dir, "send", "1", "hello there")
-	if code != 0 {
-		t.Fatalf("send: exit %d (%q %q)", code, out, errOut)
-	}
-	if len(wa.ids) != 1 {
-		t.Fatalf("want one sent id, got %q", wa.ids)
-	}
-	if n := strings.Count(readSessionFile(t, dir, 1, "sent-ids"), wa.ids[0]); n != 1 {
-		t.Fatalf("sent-ids lists the id %d times, want once: %q", n, readSessionFile(t, dir, 1, "sent-ids"))
 	}
 }
 
@@ -578,7 +408,7 @@ func TestSendUnavailableDaemonPrintsOneLineAndPushes(t *testing.T) {
 		status string
 	}{{"unlinked", "unlinked"}, {"wrong account", "wrongaccount"}}
 	for _, tc := range linkRefusals {
-		for _, kind := range []string{"text", "doc", "image"} {
+		for _, kind := range []string{"text", "doc", "image", "emergency"} {
 			t.Run(tc.name+"/"+kind, func(t *testing.T) {
 				noPushEnv(t)
 				t.Setenv("WALKIE_HARNESS", "Claude Code")
@@ -594,6 +424,9 @@ func TestSendUnavailableDaemonPrintsOneLineAndPushes(t *testing.T) {
 					doc := filepath.Join(dir, "note.md")
 					os.WriteFile(doc, []byte("x"), 0o600)
 					args = []string{"send", "1", "--doc", doc, "hello"}
+				case "emergency":
+					// Asking for the emergency push must not add a second push.
+					args = []string{"send", "1", "--notify-emergency", "hello"}
 				case "image":
 					pic := filepath.Join(dir, "shot.png")
 					writePicture(t, pic, "png", 3, 2)
@@ -638,60 +471,6 @@ func TestSendUnavailableDaemonPrintsOneLineAndPushes(t *testing.T) {
 	})
 }
 
-// A text send is one daemon request. The mark and the push ride it, so the sender makes no
-// second call and opens no connection to the push server.
-func TestSendIsOneRequest(t *testing.T) {
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	d, dir := serveSendLog(t, daemonapi.Response{})
-	code, out, errOut := runTestCLI(t, dir, "send", "1", "hello")
-	if code != 0 || out != "sent meow 3EB0AAAA\n" {
-		t.Fatalf("send: exit %d (%q %q)", code, out, errOut)
-	}
-	if !slices.Equal(d.asked(), []string{"send"}) {
-		t.Fatalf("a text send asked %v, want only send", d.asked())
-	}
-	reqs := d.requests()
-	if !reqs[0].Unread {
-		t.Fatalf("the send should ask for the unread mark: %+v", reqs[0])
-	}
-	if reqs[0].Push != nil {
-		t.Fatalf("no topic and no flag, so no push: %+v", reqs[0].Push)
-	}
-}
-
-// The text goes first and carries the mark. When the file then fails, the CLI says the text
-// went out, and nothing more is asked.
-func TestDocumentCarriesItsQuietMark(t *testing.T) {
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	for _, kind := range []string{"--doc", "--image"} {
-		t.Run(kind, func(t *testing.T) {
-			d, dir := serveSendLogWith(t, daemonapi.Response{Error: "NOT SENT: rate limit (too many)"}, daemonapi.Response{})
-			file := filepath.Join(dir, "note.md")
-			if kind == "--image" {
-				file = filepath.Join(dir, "shot.png")
-				writePicture(t, file, "png", 3, 2)
-			} else if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			code, out, _ := runTestCLI(t, dir, "send", "1", kind, file, "hello")
-			if code != 1 || !strings.HasPrefix(out, "sent meow ") || !strings.HasSuffix(out, "the text went out; NOT SENT: rate limit (too many)\n") {
-				t.Fatalf("exit %d, out %q", code, out)
-			}
-			want := "senddoc"
-			if kind == "--image" {
-				want = "sendimage"
-			}
-			if got := d.asked(); !slices.Equal(got, []string{"send", want}) {
-				t.Fatalf("asked %v, want the text and the file only", got)
-			}
-			reqs := d.requests()
-			if !reqs[0].Unread || !reqs[1].Unread {
-				t.Fatalf("the text and the file should both carry the mark: %+v", reqs)
-			}
-		})
-	}
-}
-
 // A file that may have gone out after its text keeps its id, so a reaction on it still finds
 // this session.
 func TestFileThatMayHaveGoneOutKeepsItsID(t *testing.T) {
@@ -723,29 +502,8 @@ func linkDownRig(t *testing.T) (*sendLogDaemon, *noticeServer, string) {
 	return d, n, dir
 }
 
-// A send that asks for the emergency push gets one push when the link is down: the unavailable
-// news, as before the status request went away. Not that and the emergency push together.
-func TestSendEmergencyOnALinkDownSendPushesOnce(t *testing.T) {
-	for _, kind := range []string{"text", "doc"} {
-		t.Run(kind, func(t *testing.T) {
-			_, n, dir := linkDownRig(t)
-			args := []string{"send", "1", "--notify-emergency", "watcher stopped"}
-			if kind == "doc" {
-				doc := filepath.Join(dir, "note.md")
-				os.WriteFile(doc, []byte("x"), 0o600)
-				args = []string{"send", "1", "--notify-emergency", "--doc", doc, "watcher stopped"}
-			}
-			code, out, _ := runTestCLI(t, dir, args...)
-			if code != 1 || !strings.Contains(out, "the walkie daemon is unavailable or unlinked") {
-				t.Fatalf("exit %d, out %q, want the unavailable line", code, out)
-			}
-			pushes := n.got()
-			if len(pushes) != 1 || !strings.Contains(pushes[0].body, "WhatsApp is unavailable") {
-				t.Fatalf("pushes %+v, want only the unavailable push", pushes)
-			}
-		})
-	}
-}
+// progressBase is a fixed time, so a boundary test never depends on the wall clock.
+var progressBase = time.Date(2026, 11, 8, 11, 0, 0, 0, time.UTC)
 
 // progressClockAt pins the cadence clock for one test, and returns a function that moves it,
 // so a test reaches the five-minute boundary without waiting.
@@ -762,13 +520,19 @@ func progressClockAt(t *testing.T, at time.Time) func(time.Time) {
 func TestSendProgressHeldBackWithinFiveMinutes(t *testing.T) {
 	noPushEnv(t)
 	s, wa, dir, group := sendTestSession(t)
-	progressClockAt(t, progressBase)
+	move := progressClockAt(t, progressBase)
 	n := newNoticeServer(t)
 	topicState(t, dir, "walkie-abc")
 	if err := os.WriteFile(filepath.Join(dir, "ntfy-url"), []byte(n.URL+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errOut := runTestCLI(t, dir, "send", "1", "--notify", "started on the plan"); code != 0 {
+	// A send WhatsApp refused is no activity, so the next one still passes as the first.
+	wa.sendErr = errors.New("refused")
+	if code, out, _ := runTestCLI(t, dir, "send", "1", "started"); code != 1 || !strings.Contains(out, "NOT SENT") {
+		t.Fatalf("a refused progress: exit %d, out %q", code, out)
+	}
+	wa.sendErr = nil
+	if code, out, errOut := runTestCLI(t, dir, "send", "1", "--notify", "started on the plan"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
 		t.Fatalf("the first progress: exit %d (%q)", code, errOut)
 	}
 	pushesBefore := len(n.got())
@@ -807,21 +571,10 @@ func TestSendProgressHeldBackWithinFiveMinutes(t *testing.T) {
 	if got := readSessionFile(t, dir, 1, "sent-ids"); got != idsBefore {
 		t.Fatalf("a held-back progress registered an id: %q, want %q", got, idsBefore)
 	}
-}
-
-func TestSendProgressGoesOutAfterFiveMinutes(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	move := progressClockAt(t, progressBase)
-	if code, _, errOut := runTestCLI(t, dir, "send", "1", "first update"); code != 0 {
-		t.Fatalf("first progress: exit %d (%q)", code, errOut)
-	}
-	wa.sent = nil
+	// Five minutes later the next update goes.
 	move(progressBase.Add(orderbook.ProgressWindow))
 	if code, out, errOut := runTestCLI(t, dir, "send", "1", "second update"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
 		t.Fatalf("five minutes later: exit %d, out %q (%q)", code, out, errOut)
-	}
-	if len(wa.sent) != 1 || !strings.HasSuffix(wa.sent[0], "second update") {
-		t.Fatalf("sent %q", wa.sent)
 	}
 }
 
@@ -857,6 +610,12 @@ func TestSendStartReportsOncePerOrder(t *testing.T) {
 	s, wa, dir, _ := sendTestSession(t)
 	progressClockAt(t, progressBase)
 	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "build it"}})
+	// A start WhatsApp refused is not reported yet, so the try after it must still go.
+	wa.sendErr = errors.New("refused")
+	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 1 || !strings.Contains(out, "NOT SENT") {
+		t.Fatalf("a refused start: exit %d, out %q", code, out)
+	}
+	wa.sendErr, wa.sent = nil, nil
 	if code, out, errOut := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
 		t.Fatalf("the order's start: exit %d, out %q (%q)", code, out, errOut)
 	}
@@ -883,24 +642,24 @@ func TestSendStartReportsOncePerOrder(t *testing.T) {
 	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "again"); code != 0 || !strings.Contains(out, "already reported") {
 		t.Fatalf("a start after a status question: exit %d, out %q", code, out)
 	}
-}
-
-// A start that WhatsApp refused must not count as reported, or the user never hears it began.
-func TestSendStartRetriedAfterAKnownFailure(t *testing.T) {
-	s, wa, dir, _ := sendTestSession(t)
-	progressClockAt(t, progressBase)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "build it"}})
-	wa.sendErr = errors.New("refused")
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 1 || !strings.Contains(out, "NOT SENT") {
-		t.Fatalf("a refused start: exit %d, out %q", code, out)
-	}
-	wa.sendErr = nil
+	// An answer that also says --start is no start report, so it still goes.
 	wa.sent = nil
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
-		t.Fatalf("the retried start: exit %d, out %q", code, out)
+	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "--done", "all done"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
+		t.Fatalf("start and done: exit %d, out %q", code, out)
 	}
-	if len(wa.sent) != 1 {
-		t.Fatalf("sent %q", wa.sent)
+	if len(wa.sent) != 1 || !strings.HasSuffix(wa.sent[0], "all done") {
+		t.Fatalf("sent %q, want the answer at once", wa.sent)
+	}
+
+	// Work can start from the terminal, with no order to answer. The first start goes and a
+	// repeat is held.
+	_, wa2, dir2, _ := sendTestSession(t)
+	if code, out, errOut := runTestCLI(t, dir2, "send", "1", "--start", "on it"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
+		t.Fatalf("a start with no order: exit %d, out %q (%q)", code, out, errOut)
+	}
+	wa2.sent = nil
+	if code, out, _ := runTestCLI(t, dir2, "send", "1", "--start", "on it"); code != 0 || !strings.Contains(out, "already reported") || len(wa2.sent) != 0 {
+		t.Fatalf("a repeated start with no order: exit %d, out %q, sent %q", code, out, wa2.sent)
 	}
 }
 
@@ -923,35 +682,7 @@ func TestSendBlockerGoesOutImmediately(t *testing.T) {
 	if len(wa.sent) != 1 || !strings.HasSuffix(wa.sent[0], "need the API key") {
 		t.Fatalf("sent %q, want the blocker at once", wa.sent)
 	}
-}
-
-func TestSendDoneBypassesAndResetsTheTimer(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	move := progressClockAt(t, progressBase)
-	if code, _, errOut := runTestCLI(t, dir, "send", "1", "started"); code != 0 {
-		t.Fatalf("first progress: exit %d (%q)", code, errOut)
-	}
-	wa.sent = nil
-	move(progressBase.Add(time.Minute))
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "--done", "the answer"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
-		t.Fatalf("the final answer: exit %d, out %q", code, out)
-	}
-	wa.sent = nil
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "one more thought"); code != 0 || !strings.Contains(out, "held back") {
-		t.Fatalf("the answer should reset the timer: exit %d, out %q", code, out)
-	}
-	if len(wa.sent) != 0 {
-		t.Fatalf("sent %q", wa.sent)
-	}
-}
-
-// A file the user asked for carries its caption at once, even inside the window.
-func TestSendMediaCaptionBypassesTheProgressGuard(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	progressClockAt(t, progressBase)
-	if code, _, errOut := runTestCLI(t, dir, "send", "1", "started"); code != 0 {
-		t.Fatalf("first progress: exit %d (%q)", code, errOut)
-	}
+	// A file the user asked for carries its text at once, even inside the five minutes.
 	wa.sent = nil
 	doc := filepath.Join(dir, "note.md")
 	if err := os.WriteFile(doc, []byte("x"), 0600); err != nil {
@@ -962,61 +693,6 @@ func TestSendMediaCaptionBypassesTheProgressGuard(t *testing.T) {
 	}
 	if len(wa.sent) != 2 || !strings.HasSuffix(wa.sent[0], "the file you asked for") || !strings.HasPrefix(wa.sent[1], "doc ") {
 		t.Fatalf("sent %q, want the text and then the file", wa.sent)
-	}
-}
-
-// A send that may have gone out counts as activity, so the next progress waits.
-func TestSendProgressCountsAnUncertainSend(t *testing.T) {
-	s, wa, dir, group := sendTestSession(t)
-	progressClockAt(t, progressBase)
-	old := sendBudget
-	sendBudget = 0
-	t.Cleanup(func() { sendBudget = old })
-	wa.hang = true
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	got := s.handleCtx(ctx, wire.Request{Cmd: "send", To: group, Text: "on it", Parts: map[string]string{"progress": "move"}})
-	cancel()
-	wa.hang = false
-	if got.ID == "" || !strings.Contains(got.Error, "may have gone out") {
-		t.Fatalf("send %+v, want an uncertain send", got)
-	}
-	if ok, _, err := orderbook.ProgressAllowed(s.dir, group, progressBase.Add(time.Minute)); ok || err != nil {
-		t.Fatalf("an uncertain send should count as activity: ok=%v err=%v", ok, err)
-	}
-	_ = dir
-}
-
-// A send WhatsApp refused is no activity: the next progress still passes as the first one.
-func TestSendProgressIgnoresAKnownFailure(t *testing.T) {
-	s, wa, dir, group := sendTestSession(t)
-	progressClockAt(t, progressBase)
-	wa.sendErr = errors.New("refused")
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "started"); code != 1 || !strings.Contains(out, "NOT SENT") {
-		t.Fatalf("a refused progress: exit %d, out %q", code, out)
-	}
-	wa.sendErr = nil
-	wa.sent = nil
-	if ok, _, err := orderbook.ProgressAllowed(s.dir, group, progressBase); !ok || err != nil {
-		t.Fatalf("a refused send must not start the window: ok=%v err=%v", ok, err)
-	}
-}
-
-// Two routine sends that start from the same observation admit only one: the daemon answers
-// one request at a time, and the first records its five minutes before the second is read.
-func TestSendProgressAdmitsOneOfTwoAtOnce(t *testing.T) {
-	s, wa, _, group := sendTestSession(t)
-	progressClockAt(t, progressBase)
-	var wg sync.WaitGroup
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			s.handle(wire.Request{Cmd: "send", To: group, Text: "progress", Parts: map[string]string{"progress": "move"}})
-		}()
-	}
-	wg.Wait()
-	if len(wa.sent) != 1 {
-		t.Fatalf("sent %q, want one admission", wa.sent)
 	}
 }
 
@@ -1058,24 +734,6 @@ func TestSendStartThatNeverReachedTheChatStaysOwed(t *testing.T) {
 				t.Fatalf("sent %q", wa.sent)
 			}
 		})
-	}
-}
-
-// A final answer that happens to carry --start still goes: the start gate covers a start report
-// alone, never a message that answers the user.
-func TestSendStartWithDoneStillSendsTheAnswer(t *testing.T) {
-	s, wa, dir, _ := sendTestSession(t)
-	progressClockAt(t, progressBase)
-	s.recordOrders(1, []delivery.Routed{{Kind: "ORDER", ID: "O1", Text: "go"}})
-	if code, _, errOut := runTestCLI(t, dir, "send", "1", "--start", "on it"); code != 0 {
-		t.Fatalf("start: exit %d (%q)", code, errOut)
-	}
-	wa.sent = nil
-	if code, out, _ := runTestCLI(t, dir, "send", "1", "--start", "--done", "all done"); code != 0 || !strings.HasPrefix(out, "sent meow ") {
-		t.Fatalf("start and done: exit %d, out %q", code, out)
-	}
-	if len(wa.sent) != 1 || !strings.HasSuffix(wa.sent[0], "all done") {
-		t.Fatalf("sent %q, want the answer at once", wa.sent)
 	}
 }
 

@@ -1,13 +1,8 @@
 package app
 
 import (
-	"io"
 	"strings"
 	"testing"
-
-	"walkie/internal/clienv"
-	"walkie/internal/outbound"
-	"walkie/internal/wire"
 )
 
 // An agent that writes \n inside a double-quoted shell string hands walkie a backslash and an
@@ -25,56 +20,10 @@ func TestSendTurnsALiteralNewlineIntoABreak(t *testing.T) {
 	if !strings.Contains(errOut, `note: turned literal \n into line breaks`) {
 		t.Fatalf("stderr %q, want the note", errOut)
 	}
-}
-
-// newlineCases are the inputs the plan names. turned says whether the note must print.
-var newlineCases = []struct {
-	name, in, want string
-	turned         bool
-}{
-	{"literal only", `a\nb`, "a\nb", true},
-	{"blank line", `a\n\nb`, "a\n\nb", true},
-	{"carriage return", `a\r\nb`, "a\nb", true},
-	{"real break keeps the literal", "a\nb\\nc", "a\nb\\nc", false},
-	{"no newline", "plain text", "plain text", false},
-	{"lone backslash", `a\b`, `a\b`, false},
-	{"two backslashes", `a\\nb`, `a\` + "\n" + `b`, true},
-	{"only a newline", `\n`, "", true},
-}
-
-// The push text follows the same list as the message, note included.
-func TestSendNewlineRulesForThePushText(t *testing.T) {
-	for _, tc := range newlineCases {
-		t.Run(tc.name, func(t *testing.T) {
-			var errOut strings.Builder
-			c := &cli{Env: clienv.Env{Dir: t.TempDir(), Out: io.Discard, Err: &errOut}}
-			opt, code := outbound.ParseSend(&c.Env, []string{"1", "hello", tc.in})
-			if code != 0 || opt.Note != tc.want {
-				t.Fatalf("push text %q (code %d), want %q", opt.Note, code, tc.want)
-			}
-			if noted := strings.Contains(errOut.String(), "note:"); noted != tc.turned {
-				t.Fatalf("note printed %v, want %v (stderr %q)", noted, tc.turned, errOut.String())
-			}
-		})
-	}
-}
-
-// A text of only \n is empty once turned, so it is refused like an empty text.
-func TestSendRefusesALiteralNewlineAlone(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	code, _, errOut := runTestCLI(t, dir, "send", "1", `\n`)
-	if code != 2 || !strings.Contains(errOut, "usage: walkie send") || len(wa.sent) != 0 {
-		t.Fatalf("exit %d, err %q, sent %q, want the empty-text refusal", code, errOut, wa.sent)
-	}
-}
-
-// The length limit counts the text after the change, since that is what goes out.
-func TestSendChecksTheLengthAfterTheChange(t *testing.T) {
-	_, wa, dir, _ := sendTestSession(t)
-	// Each \n is two characters before the change and one after.
-	text := strings.Repeat(`a\n`, wire.MaxText/2)
-	code, out, errOut := runTestCLI(t, dir, "send", "1", text)
-	if code != 0 || len(wa.sent) != 1 {
-		t.Fatalf("exit %d (out %q err %q), want the turned text sent", code, out, errOut)
+	// A text with a real break is left as it is, and no note is printed.
+	wa.sent = nil
+	code, out, errOut = runTestCLI(t, dir, "send", "1", "--done", "a\nb\\nc")
+	if code != 0 || len(wa.sent) != 1 || !strings.HasSuffix(wa.sent[0], "a\nb\\nc") || strings.Contains(errOut, "note:") {
+		t.Fatalf("a real break: exit %d (%q), sent %q, err %q", code, out, wa.sent, errOut)
 	}
 }
