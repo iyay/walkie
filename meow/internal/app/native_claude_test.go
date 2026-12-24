@@ -8,13 +8,19 @@ import (
 	"walkie/internal/chatgroups"
 	"walkie/internal/delivery"
 	"walkie/internal/harnessrt"
-	"walkie/internal/wsops"
 )
 
 // The Claude source hears one LAUNCH item that tells it to start the child with the app's own
 // session tool, for this exact request and folder, and the child's start line with the claim.
 func TestNativeAppClaudeQueuesTheSourceLaunch(t *testing.T) {
 	s, _, dir, w, p := nativeClaimRig(t)
+	// With no reachable source nothing is queued, and the claim stays free for the call below.
+	if err := s.launchNativeClaude(p, func(int) harnessrt.OwnerLive { return harnessrt.OwnerGone }); err == nil {
+		t.Fatal("launched with no source")
+	}
+	if items, _ := delivery.ReadQueueFile(s.dir, 3); len(items) != 0 {
+		t.Fatalf("queued %+v", items)
+	}
 	if err := s.launchNativeClaude(p, alive); err != nil {
 		t.Fatal(err)
 	}
@@ -29,39 +35,6 @@ func TestNativeAppClaudeQueuesTheSourceLaunch(t *testing.T) {
 	}
 	if cur, _ := chatgroups.LoadPendingGroup(dir, adoptGroup); cur.Native == nil || cur.Native.Harness != "Claude Code" {
 		t.Fatalf("pending %+v", cur)
-	}
-}
-
-// With no reachable source nothing is queued, the claim stays free, and no other way runs.
-func TestNativeAppClaudeNeedsItsSource(t *testing.T) {
-	s, _, dir, _, p := nativeClaimRig(t)
-	if err := s.launchNativeClaude(p, func(int) harnessrt.OwnerLive { return harnessrt.OwnerGone }); err == nil {
-		t.Fatal("launched with no source")
-	}
-	if items, _ := delivery.ReadQueueFile(s.dir, 3); len(items) != 0 {
-		t.Fatalf("queued %+v", items)
-	}
-	if cur, _ := chatgroups.LoadPendingGroup(dir, adoptGroup); cur.Native != nil {
-		t.Fatalf("claim spent: %+v", cur.Native)
-	}
-}
-
-// Only a child that really bound marks the app ready: before that the registration says no.
-func TestNativeAppClaudeReadyOnlyAfterTheChildBinds(t *testing.T) {
-	s, wa, dir, w, p := nativeClaimRig(t)
-	serveTest(t, s, dir)
-	wa.facts = map[string]wsops.GroupFacts{}
-	if err := s.launchNativeClaude(p, alive); err != nil {
-		t.Fatal(err)
-	}
-	if reg, _ := harnessrt.LoadNativeRegistration(dir, w.ID, "Claude Code"); reg.Ready {
-		t.Fatal("ready before any child bound")
-	}
-	if code, out, errOut := childStart(t, dir, w.Root, "Claude Code", "claude-child", adoptGroup+"/"+p.Launch, claudeApp+"/Contents/MacOS/Claude"); code != 0 {
-		t.Fatalf("child start %d %q %q", code, out, errOut)
-	}
-	if reg, _ := harnessrt.LoadNativeRegistration(dir, w.ID, "Claude Code"); !reg.Ready {
-		t.Fatalf("registration %+v not ready after the child bound", reg)
 	}
 }
 

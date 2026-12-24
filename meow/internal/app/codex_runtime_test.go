@@ -78,25 +78,6 @@ func TestCodexRuntimeWriterLiveness(t *testing.T) {
 	}
 }
 
-func TestCodexRuntimeStartBindsTheHome(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("CODEX_HOME", home)
-	dir := codexTestSession(t)
-	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "codex-home")); got != home {
-		t.Fatalf("codex-home %q, want %q", got, home)
-	}
-	b, ok := harnessrt.CodexBindingFor(&clienv.Env{Dir: dir}, 1)
-	if !ok || b.Thread != "thread-1" || b.Home != home {
-		t.Fatalf("binding %+v %v", b, ok)
-	}
-	// Another home in this shell later never changes the snapshot.
-	t.Setenv("CODEX_HOME", t.TempDir())
-	harnessrt.BackfillCodexHome(&clienv.Env{Dir: dir}, 1)
-	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "codex-home")); got != home {
-		t.Fatalf("codex-home changed to %q", got)
-	}
-}
-
 func TestCodexRuntimeBackfillOnlyForTheOwningThread(t *testing.T) {
 	home := t.TempDir()
 	dir := codexTestSession(t)
@@ -116,7 +97,9 @@ func TestCodexRuntimeBackfillOnlyForTheOwningThread(t *testing.T) {
 	}
 
 	// The owning thread's own shell may fill it in.
+	// A shell that also has another session id is still that thread's own shell.
 	t.Setenv("CODEX_THREAD_ID", "thread-1")
+	t.Setenv("CODEX_SESSION_ID", "session-root")
 	harnessrt.BackfillCodexHome(&c.Env, 1)
 	if b, ok := harnessrt.CodexBindingFor(&c.Env, 1); !ok || b.Home != home {
 		t.Fatalf("binding %+v %v after the owner's backfill", b, ok)
@@ -136,28 +119,16 @@ func TestCodexRuntimeAdapterUsesTheBoundHome(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// The watcher's own shell has another home; the queue call still uses the session's.
 	t.Setenv("CODEX_HOME", t.TempDir())
+	harnessrt.BackfillCodexHome(&clienv.Env{Dir: dir}, 1)
+	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "codex-home")); got != home {
+		t.Fatalf("codex-home changed to %q", got)
+	}
 	a := watching.AdapterFor(&clienv.Env{Dir: dir}, 1)
 	if _, err := a.Admit(context.Background(), delivery.Routed{N: 1, Kind: "ORDER", ID: "item-9"}, delivery.Record{Session: 1, Source: "item-9", HarnessID: "thread-1", Text: "x"}); err != nil {
 		t.Fatalf("admit: %v", err)
 	}
 	if data, _ := os.ReadFile(record); string(data) != home {
 		t.Fatalf("codex ran with CODEX_HOME %q, want %q", data, home)
-	}
-}
-
-func TestCodexRuntimeBackfillAcceptsTheThreadID(t *testing.T) {
-	// SKILL.md binds the session with $CODEX_THREAD_ID; a shell that also sets
-	// CODEX_SESSION_ID to something else is still that thread's own shell.
-	home := t.TempDir()
-	dir := codexTestSession(t)
-	os.Remove(filepath.Join(dir, "sessions", "1", "codex-home"))
-	t.Setenv("CODEX_HOME", home)
-	t.Setenv("CODEX_THREAD_ID", "thread-1")
-	t.Setenv("CODEX_SESSION_ID", "session-root")
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	harnessrt.BackfillCodexHome(&c.Env, 1)
-	if b, ok := harnessrt.CodexBindingFor(&c.Env, 1); !ok || b.Home != home {
-		t.Fatalf("binding %+v %v, want the home filled in", b, ok)
 	}
 }
 

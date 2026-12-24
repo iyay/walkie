@@ -147,8 +147,16 @@ func newCodexRig(t *testing.T) *codexRig {
 // opens that exact thread in the registered app and queues the child's start with the claim.
 func TestNativeAppCodexLaunchesAndHandsOff(t *testing.T) {
 	r := newCodexRig(t)
-	if err := r.s.launchNativeCodex(context.Background(), r.p, alive); err != nil {
+	// The claim is old when the launch begins. The child's grace counts from the queued start.
+	stale := time.Now().Add(-2 * time.Minute)
+	old, _ := chatgroups.LoadPendingGroup(r.dir, adoptGroup)
+	old.ClaimedAt = stale
+	chatgroups.SavePendingGroup(r.dir, old)
+	if err := r.s.launchNativeCodex(context.Background(), old, alive); err != nil {
 		t.Fatal(err)
+	}
+	if after, _ := chatgroups.LoadPendingGroup(r.dir, adoptGroup); !after.ClaimedAt.After(stale) {
+		t.Fatalf("claimed at %v, want the handoff time", after.ClaimedAt)
 	}
 	if got := strings.Join(r.server.methods(), ","); got != "initialize,initialized,thread/start,turn/start" {
 		t.Fatalf("methods %s", got)
@@ -216,21 +224,6 @@ func TestNativeAppCodexFailuresStayPending(t *testing.T) {
 				t.Fatalf("opened %v", r.opened)
 			}
 		})
-	}
-}
-
-// The Codex child's grace counts from the queued start, not from before the bootstrap.
-func TestNativeAppCodexHandoffStartsTheChildGrace(t *testing.T) {
-	r := newCodexRig(t)
-	stale := time.Now().Add(-2 * time.Minute)
-	cur, _ := chatgroups.LoadPendingGroup(r.dir, adoptGroup)
-	cur.ClaimedAt = stale
-	chatgroups.SavePendingGroup(r.dir, cur)
-	if err := r.s.launchNativeCodex(context.Background(), cur, alive); err != nil {
-		t.Fatal(err)
-	}
-	if after, _ := chatgroups.LoadPendingGroup(r.dir, adoptGroup); !after.ClaimedAt.After(stale) {
-		t.Fatalf("claimed at %v, want the handoff time", after.ClaimedAt)
 	}
 }
 

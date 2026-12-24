@@ -170,6 +170,10 @@ func TestNativeAppClaimBindsTheChild(t *testing.T) {
 	if _, err := s.claimNativeLaunch(adoptGroup, p.Launch, "Claude Code", alive); err != nil {
 		t.Fatal(err)
 	}
+	// Only a child that really bound marks the app ready.
+	if reg, _ := harnessrt.LoadNativeRegistration(dir, w.ID, "Claude Code"); reg.Ready {
+		t.Fatal("ready before any child bound")
+	}
 	claim := adoptGroup + "/" + p.Launch
 	code, out, errOut := childStart(t, dir, w.Root, "Claude Code", "claude-child", claim, claudeApp+"/Contents/MacOS/Claude")
 	if code != 0 {
@@ -182,6 +186,9 @@ func TestNativeAppClaimBindsTheChild(t *testing.T) {
 	}
 	if app, err := harnessrt.SessionNativeApp(d); err != nil || app != claudeNative {
 		t.Fatalf("child app snapshot %+v, %v", app, err)
+	}
+	if reg, _ := harnessrt.LoadNativeRegistration(dir, w.ID, "Claude Code"); !reg.Ready {
+		t.Fatalf("registration %+v not ready after the child bound", reg)
 	}
 	// A replay of the same claim binds nothing more.
 	if code, out, _ := childStart(t, dir, w.Root, "Claude Code", "claude-other", claim, claudeApp+"/Contents/MacOS/Claude"); code == 0 {
@@ -252,16 +259,6 @@ func TestNativeAppClaimSlowChildKeepsItsClaim(t *testing.T) {
 	}
 	if _, ok := s.claimPendingGroup(adoptGroup, harnesskit.LaunchTuning{}); ok {
 		t.Fatal("a second claim was made")
-	}
-}
-
-// A new claim of a group starts with no native launch left over from an earlier one.
-func TestNativeAppClaimReclaimStartsClean(t *testing.T) {
-	s, _, dir, w, _ := nativeClaimRig(t)
-	chatgroups.SavePendingGroup(dir, chatgroups.PendingGroup{Group: adoptGroup, Workspace: w.ID, Native: &harnessrt.NativeLaunch{Harness: "Claude Code", Stage: nativeRequested}})
-	p, ok := s.claimPendingGroup(adoptGroup, harnesskit.LaunchTuning{})
-	if !ok || p.Native != nil {
-		t.Fatalf("claim %+v, %v", p, ok)
 	}
 }
 

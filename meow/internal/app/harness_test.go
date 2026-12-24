@@ -130,10 +130,16 @@ func TestHarnessIdentityBindsTheSession(t *testing.T) {
 	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "harness-id")); got != "ses_abc" {
 		t.Fatalf("stored harness id is %q", got)
 	}
-	// pi names itself too, and keeps its own tag instead of falling back to AGENT.
-	if code, out, errOut := runTestCLI(t, dir, "start", "other", "--harness-id", "p-1", "--harness", "pi"); code != 0 {
+	// pi names itself too, and keeps its own tag instead of falling back to AGENT. Its id
+	// comes from its own variable.
+	t.Setenv("PI_SESSION_ID", "p-9")
+	if code, out, errOut := runTestCLI(t, dir, "start", "other", "--harness", "pi"); code != 0 {
 		t.Fatalf("start as pi: exit %d (%q %q)", code, out, errOut)
 	}
+	if got := strings.TrimSpace(readSessionFile(t, dir, 2, "harness-id")); got != "p-9" {
+		t.Fatalf("pi session id is %q, want the harness's own", got)
+	}
+	t.Setenv("PI_SESSION_ID", "")
 	if len(wa.madeNames) != 2 || wa.madeNames[1] != "#2 "+strings.TrimSpace(readSessionFile(t, dir, 2, "name")) {
 		t.Fatalf("group names %q, want the word and number of session 2", wa.madeNames)
 	}
@@ -250,19 +256,5 @@ func TestHarnessIdentityTrimsTheSpacesAroundAnID(t *testing.T) {
 				t.Fatalf("id %q, want held", got)
 			}
 		})
-	}
-}
-
-func TestHarnessIdentityPiKeepsItsSessionID(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	clearHarnessEnv(t)
-	t.Setenv("PI_SESSION_ID", "p-9")
-	// pi names itself, and its id comes from the harness's own variable like omp's does.
-	if code, out, errOut := runTestCLI(t, dir, "start", "work", "--harness", "pi"); code != 0 {
-		t.Fatalf("start as pi: exit %d (%q %q)", code, out, errOut)
-	}
-	if got := strings.TrimSpace(readSessionFile(t, dir, 1, "harness-id")); got != "p-9" {
-		t.Fatalf("pi session id is %q, want the harness's own", got)
 	}
 }

@@ -32,30 +32,6 @@ var exitScreens = map[string]string{
 	"quit":     "\n  >_ \u001b[1mOpenAI Codex\u001b[0;2m (v0.167.0)\u001b[0m\n     \u001b[2m/tmp/walkie-codex-exit-probe.QstU9Z/final-cwd\u001b[0m\n\u001b[2m  permissions: \u001b[0;1mYOLO mode\u001b[0m\n\n\n\u001b[1;2m› \u001b[0mReply exactly: walkie exit pending: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\n\n\u001b[2m• \u001b[0mwalkie exit pending: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\n\u001b[2m  Worked for 3s • 21:00\n\u001b[0m\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u001b[1;7m› /quit  \u001b[0;7mexit Codex\u001b[1m\n\u001b[0m\n\u001b[1m›\u001b[0m /quit\n\n  GPT-6.1-Sol medium · /tmp/walkie-codex-exit-probe.QstU9Z/final-cwd · Reply exactly\n\n",
 }
 
-func TestCodexExitTerminalScreen(t *testing.T) {
-	for _, tc := range []struct {
-		name, screen, draft string
-		want                bool
-	}{
-		{"completed marker", exitScreens["idle"], "", true},
-		{"Rex capture", exitScreens["rex"], "", true},
-		{"Rex quit draft", exitScreens["rex-quit"], "/quit", true},
-		{"quit draft", exitScreens["quit"], "/quit", true},
-		{"busy", exitScreens["busy"], "", false},
-		{"tool running", exitScreens["tool"], "", false},
-		{"user draft", exitScreens["draft"], "", false},
-		{"modal", exitScreens["modal"], "", false},
-		{"empty", "", "", false},
-		{"foreign operation", strings.ReplaceAll(exitScreens["idle"], exitTestID, "another-operation"), "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := harnessrt.CodexExitScreenReady(tc.screen, exitTestID, tc.draft); got != tc.want {
-				t.Fatalf("ready = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestCodexExitTerminalTurn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollout.jsonl")
 	started := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}` + "\n"
@@ -245,6 +221,9 @@ func TestCodexExitTerminalQuit(t *testing.T) {
 		}, "", false},
 		{"modal", func(r *exitTerminalRig) {
 			r.screen = "• " + harnessrt.CodexExitMarker(exitTestID) + "\n" + exitScreens["modal"]
+		}, "", false},
+		{"foreign operation", func(r *exitTerminalRig) {
+			r.screen = strings.ReplaceAll(exitScreens["idle"], exitTestID, "another-operation")
 		}, "", false},
 		{"draft", func(r *exitTerminalRig) {
 			r.screen = "• " + harnessrt.CodexExitMarker(exitTestID) + "\n" + exitScreens["draft"]

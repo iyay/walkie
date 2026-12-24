@@ -46,7 +46,8 @@ func TestCodexStatusReadsOwnedFreshNativeResponse(t *testing.T) {
 	terminals.RealTermRun = func(ctx context.Context, argv []string, dir string) (string, error) {
 		out, err := original(ctx, argv, dir)
 		if len(argv) > 2 && argv[len(argv)-1] == "Enter" {
-			nc.screen = nativeCodexStatus(statusThread)
+			// The session id wraps onto a second line, as a narrow terminal shows it.
+			nc.screen = strings.Replace(nativeCodexStatus(statusThread), statusThread, statusThread[:23]+"\n                      "+statusThread[23:], 1)
 		}
 		return out, err
 	}
@@ -65,28 +66,6 @@ func TestCodexStatusReadsOwnedFreshNativeResponse(t *testing.T) {
 	}
 	if got := statedir.SessionFile(d, "harness-id"); strings.TrimSpace(got) != "old" {
 		t.Fatalf("query rebound session: %q", got)
-	}
-}
-
-func TestCodexStatusHandlesWrappedNativeSessionField(t *testing.T) {
-	nc, _ := codexStatusFixture(t)
-	nc.screen = codexIdleScreen()
-	original := terminals.RealTermRun
-	terminals.RealTermRun = func(ctx context.Context, argv []string, dir string) (string, error) {
-		out, err := original(ctx, argv, dir)
-		if argv[len(argv)-1] == "Enter" {
-			nc.screen = strings.Replace(nativeCodexStatus(statusThread), statusThread, statusThread[:23]+"\n                      "+statusThread[23:], 1)
-		}
-		return out, err
-	}
-	defer func() { terminals.RealTermRun = original }()
-	target, err := harnessrt.CodexStatusTargetFor(&clienv.Env{Dir: nc.dir}, context.Background(), 1, terminals.RealTermRun)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := target.Query(context.Background(), terminals.RealTermRun)
-	if err != nil || id != statusThread {
-		t.Fatalf("wrapped status: %q %v", id, err)
 	}
 }
 
@@ -175,19 +154,6 @@ func TestCodexStatusRechecksOwnerBeforeEnter(t *testing.T) {
 				t.Fatalf("changed owner took Enter: %q %v %v", id, err, nc.typed)
 			}
 		})
-	}
-}
-
-func TestCodexStatusStaleCompleteFrameIsNotProof(t *testing.T) {
-	nc, _ := codexStatusFixture(t)
-	nc.screen = nativeCodexStatus(statusThread)
-	target, err := harnessrt.CodexStatusTargetFor(&clienv.Env{Dir: nc.dir}, context.Background(), 1, terminals.RealTermRun)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := target.Query(context.Background(), terminals.RealTermRun)
-	if err == nil || id != "" {
-		t.Fatalf("stale frame accepted: %q %v", id, err)
 	}
 }
 

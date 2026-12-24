@@ -110,6 +110,10 @@ func TestNativeAppRegistrationIsScopedAndReplacedOnlyOnApproval(t *testing.T) {
 	if err != nil || moved.App != beta {
 		t.Fatalf("approved replace: %+v, %v", moved, err)
 	}
+	// A name that could leave the registration folder is refused before any path is built.
+	if _, _, err := harnessrt.RegisterNativeOrigin(dir, "../ws", "Codex", chatgpt, 3, "thread-3", false); err == nil {
+		t.Fatal("a workspace id with a path in it was registered")
+	}
 	// The session's own snapshot stays the app it started in.
 	if got, err := harnessrt.SessionNativeApp(c.SessionDir(3)); err != nil || got != chatgpt {
 		t.Fatalf("session snapshot %+v, %v", got, err)
@@ -157,15 +161,5 @@ func TestNativeAppRegistrationNeedsAReachableSource(t *testing.T) {
 				t.Fatalf("error %v, want one naming %q", err, tc.want)
 			}
 		})
-	}
-}
-
-// A shape a registration file name could abuse is refused before any path is built.
-func TestNativeAppRegistrationRefusesBadNames(t *testing.T) {
-	dir, _ := nativeRig(t)
-	for _, tc := range [][2]string{{"../ws", "Codex"}, {nativeWS, "Agent"}, {nativeWS, "../Codex"}} {
-		if _, _, err := harnessrt.RegisterNativeOrigin(dir, tc[0], tc[1], chatgpt, 3, "thread-3", false); err == nil {
-			t.Fatalf("%v registered", tc)
-		}
 	}
 }

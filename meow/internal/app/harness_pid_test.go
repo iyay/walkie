@@ -62,11 +62,20 @@ func TestStartWritesHarnessPID(t *testing.T) {
 		9500000: {ppid: 9500001, command: "/bin/zsh -c walkie start", start: lstart(at)},
 		9500001: {ppid: 1, command: "claude", start: lstart(at)},
 	})
-	if n := startSession(t, dir, "work"); n != "1" {
-		t.Fatalf("start printed %q", n)
+	code, out, errOut := runTestCLI(t, dir, "start", "--model", "opus", "work")
+	if code != 0 || strings.TrimSpace(out) != "1" {
+		t.Fatalf("start exit %d, printed %q (%q)", code, out, errOut)
 	}
 	if got, ok := ownership.SessionHarnessPID(filepath.Join(dir, "sessions", "1")); !ok || got.Pid != 9500001 {
 		t.Fatalf("harness-pid after start = %+v, %v", got, ok)
+	}
+	// A later /new shows the same intro, so start saves the folder and the model.
+	cwd, _ := os.Getwd()
+	if got := readSessionFile(t, dir, 1, "start-dir"); got != cwd+"\n" {
+		t.Fatalf("start-dir %q, want %q", got, cwd)
+	}
+	if got := readSessionFile(t, dir, 1, "model"); got != "opus\n" {
+		t.Fatalf("model %q", got)
 	}
 }
 
@@ -113,30 +122,5 @@ func TestFailedRecordKeepsAGoodHarnessPID(t *testing.T) {
 	}
 	if _, ok := ownership.SessionHarnessPID(d); !ok {
 		t.Fatal("a failed refresh removed the record")
-	}
-}
-
-// Start saves the folder and the model its intro shows, so a later /new can pin the same intro.
-func TestStartSavesTheIntroFolderAndModel(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	enterTestRepo(t, "shop-api")
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	at := time.Date(2026, 10, 29, 8, 33, 26, 0, time.UTC)
-	useFakeProcs(t, map[int]fakeProc{
-		os.Getpid(): {ppid: 9500000, command: "/tmp/walkie.test", start: lstart(at)},
-		9500000:     {ppid: 9500001, command: "/bin/zsh -c walkie start", start: lstart(at)},
-		9500001:     {ppid: 1, command: "claude", start: lstart(at)},
-	})
-	code, out, errOut := runTestCLI(t, dir, "start", "--model", "opus", "work")
-	if code != 0 || strings.TrimSpace(out) != "1" {
-		t.Fatalf("start exit %d, printed %q (%q)", code, out, errOut)
-	}
-	cwd, _ := os.Getwd()
-	if got := readSessionFile(t, dir, 1, "start-dir"); got != cwd+"\n" {
-		t.Fatalf("start-dir %q, want %q", got, cwd)
-	}
-	if got := readSessionFile(t, dir, 1, "model"); got != "opus\n" {
-		t.Fatalf("model %q", got)
 	}
 }

@@ -32,31 +32,6 @@ func codexTestSession(t *testing.T) string {
 	return dir
 }
 
-func TestCLIAdaptersCodexUsesItsQueueCommand(t *testing.T) {
-	// A Codex session is handed over through its own queue command, with the exact thread and
-	// text, and the call's evidence decides the admission.
-	dir := codexTestSession(t)
-	_ = dir
-	var got []string
-	a := harnessrt.CommandAdapter{Name: "Codex", Run: func(_ context.Context, args ...string) (string, error) {
-		got = args
-		return "", nil
-	}}
-	// The prompt says it came from WhatsApp and keeps the item's kind and id, the same line a
-	// printed watcher shows, so Codex answers there and can tell an order from forwarded text.
-	at := time.Date(2026, 10, 28, 22, 37, 0, 0, time.Local).Unix()
-	for _, kind := range []string{"ORDER", "REFERENCE", "REACTION"} {
-		state, err := a.Admit(context.Background(), delivery.Routed{N: 1, Kind: kind, ID: "item-9", Time: at}, delivery.Record{Session: 1, Source: "item-9", HarnessID: "thread-1", Text: "please review"})
-		if err != nil || state != delivery.AdmissionConfirmed {
-			t.Fatalf("%s: clean queue: state %q err %v", kind, state, err)
-		}
-		want := []string{"queue", "--thread", "thread-1", "--message=WhatsApp, walkie session #1:\n" + kind + " | item-9 | 22:37 | please review"}
-		if strings.Join(got, "|") != strings.Join(want, "|") {
-			t.Fatalf("%s: ran %q, want %q", kind, got, want)
-		}
-	}
-}
-
 func TestCLIAdaptersCodexRefusalAndAmbiguity(t *testing.T) {
 	dir := codexTestSession(t)
 	// A refusal is text: the message never reached the harness, so it stays queued.
@@ -213,6 +188,17 @@ func TestCLIAdaptersCodexRunsTheCodexProgram(t *testing.T) {
 	want := []string{"queue", "--thread", "thread-1", "--message=WhatsApp, walkie session #1:\nORDER | item-1 | 09:05 | " + harnesskit.OneLineText(text)}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("codex got %q, want %q", got, want)
+	}
+
+	// Forwarded text and a reaction keep their kind, so neither is read as an order. A
+	// reaction with no target names none.
+	for _, kind := range []string{"REFERENCE", "REACTION"} {
+		if _, err := a.Admit(context.Background(), delivery.Routed{N: 1, Kind: kind, ID: "item-2", Time: at}, delivery.Record{Session: 1, Source: "item-2", HarnessID: "thread-1", Text: "please review"}); err != nil {
+			t.Fatal(err)
+		}
+		if data, err = os.ReadFile(record); err != nil || !strings.HasSuffix(string(data), "\n"+kind+" | item-2 | 09:05 | please review\x00") {
+			t.Fatalf("codex got %q, %v", data, err)
+		}
 	}
 }
 

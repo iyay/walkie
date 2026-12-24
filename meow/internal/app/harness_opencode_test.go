@@ -81,6 +81,15 @@ func TestOpenCodeAdapterPostsThePrompt(t *testing.T) {
 	if !strings.HasPrefix(service.gotID, "msg_") || service.gotID != harnesskit.OpenCodeMessageID("peer-3-7") {
 		t.Fatalf("id %q, want %q", service.gotID, harnesskit.OpenCodeMessageID("peer-3-7"))
 	}
+
+	// After a takeover the record still names the old session, and the reply goes to the new one.
+	a.Session = "ses_new"
+	if state, err := a.Admit(context.Background(), delivery.Routed{}, openCodeRecord("ses_old")); err != nil || state != delivery.AdmissionConfirmed {
+		t.Fatalf("admit: state %q err %v", state, err)
+	}
+	if service.gotPath != "/api/session/ses_new/prompt" {
+		t.Fatalf("posted to %q, want the new session", service.gotPath)
+	}
 }
 
 func TestOpenCodeAdapterRefusesWhatItCannotAdmit(t *testing.T) {
@@ -183,19 +192,6 @@ func TestOpenCodeUncertainAnswersAreNotPostedAgain(t *testing.T) {
 				t.Fatalf("record %+v %v, want %s", rec, err, tc.wantState)
 			}
 		})
-	}
-}
-
-func TestOpenCodeAdapterFollowsATakeover(t *testing.T) {
-	// A reply recorded before a takeover still names the old OpenCode session. The session is
-	// bound to the new one now, so the reply goes there.
-	service := newOpenCodeTestServer(t, http.StatusOK)
-	a := harnesskit.OpenCodeAdapter{Service: harnesskit.OpenCodeService{Base: service.URL, Password: "secret"}, Client: service.Client(), Session: "ses_new"}
-	if state, err := a.Admit(context.Background(), delivery.Routed{}, openCodeRecord("ses_old")); err != nil || state != delivery.AdmissionConfirmed {
-		t.Fatalf("admit: state %q err %v", state, err)
-	}
-	if service.gotPath != "/api/session/ses_new/prompt" {
-		t.Fatalf("posted to %q, want the new session", service.gotPath)
 	}
 }
 
