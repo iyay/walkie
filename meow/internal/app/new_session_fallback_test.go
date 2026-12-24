@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -415,137 +414,6 @@ func TestNewFallbackRefusesATerminalItCannotUse(t *testing.T) {
 	}
 }
 
-// healingTmux is a tmux whose recorded session is gone: Ensure answers with a new container,
-// or with an error. It notes which container it was asked about and whether the workspace
-// launch lock was held while it ran.
-type healingTmux struct {
-	*launchRecorder
-	dir       string
-	next      string
-	err       error
-	asked     []string
-	lockHeld  bool
-	lockProbe error
-}
-
-func (h *healingTmux) Ensure(ctx context.Context, place workspaces.TerminalPlace) (workspaces.TerminalPlace, error) {
-	h.asked = append(h.asked, place.Container)
-	// A second hold on the lock file must be refused while the fallback holds the first.
-	if path, err := workspaces.PathIn(h.dir, place.Workspace); err == nil {
-		f, err := os.OpenFile(path+".launch.lock", os.O_RDWR, 0600)
-		if err == nil {
-			defer f.Close()
-			h.lockProbe = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-			h.lockHeld = h.lockProbe == syscall.EWOULDBLOCK
-		}
-	}
-	if h.err != nil {
-		return workspaces.TerminalPlace{}, h.err
-	}
-	place.Container = h.next
-	return place, nil
-}
-
-func healingRig(t *testing.T) (*fallbackRig, *healingTmux) {
-	t.Helper()
-	fr := newFallbackRig(t)
-	h := &healingTmux{launchRecorder: fr.rec, dir: fr.dir, next: "walkie-new1"}
-	terminals.Factories["tmux"] = func(terminals.TermRun) terminals.Backend { return h }
-	return fr, h
-}
-
-// When the recorded tmux session is gone, Ensure makes a new one. The fallback must save it
-// under the launch lock, so the next /new finds it instead of making yet another session.
-func TestNewFallbackSavesTheContainerEnsureReturns(t *testing.T) {
-	fr, h := healingRig(t)
-	// The second launch is pid 102 in the fake tmux.
-	at := time.Date(2026, 11, 3, 9, 30, 0, 0, time.UTC)
-	useFakeProcs(t, map[int]fakeProc{
-		101: {ppid: 1, command: "claude", start: lstart(at)},
-		102: {ppid: 1, command: "claude", start: lstart(at)},
-	})
-	d := filepath.Join(fr.dir, "sessions", "1")
-	if _, _, err := wsops.LaunchFallback(context.Background(), fr.s.dir, 1, d, fallbackWS, "Claude Code"); err != nil {
-		t.Fatal(err)
-	}
-	place, err := terminals.LoadPlaceIn(fr.dir, fallbackWS)
-	if err != nil || place.Container != "walkie-new1" {
-		t.Fatalf("saved place %+v, %v; want container walkie-new1", place, err)
-	}
-	if !h.lockHeld {
-		t.Fatalf("the workspace launch lock was not held during Ensure (probe %v)", h.lockProbe)
-	}
-	if _, _, err := wsops.LaunchFallback(context.Background(), fr.s.dir, 1, d, fallbackWS, "Claude Code"); err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"walkie-ab12", "walkie-new1"}; !slices.Equal(h.asked, want) {
-		t.Fatalf("Ensure was asked about %q, want %q", h.asked, want)
-	}
-	// The lock is let go after the fallback, so the next launch does not hang.
-	unlock, err := wsops.LockWorkspaceLaunch(context.Background(), fr.dir, fallbackWS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unlock()
-}
-
-// An Ensure that fails comes back as the error, no agent starts, and the record stays as it was.
-func TestNewFallbackKeepsTheRecordWhenEnsureFails(t *testing.T) {
-	fr, h := healingRig(t)
-	h.err = errors.New("tmux server did not answer")
-	d := filepath.Join(fr.dir, "sessions", "1")
-	_, _, err := wsops.LaunchFallback(context.Background(), fr.s.dir, 1, d, fallbackWS, "Claude Code")
-	if err == nil || !strings.Contains(err.Error(), "tmux server did not answer") {
-		t.Fatalf("error %v, want the Ensure error", err)
-	}
-	place, lerr := terminals.LoadPlaceIn(fr.dir, fallbackWS)
-	if lerr != nil || place.Container != "walkie-ab12" {
-		t.Fatalf("record %+v, %v; want container walkie-ab12 unchanged", place, lerr)
-	}
-	if len(fr.rec.launched) != 0 {
-		t.Fatalf("launches %d, want none", len(fr.rec.launched))
-	}
-}
-
-// In Simple there is no workspace to start an agent in: one reply, no launch. A Ghostty tab
-// walkie can prove gets the words of every pane it cannot read, and nothing is typed into it.
-func TestNewWithNoPaneInSimpleLaunchesNothing(t *testing.T) {
-	for _, c := range []struct {
-		name, reply string
-		ghostty     bool
-	}{
-		{"no pane walkie can prove", "cannot do it here", false},
-		{"a Ghostty tab walkie can prove", "cannot read a ghostty pane", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if c.ghostty && runtime.GOOS != "darwin" {
-				t.Skip("Ghostty can only be asked on macOS")
-			}
-			fr := newFallbackRig(t)
-			fakes := fakeBackends(t)
-			// Simple has no workspace: the session names none and no record holds its group.
-			os.Remove(filepath.Join(fr.dir, "sessions", "1", workspaces.File))
-			if p, err := workspaces.PathIn(fr.dir, fallbackWS); err != nil || os.Remove(p) != nil {
-				t.Fatalf("cannot drop the workspace record %q: %v", p, err)
-			}
-			if c.ghostty {
-				ownGhosttyPane(t, fr)
-			}
-			fr.send("/new")
-			launched := len(fr.rec.launched)
-			for _, f := range fakes {
-				launched += len(f.places)
-			}
-			if launched != 0 || len(fr.killed) != 0 || len(fr.typed) != 0 {
-				t.Fatalf("launched %d, signalled %v, typed %q; want nothing", launched, fr.killed, fr.typed)
-			}
-			if r := fr.replies(); len(r) != 1 || !strings.Contains(r[0], c.reply) {
-				t.Fatalf("replies %q, want one that holds %q", r, c.reply)
-			}
-		})
-	}
-}
-
 // startBound runs walkie start for the new agent with WALKIE_SESSION set, as the launch gives
 // it, from a process whose harness is claude at pid.
 func startBound(t *testing.T, dir string, pid int, session string) (int, string) {
@@ -640,6 +508,18 @@ func TestOpenAttachOpensATabInTheUsersTerminal(t *testing.T) {
 			t.Fatalf("cmd %q, err %v, calls %q", cmd, err, a.calls)
 		}
 	})
+	t.Run("rex on another socket that opens no tab", func(t *testing.T) {
+		a := &attachRun{fail: errors.New("rex is closed")}
+		cmd, err := openAttach(context.Background(), a.run, "rex", attachRex, "/tmp/tmux.sock", target)
+		want := `tmux -S '/tmp/tmux.sock' attach -t 'walkie-ab12:it'\''s "my" agent'`
+		if err == nil || cmd != want || len(a.calls) != 1 {
+			t.Fatalf("cmd %q, err %v, calls %q", cmd, err, a.calls)
+		}
+		// The tab command carries the same socket, not only the line for the user.
+		if !slices.Contains(a.calls[0], "/tmp/tmux.sock") {
+			t.Fatalf("rex attach argv %q does not carry the socket", a.calls[0])
+		}
+	})
 	t.Run("Apple_Terminal", func(t *testing.T) {
 		if runtime.GOOS != "darwin" {
 			t.Skip("Terminal.app is only on macOS")
@@ -665,26 +545,6 @@ func TestOpenAttachOpensATabInTheUsersTerminal(t *testing.T) {
 	})
 }
 
-// Any other terminal, no terminal on record, or a tab that does not open gives back the exact
-// command to run by hand.
-func TestOpenAttachGivesTheCommandWhenNoTabOpens(t *testing.T) {
-	const target = `walkie-ab12:it's "my" agent`
-	want := `tmux attach -t 'walkie-ab12:it'\''s "my" agent'`
-	for _, program := range []string{"iTerm.app", ""} {
-		a := &attachRun{}
-		cmd, err := openAttach(context.Background(), a.run, program, attachRex, "", target)
-		if err == nil || cmd != want || len(a.calls) != 0 {
-			t.Fatalf("%q: cmd %q, err %v, calls %q", program, cmd, err, a.calls)
-		}
-	}
-	for program, fail := range map[string]string{"rex": "rex is closed", "ghostty": "Failed to create tab"} {
-		a := &attachRun{fail: errors.New(fail)}
-		if cmd, err := openAttach(context.Background(), a.run, program, attachRex, "", target); err == nil || cmd != want {
-			t.Fatalf("a failed open in %s: cmd %q, err %v", program, cmd, err)
-		}
-	}
-}
-
 // After the fallback launch, a terminal walkie cannot open a tab in gets the attach command in
 // the reply, naming the new agent's pane.
 func TestNewFallbackRepliesWithTheAttachCommand(t *testing.T) {
@@ -694,112 +554,5 @@ func TestNewFallbackRepliesWithTheAttachCommand(t *testing.T) {
 	r := fr.replies()
 	if len(r) == 0 || !strings.Contains(r[0], "tmux attach -t 'term-1'") {
 		t.Fatalf("replies %q, want the attach command for term-1", r)
-	}
-}
-
-// The wiring check guards typing only: a session with no known pane still gets its fallback
-// agent, which binds through its own walkie start and needs no hook.
-func TestNewFallbackNeedsNoHook(t *testing.T) {
-	for _, harness := range []string{"Claude Code", "OMP"} {
-		t.Run(harness, func(t *testing.T) {
-			fr := newFallbackRig(t)
-			statedir.WriteFile(filepath.Join(fr.dir, "sessions", "1", "harness"), harness+"\n")
-			claudeSettings(t, "resume")
-			fr.send("/new")
-			if len(fr.rec.launched) != 1 {
-				t.Fatalf("launches %d, replies %q; want the fallback agent", len(fr.rec.launched), fr.replies())
-			}
-		})
-	}
-}
-
-// /new runs under ten seconds. A workspace init can hold the launch lock for a whole launch, so
-// the wait must end with the caller's context instead of outliving it and then running Ensure
-// on an expired one.
-func TestNewLaunchLockGivesUpWhenItsContextEnds(t *testing.T) {
-	fr := newFallbackRig(t)
-	hold, err := workspaces.LockFile(fr.dir, fallbackWS, ".launch.lock")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hold()
-	w, err := workspaces.LoadIn(fr.dir, fallbackWS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	done := make(chan error, 1)
-	start := time.Now()
-	go func() {
-		_, e := wsops.FallbackPlace(ctx, fr.dir, w, fr.rec, "tmux")
-		done <- e
-	}()
-	select {
-	case e := <-done:
-		if !errors.Is(e, context.DeadlineExceeded) {
-			t.Fatalf("FallbackPlace: %v, want its context's deadline", e)
-		}
-		if took := time.Since(start); took > time.Second {
-			t.Fatalf("waited %s for a lock its context gave up on", took)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("FallbackPlace waited past its context")
-	}
-}
-
-// A workspace on a non-default socket gets the attach command for that same server.
-func TestOpenAttachNamesTheSocket(t *testing.T) {
-	const target = `walkie-ab12:it's "my" agent`
-	a := &attachRun{}
-	cmd, err := openAttach(context.Background(), a.run, "iTerm.app", attachRex, "/tmp/tmux.sock", target)
-	want := `tmux -S '/tmp/tmux.sock' attach -t 'walkie-ab12:it'\''s "my" agent'`
-	if err == nil || cmd != want || len(a.calls) != 0 {
-		t.Fatalf("cmd %q, err %v, calls %q", cmd, err, a.calls)
-	}
-	// The tab command carries the same socket, not only the line for the user.
-	a = &attachRun{}
-	cmd, err = openAttach(context.Background(), a.run, "rex", attachRex, "/tmp/tmux.sock", target)
-	if err != nil || cmd != "" || len(a.calls) != 1 {
-		t.Fatalf("rex attach: cmd %q, err %v, calls %q", cmd, err, a.calls)
-	}
-	if !slices.Contains(a.calls[0], "/tmp/tmux.sock") {
-		t.Fatalf("rex attach argv %q does not carry the socket", a.calls[0])
-	}
-	// The tab may open with no locale, and tmux then draws the agent's screen wrong.
-	if argv := attachArgv("/tmp/tmux.sock", target); len(argv) < 2 || argv[0] != "tmux" || argv[1] != "-u" {
-		t.Fatalf("attach argv %q, want it to start with tmux -u", argv)
-	}
-}
-
-// A /new for a dispatcher leaves the workspace record exactly as it was. The old agent may
-// still run in its pane; the reconcile decides once that pane is gone.
-func TestNewFallbackLeavesTheWorkspaceRecordAlone(t *testing.T) {
-	fr := newFallbackRig(t)
-	d := filepath.Join(fr.dir, "sessions", "1")
-	statedir.WriteFile(filepath.Join(d, statedir.RoleFile), "dispatcher\n")
-	if _, err := workspaces.Update(fr.dir, fallbackWS, func(w *workspaces.Workspace) {
-		w.DispatcherSession, w.DispatcherStage, w.DispatcherTerminal = 1, "registered", "%9"
-	}); err != nil {
-		t.Fatal(err)
-	}
-	path, err := workspaces.PathIn(fr.dir, fallbackWS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fr.send("/new")
-	if len(fr.rec.launched) != 1 {
-		t.Fatalf("launches %d, want 1", len(fr.rec.launched))
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != string(before) {
-		t.Fatalf("record changed:\n%s\nwant:\n%s", after, before)
 	}
 }

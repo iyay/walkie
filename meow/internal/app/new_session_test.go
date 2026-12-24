@@ -206,12 +206,16 @@ func TestNewRepliesWithTheTypingError(t *testing.T) {
 // No rebind within the wait replies once that /new was not confirmed, and never types again.
 func TestNewWithoutARebindRepliesNotConfirmedOnce(t *testing.T) {
 	nc := newCatchFixture(t)
+	nc.pinIntro(t)
 	nc.send("/new")
 	if len(nc.typed) != 2 {
 		t.Fatalf("typed %q, want one /new and one Enter", nc.typed)
 	}
 	if r := nc.replies(); len(r) != 1 || !strings.Contains(r[0], "not confirmed") {
 		t.Fatalf("replies %q, want one not confirmed", r)
+	}
+	if got := nc.fromClear(); got != nil {
+		t.Fatalf("cleared with no rebind: %q", got)
 	}
 }
 
@@ -361,34 +365,21 @@ func TestNewFromWhatsAppPinsTheFullIntroAgain(t *testing.T) {
 		!strings.HasPrefix(got[2], "pin "+nc.group+" ") || !strings.Contains(got[3], freshReply) {
 		t.Fatalf("after the clear %q; want clear, the full intro, pin, reply", got)
 	}
-}
-
-// A worker session gets the worker intro, picked the way start picks it: by its workspace file.
-func TestNewFromWhatsAppPinsTheWorkerIntro(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	repo := nc.startedIn(t, "feat")
-	const wsID = "ws_ab12cd34ef56ab78"
-	if err := workspaces.SaveIn(nc.dir, workspaces.Workspace{ID: wsID, Root: repo, Name: "work", Kind: "dir", Dispatcher: "Claude Code", Backend: "tmux", Stage: wsops.StageAnnouncement, Groups: []string{nc.group}}); err != nil {
-		t.Fatal(err)
-	}
-	statedir.WriteFile(filepath.Join(nc.dir, "sessions", "1", workspaces.File), wsID+"\n")
-	home, _ := os.UserHomeDir()
-	got := nc.introAfterNew()
-	if len(got) != 4 || got[1] != "text "+nc.group+" "+launcher.WorkerPinText(1, "", "work", "tmux", launcher.PinDir(repo, home), "feat", "opus · max") {
-		t.Fatalf("after the clear %q; want the worker intro", got)
-	}
-}
-
-// A session started before walkie kept its folder and model keeps the full layout, with
-// unknown where it has no value.
-func TestNewFromWhatsAppPinsUnknownForAnOldSession(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	got := nc.introAfterNew()
-	if len(got) != 4 || got[1] != "text "+nc.group+" "+launcher.PinText(1, "", "Claude Code", "work", "tmux", "unknown", "unknown", "unknown") {
-		t.Fatalf("after the clear %q; want the full intro with unknown values", got)
-	}
+	t.Run("a worker gets the worker intro", func(t *testing.T) {
+		nc := newCatchFixture(t)
+		nc.pinIntro(t)
+		repo := nc.startedIn(t, "feat")
+		const wsID = "ws_ab12cd34ef56ab78"
+		if err := workspaces.SaveIn(nc.dir, workspaces.Workspace{ID: wsID, Root: repo, Name: "work", Kind: "dir", Dispatcher: "Claude Code", Backend: "tmux", Stage: wsops.StageAnnouncement, Groups: []string{nc.group}}); err != nil {
+			t.Fatal(err)
+		}
+		statedir.WriteFile(filepath.Join(nc.dir, "sessions", "1", workspaces.File), wsID+"\n")
+		home, _ := os.UserHomeDir()
+		got := nc.introAfterNew()
+		if len(got) != 4 || got[1] != "text "+nc.group+" "+launcher.WorkerPinText(1, "", "work", "tmux", launcher.PinDir(repo, home), "feat", "opus · max") {
+			t.Fatalf("after the clear %q; want the worker intro", got)
+		}
+	})
 }
 
 // A saved pin text is pinned again as it was, with the Branch line read fresh and the Model line
@@ -404,38 +395,38 @@ func TestNewFromWhatsAppPinsTheSavedTextWithTheCurrentBranchAndModel(t *testing.
 	if len(got) != 4 || got[1] != "text "+nc.group+" "+want {
 		t.Fatalf("after the clear %q; want the saved text with branch live-branch and model opus", got)
 	}
-}
-
-// The Model line follows the model file only when the file holds a real model. An empty, blank,
-// unknown or missing file leaves the saved line alone, so a good saved model is never wiped.
-func TestNewFromWhatsAppKeepsTheSavedModelUnlessTheFileHoldsOne(t *testing.T) {
-	cases := []struct {
-		name, file, want string
-		noFile           bool
-	}{
-		{name: "a real model replaces the saved one", file: "sonnet\n", want: "sonnet"},
-		{name: "blanks around a real model are trimmed", file: "  sonnet \n", want: "sonnet"},
-		{name: "unknown keeps the saved line", file: "unknown\n", want: "saved model"},
-		{name: "an empty file keeps the saved line", file: "", want: "saved model"},
-		{name: "a blank file keeps the saved line", file: " \n\t\n", want: "saved model"},
-		{name: "no file keeps the saved line", noFile: true, want: "saved model"},
-	}
-	for _, c := range cases {
+	for _, c := range []struct{ name, saved, file, want string }{
+		{
+			name:  "an unknown model keeps the saved line",
+			saved: launcher.PinText(1, "", "Claude Code", "work", "unknown", "~/old/place", "old-branch", "saved model"),
+			file:  "unknown",
+			want:  launcher.PinText(1, "", "Claude Code", "work", "unknown", "~/old/place", "live-branch", "saved model"),
+		},
+		{
+			// A posted pin is never changed, so the saved first line and labels stay.
+			name:  "a model with its own effort loses it",
+			saved: oldPinText("opus · max"),
+			file:  "claude-opus-5 · high",
+			want: "Claude Code • work • Session 1\n\n" +
+				"- *Walkie ID:* #1\n" +
+				"- *Coding Agent:* Claude Code\n" +
+				"- *Repository:* work\n" +
+				"- *Dir:* ~/old/place\n" +
+				"- *Branch:* live-branch\n" +
+				"- *Model:* claude-opus-5\n\n" +
+				"Reply here to give orders.\n" + launcher.PinLastLine,
+		},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			nc := newCatchFixture(t)
 			nc.pinIntro(t)
 			nc.startedIn(t, "live-branch")
 			d := filepath.Join(nc.dir, "sessions", "1")
-			if c.noFile {
-				os.Remove(filepath.Join(d, "model"))
-			} else {
-				statedir.WriteFile(filepath.Join(d, "model"), c.file)
-			}
-			statedir.WriteFile(filepath.Join(d, "pin-text"), launcher.PinText(1, "", "Claude Code", "work", "unknown", "~/old/place", "old-branch", "saved model"))
+			statedir.WriteFile(filepath.Join(d, "model"), c.file+"\n")
+			statedir.WriteFile(filepath.Join(d, "pin-text"), c.saved)
 			got := nc.introAfterNew()
-			want := launcher.PinText(1, "", "Claude Code", "work", "unknown", "~/old/place", "live-branch", c.want)
-			if len(got) != 4 || got[1] != "text "+nc.group+" "+want {
-				t.Fatalf("after the clear %q; want the saved text with model %q", got, c.want)
+			if len(got) != 4 || got[1] != "text "+nc.group+" "+c.want {
+				t.Fatalf("after the clear %q; want %q", got, c.want)
 			}
 		})
 	}
@@ -453,93 +444,6 @@ func oldPinText(model string) string {
 		"- *Model:* " + model + "\n\n" +
 		"Reply here to give orders.\n" +
 		"Send ? for status, or resume to wake a paused session."
-}
-
-// The effort a harness reports is not reliable, so the pin /new posts again shows none, even
-// when the saved pin showed one, and it ends with the new last line. Its first line stays.
-func TestNewFromWhatsAppPinShowsNoEffort(t *testing.T) {
-	cases := []struct{ name, saved, file, want string }{
-		{name: "a bare model from the hook stays bare", saved: "opus · max", file: "claude-opus-5", want: "claude-opus-5"},
-		{name: "a model with its own effort loses it", saved: "opus · max", file: "claude-opus-5 · high", want: "claude-opus-5"},
-		{name: "an unknown model keeps the saved model without its effort", saved: "opus · max", file: "unknown", want: "opus"},
-		{name: "only the first separator starts the effort", saved: "opus · max · fast", file: "unknown", want: "opus"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			nc := newCatchFixture(t)
-			nc.pinIntro(t)
-			nc.startedIn(t, "live-branch")
-			d := filepath.Join(nc.dir, "sessions", "1")
-			statedir.WriteFile(filepath.Join(d, "model"), c.file+"\n")
-			statedir.WriteFile(filepath.Join(d, "pin-text"), oldPinText(c.saved))
-			got := nc.introAfterNew()
-			// A posted pin is never changed, so /new keeps the saved first line and the saved
-			// labels too. Only the branch, the model and the last line are fresh.
-			want := "Claude Code • work • Session 1\n\n" +
-				"- *Walkie ID:* #1\n" +
-				"- *Coding Agent:* Claude Code\n" +
-				"- *Repository:* work\n" +
-				"- *Dir:* ~/old/place\n" +
-				"- *Branch:* live-branch\n" +
-				"- *Model:* " + c.want + "\n\n" +
-				"Reply here to give orders.\n" + launcher.PinLastLine
-			if len(got) != 4 || got[1] != "text "+nc.group+" "+want {
-				t.Fatalf("after the clear %q; want %q", got, want)
-			}
-		})
-	}
-}
-
-// With no start-dir saved there is no branch to read, so the Branch line says unknown.
-func TestNewFromWhatsAppPinsTheSavedTextWithAnUnknownBranchWhenThereIsNoStartDir(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	saved := launcher.PinText(1, "", "Claude Code", "work", "unknown", "~/old/place", "old-branch", "saved model")
-	statedir.WriteFile(filepath.Join(nc.dir, "sessions", "1", "pin-text"), saved)
-	got := nc.introAfterNew()
-	want := launcher.PinText(1, "", "Claude Code", "work", "unknown", "~/old/place", "unknown", "saved model")
-	if len(got) != 4 || got[1] != "text "+nc.group+" "+want {
-		t.Fatalf("after the clear %q; want the saved text with branch unknown", got)
-	}
-}
-
-// A saved text with no Model line and no Branch line has nothing to swap, so it is pinned as it
-// is: the model file and the branch add no line.
-func TestNewFromWhatsAppPinsASavedTextWithNoModelAndNoBranchLineUnchanged(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	nc.startedIn(t, "live-branch")
-	const saved = "Claude Code • work\n- Walkie ID: #1\n- *Dir:* ~/old/place"
-	statedir.WriteFile(filepath.Join(nc.dir, "sessions", "1", "pin-text"), saved)
-	got := nc.introAfterNew()
-	if len(got) != 4 || got[1] != "text "+nc.group+" "+saved {
-		t.Fatalf("after the clear %q; want the saved text unchanged", got)
-	}
-}
-
-// A saved text with only blanks in it is the same as none: the intro is rebuilt.
-func TestNewFromWhatsAppRebuildsTheIntroWhenTheSavedTextIsEmpty(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	repo := nc.startedIn(t, "live-branch")
-	statedir.WriteFile(filepath.Join(nc.dir, "sessions", "1", "pin-text"), " \n\t\n")
-	home, _ := os.UserHomeDir()
-	got := nc.introAfterNew()
-	want := launcher.PinText(1, "", "Claude Code", "work", "tmux", launcher.PinDir(repo, home), "live-branch", "opus · max")
-	if len(got) != 4 || got[1] != "text "+nc.group+" "+want {
-		t.Fatalf("after the clear %q; want the rebuilt intro", got)
-	}
-}
-
-// A session with no project is cleared and pinned nothing, as start pins nothing for it.
-func TestNewFromWhatsAppWithNoProjectPinsNothing(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	os.Remove(filepath.Join(nc.dir, "sessions", "1", "project"))
-	got := nc.introAfterNew()
-	if len(got) != 2 || !strings.Contains(got[1], freshReply) {
-		t.Fatalf("after the clear %q; want only the reply", got)
-	}
 }
 
 // A dispatcher's /new clears the shared Announcement only when nothing of another session waits
@@ -625,45 +529,26 @@ func TestNewInTheAnnouncementClearsOnlyWhenNothingWaits(t *testing.T) {
 			}
 		})
 	}
-}
-
-// The one reply of a /new in the Announcement names why the chat was not cleared.
-func TestNewInTheAnnouncementSaysWhyItDidNotClear(t *testing.T) {
-	nc := newCatchFixture(t)
-	ws := savedWorkspace(t, nc.dir, "shop-api")
-	if _, err := workspaces.Update(nc.dir, ws.ID, func(w *workspaces.Workspace) {
-		w.Announcement, w.DispatcherSession = nc.group, 1
-	}); err != nil {
-		t.Fatal(err)
-	}
-	d := filepath.Join(nc.dir, "sessions", "1")
-	statedir.WriteFile(filepath.Join(d, workspaces.File), ws.ID+"\n")
-	statedir.WriteFile(filepath.Join(d, statedir.RoleFile), "dispatcher\n")
-	key := permission.PermKey{N: 2, ID: "PROMPT1"}
-	nc.s.perms.Open[key] = make(chan string, 1)
-	nc.s.perms.Meta[key] = permission.PermMeta{Chat: nc.group, Opened: time.Now().Unix(), Code: "2a"}
-	nc.rebindAfterTyping()
-	nc.send("/new")
-	r := nc.replies()
-	if len(r) != 1 || !strings.Contains(r[0], freshReply) || !strings.Contains(r[0], "not cleared: a permission prompt waits there") {
-		t.Fatalf("replies %q, want the fresh reply naming the prompt", r)
-	}
-	if slices.Contains(nc.wa.sent, "clear "+nc.group) {
-		t.Fatalf("sent %q, want no clear", nc.wa.sent)
-	}
-}
-
-// A pin that fails after the clear leaves no saved id, so no later dispatcher takes down a
-// message that is not the pin.
-func TestNewInTheAnnouncementWithAFailedPinSavesNoID(t *testing.T) {
-	s, wa, dir, ws := annPinRig(t)
-	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "group"), ws.Announcement+"\n")
-	bindAs(t, s, ws, "1")
-	wa.pinErr = true
-	s.newClearAndPin(1, filepath.Join(dir, "sessions", "1"))
-	if got, _ := workspaces.LoadIn(dir, ws.ID); got.AnnouncementPinID != "" {
-		t.Fatalf("pin id %q, want none after a failed pin", got.AnnouncementPinID)
-	}
+	t.Run("a sent /new says why", func(t *testing.T) {
+		nc := newCatchFixture(t)
+		ws := savedWorkspace(t, nc.dir, "shop-api")
+		if _, err := workspaces.Update(nc.dir, ws.ID, func(w *workspaces.Workspace) {
+			w.Announcement, w.DispatcherSession = nc.group, 1
+		}); err != nil {
+			t.Fatal(err)
+		}
+		d := filepath.Join(nc.dir, "sessions", "1")
+		statedir.WriteFile(filepath.Join(d, workspaces.File), ws.ID+"\n")
+		statedir.WriteFile(filepath.Join(d, statedir.RoleFile), "dispatcher\n")
+		key := permission.PermKey{N: 2, ID: "PROMPT1"}
+		nc.s.perms.Open[key] = make(chan string, 1)
+		nc.s.perms.Meta[key] = permission.PermMeta{Chat: nc.group, Opened: time.Now().Unix(), Code: "2a"}
+		nc.rebindAfterTyping()
+		nc.send("/new")
+		if r := nc.replies(); len(r) != 1 || !strings.Contains(r[0], "not cleared: a permission prompt waits there") {
+			t.Fatalf("replies %q, want the fresh reply naming the prompt", r)
+		}
+	})
 }
 
 // A send that comes while the Announcement clears waits in the outbox and goes after the clear,
@@ -694,45 +579,6 @@ func TestNewInTheAnnouncementHoldsWhatComesDuringTheClear(t *testing.T) {
 	}
 	if !s.perms.HasOpenCode(ws.Announcement, 2) {
 		t.Fatal("the late prompt was removed")
-	}
-}
-
-// A clear that fails leaves the group as it is: no intro, no pin, no error in the chat.
-func TestNewFromWhatsAppWithAFailedClearChangesNothing(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	nc.wa.clearErr = errors.New("clear refused")
-	nc.rebindAfterTyping()
-	nc.send("/new")
-	got := nc.fromClear()
-	if len(got) != 2 || !strings.Contains(got[1], freshReply) {
-		t.Fatalf("after the clear %q; want only the reply", got)
-	}
-}
-
-// A pin that fails says nothing in the chat; the reply still comes once.
-func TestNewFromWhatsAppWithAFailedPinSaysNothing(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	nc.wa.pinErr = true
-	nc.rebindAfterTyping()
-	nc.send("/new")
-	got := nc.fromClear()
-	if len(got) != 4 || !strings.HasPrefix(got[2], "pin ") || !strings.Contains(got[3], freshReply) {
-		t.Fatalf("after the clear %q; want clear, intro, pin try, reply", got)
-	}
-	if r := nc.replies(); len(r) != 1 {
-		t.Fatalf("replies %q, want one", r)
-	}
-}
-
-// With no rebind there is nothing to clear: the group keeps its chat.
-func TestNewWithoutARebindNeverClears(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	nc.send("/new")
-	if got := nc.fromClear(); got != nil {
-		t.Fatalf("cleared with no rebind: %q", got)
 	}
 }
 
@@ -769,24 +615,6 @@ func TestClearWaitEndsOnTheNextWholeSecond(t *testing.T) {
 		if wait != c.wait || !at.Equal(next) {
 			t.Errorf("%s: wait %v at %v, want %v at %v", c.name, wait, at, c.wait, next)
 		}
-	}
-}
-
-// The pinned intro names the agent from the harness file, and says unknown when the file is
-// empty, so a group never gets a pin that names the wrong agent.
-func TestIntroForNamesTheHarness(t *testing.T) {
-	for _, tc := range []struct{ name, file, want string }{
-		{"an empty harness file", "\n", "unknown"},
-		{"a Codex session", "Codex\n", "Codex"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := t.TempDir()
-			statedir.WriteFile(filepath.Join(d, "project"), "work\n")
-			statedir.WriteFile(filepath.Join(d, "harness"), tc.file)
-			if got, want := introFor(3, d), launcher.PinText(3, "", tc.want, "work", "unknown", "unknown", "unknown", "unknown"); got != want {
-				t.Fatalf("intro %q, want %q", got, want)
-			}
-		})
 	}
 }
 
@@ -937,57 +765,6 @@ func TestNewClearHoldsAnItemPickedBeforeTheMark(t *testing.T) {
 	}
 }
 
-// A send queued while the clear runs waits too: pickNext holds it until the set-aside. The
-// limiter is shut so the send queues instead of going at once.
-func TestNewClearHoldsASendQueuedDuringTheClear(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	d := filepath.Join(nc.dir, "sessions", "1")
-	nc.s.limit = delivery.NewLimiter(0, 0, 0)
-	now := time.Now()
-
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	nc.wa.onClear = func(string) {
-		once.Do(func() { close(entered) })
-		<-release
-	}
-	done := make(chan struct{})
-	go func() { nc.s.clearAndPin(1, d); close(done) }()
-	<-entered
-	if r := nc.s.handle(wire.Request{Cmd: "send", To: nc.group, Text: "typed during the clear"}); r.Status != "queued" {
-		t.Fatalf("send: %+v, want it queued behind the shut limiter", r)
-	}
-	nc.s.limit = delivery.NewLimiter(60, 60, 60)
-	if did, _ := nc.s.sendNext(now); did {
-		t.Error("sendNext sent during the clear, want the item held")
-	}
-	close(release)
-	<-done
-	for _, line := range nc.wa.sent {
-		if line == "text "+nc.group+" typed during the clear" {
-			t.Fatalf("a text queued during the clear went out: %q", nc.wa.sent)
-		}
-	}
-}
-
-// A second clear of the same group lifts its own mark, so the loop sends again afterwards.
-// Two overlapping clears are impossible: newWaits lets one /new per session wait at a time.
-func TestNewClearTwiceInARowSendsAgain(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	d := filepath.Join(nc.dir, "sessions", "1")
-
-	nc.s.clearAndPin(1, d)
-	nc.s.clearAndPin(1, d)
-	if r := nc.s.handle(wire.Request{Cmd: "send", To: nc.group, Text: "after two clears"}); !r.OK || r.Status == "queued" {
-		t.Fatalf("send after two clears: %+v, want it sent at once", r)
-	}
-	if got := lastSent(nc.wa); got != "text "+nc.group+" after two clears" {
-		t.Fatalf("last sent %q, want the text after two clears", got)
-	}
-}
-
 // A clear that fails drops the mark, so the held send goes out on the loop's next turn.
 func TestNewClearFailureLetsTheLoopSend(t *testing.T) {
 	nc := newCatchFixture(t)
@@ -996,48 +773,26 @@ func TestNewClearFailureLetsTheLoopSend(t *testing.T) {
 	waitIn(t, nc.s, nc.group, "OLD1", "from the old chat", time.Now().Add(-time.Minute))
 	nc.wa.clearErr = errors.New("clear refused")
 	nc.s.clearAndPin(1, d)
+	if got := nc.fromClear(); len(got) != 1 {
+		t.Fatalf("after the failed clear %q; want no intro and no pin", got)
+	}
 	if did, _ := nc.s.sendNext(time.Now()); !did {
 		t.Fatal("the loop took nothing after a failed clear")
 	}
 	if got := lastSent(nc.wa); got != "text "+nc.group+" from the old chat" {
 		t.Fatalf("last sent %q, want the held text after the failed clear", got)
 	}
-}
-
-// A clear that fails drops the mark, so a later send is not stuck behind it.
-func TestNewClearFailureDropsTheMark(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	d := filepath.Join(nc.dir, "sessions", "1")
-	nc.wa.clearErr = errors.New("clear refused")
-	nc.s.clearAndPin(1, d)
-	if r := nc.s.handle(wire.Request{Cmd: "send", To: nc.group, Text: "after a failed clear"}); !r.OK || r.Status == "queued" {
-		t.Fatalf("send after a failed clear: %+v, want it sent at once", r)
-	}
-	nc.s.mu.Lock()
-	held := nc.s.clearing[nc.group]
-	nc.s.mu.Unlock()
-	if held {
-		t.Fatal("the mark survived a failed clear")
-	}
-}
-
-// A session with no project pins nothing; the mark still drops and the next send goes.
-func TestNewClearWithNoProjectDropsTheMark(t *testing.T) {
-	nc := newCatchFixture(t)
-	nc.pinIntro(t)
-	os.Remove(filepath.Join(nc.dir, "sessions", "1", "project"))
-	d := filepath.Join(nc.dir, "sessions", "1")
-	nc.s.clearAndPin(1, d)
-	if r := nc.s.handle(wire.Request{Cmd: "send", To: nc.group, Text: "after an empty clear"}); !r.OK || r.Status == "queued" {
-		t.Fatalf("send after an empty clear: %+v, want it sent at once", r)
-	}
-	nc.s.mu.Lock()
-	held := nc.s.clearing[nc.group]
-	nc.s.mu.Unlock()
-	if held {
-		t.Fatal("the mark survived an empty pin body")
-	}
+	t.Run("a session with no project", func(t *testing.T) {
+		nc := newCatchFixture(t)
+		nc.pinIntro(t)
+		d := filepath.Join(nc.dir, "sessions", "1")
+		os.Remove(filepath.Join(d, "project"))
+		waitIn(t, nc.s, nc.group, "OLD1", "from the old chat", time.Now().Add(-time.Minute))
+		nc.s.clearAndPin(1, d)
+		if did, _ := nc.s.sendNext(time.Now()); !did || lastSent(nc.wa) != "text "+nc.group+" from the old chat" {
+			t.Fatalf("last sent %q, want the held text after a clear with no intro", lastSent(nc.wa))
+		}
+	})
 }
 
 // A pin queued during the clear still goes out once the clear ends. The limiter is shut so

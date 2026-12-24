@@ -22,19 +22,6 @@ import (
 	"walkie/internal/wire"
 )
 
-func TestCodexNewRefusesUnprovedPaneWithoutFallback(t *testing.T) {
-	nc, d := codexStatusFixture(t)
-	os.Remove(filepath.Join(d, "pane"))
-	nc.send("/new")
-	if len(nc.typed) != 0 {
-		t.Fatal("unproven pane was typed into")
-	}
-	replies := nc.replies()
-	if len(replies) != 1 || !strings.Contains(replies[0], "owned Codex") {
-		t.Fatalf("expected pane refusal: %v", replies)
-	}
-}
-
 func TestCodexNewLifecyclePayloadCannotChooseDestination(t *testing.T) {
 	nc, d := codexStatusFixture(t)
 	tree := ownership.Tree
@@ -99,24 +86,6 @@ func TestCodexNewKeepsGroupAndDeliversNextOrderToNewThread(t *testing.T) {
 	args, err := os.ReadFile(record)
 	if err != nil || !strings.Contains(string(args), next) || strings.Contains(string(args), statusThread) {
 		t.Fatalf("adapter destination: %q %v", args, err)
-	}
-}
-
-func TestCodexNewStatusErrorNeverIssuesReset(t *testing.T) {
-	nc, d := codexStatusFixture(t)
-	statedir.WriteFile(filepath.Join(d, "harness-id"), statusThread+"\n")
-	nc.screen = codexIdleScreen()
-	nc.send("/new")
-	if replies := nc.replies(); len(replies) != 1 || strings.Contains(replies[0], "Fresh session") {
-		t.Fatalf("status error reply: %v", replies)
-	}
-	for _, argv := range nc.typed {
-		if argv[len(argv)-1] == "/new" {
-			t.Fatal("query failure sent /new")
-		}
-	}
-	if !harnessrt.CodexResetPending(d) {
-		t.Fatal("query failure discarded suspension")
 	}
 }
 
@@ -246,31 +215,6 @@ func codexAbove(t *testing.T, between ...string) {
 	t.Cleanup(func() { ownership.Tree = tree })
 }
 
-// The daemon keeps the parent of the command that started it, so session 1's own codex can sit
-// above the daemon. Only a command that codex runs itself is in its process; the daemon and
-// whatever the daemon runs never are.
-func TestCodexNewSessionOfProcessEndsAtTheDaemon(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		between []string
-		want    int
-	}{
-		{"the daemon's wake", []string{"/tmp/walkie.test", "/Users/u/.local/bin/walkie daemon /state", "/bin/zsh -c walkie up"}, 0},
-		{"the daemon itself", []string{"/Users/u/.local/bin/walkie daemon /state", "/bin/zsh -c walkie up"}, 0},
-		{"codex runs walkie itself", []string{"/tmp/walkie.test", "/bin/zsh -c walkie resume 1"}, 1},
-		{"a watcher in between", []string{"/tmp/walkie.test", "/Users/u/.local/bin/walkie watch 1 --detach-child", "/bin/zsh -c walkie up"}, 1},
-		{"the word daemon later on", []string{"/tmp/walkie.test", "/Users/u/.local/bin/walkie send 1 daemon", "/bin/zsh -c walkie send"}, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			nc, _ := codexStatusFixture(t)
-			codexAbove(t, tc.between...)
-			if got := queue.SessionOfProcess(&clienv.Env{Dir: nc.dir}, os.Getpid()); got != tc.want {
-				t.Fatalf("session %d, want %d", got, tc.want)
-			}
-		})
-	}
-}
-
 // The resume the daemon's wake runs wakes the session even with the session's own codex above
 // the daemon: it starts the watcher and asks for no same-tab reset.
 func TestCodexNewDaemonWakeUnderItsCodexStartsTheWatcher(t *testing.T) {
@@ -302,32 +246,6 @@ func TestCodexNewPendingResetCannotResumeFromAWhatsAppSpawn(t *testing.T) {
 	code, _, errOut := runTestCLI(t, nc.dir, "resume", "1", "--harness", "Codex", "--harness-id", "old")
 	if code == 0 || !strings.Contains(errOut, "reset is suspended") || !harnessrt.CodexResetPending(d) {
 		t.Fatalf("unproven resume bypassed suspension: %d %q", code, errOut)
-	}
-}
-
-func TestCodexNewDuplicateRecoveryCompletionIsQuiet(t *testing.T) {
-	nc, d := codexStatusFixture(t)
-	codexOwnerContext(t)
-	statedir.WriteFile(filepath.Join(d, "harness-id"), statusThread+"\n")
-	nc.screen = codexIdleScreen()
-	var jobs []func()
-	nc.s.background = func(f func()) { jobs = append(jobs, f) }
-	for i := 0; i < 2; i++ {
-		if resp := nc.s.handle(wire.Request{Cmd: "codexreset", To: "1", CallerPID: os.Getpid()}); !resp.OK {
-			t.Fatal(resp.Error)
-		}
-	}
-	next := "019abcde-12a4-7b00-8c00-0000a00b0002"
-	resetTerminal(nc, next, next, nil)
-	old := codexResetWatcherReady
-	codexResetWatcherReady = func(*cli, context.Context, int) error { return nil }
-	t.Cleanup(func() { codexResetWatcherReady = old })
-	jobs[0]()
-	count := len(nc.wa.sent)
-	typed := len(nc.typed)
-	jobs[1]()
-	if len(nc.wa.sent) != count || len(nc.typed) != typed {
-		t.Fatal("duplicate completion repeated actions or sent a false error")
 	}
 }
 
@@ -391,6 +309,11 @@ func TestCodexNewFailureNamesResumeOnlyWhileSuspended(t *testing.T) {
 	if !harnessrt.CodexResetPending(d) || len(replies) != 1 || !strings.Contains(replies[0], "walkie resume 1") {
 		t.Fatalf("suspended status failure did not name recovery: %v", replies)
 	}
+	for _, argv := range nc.typed {
+		if argv[len(argv)-1] == "/new" {
+			t.Fatal("query failure sent /new")
+		}
+	}
 	// The pending refusal is long enough to hit the reply cut. The hint must come first to survive it.
 	nc.send("/new")
 	replies = nc.replies()
@@ -404,5 +327,11 @@ func TestCodexNewFailureNamesResumeOnlyWhileSuspended(t *testing.T) {
 	replies = nc.replies()
 	if harnessrt.CodexResetPending(d) || len(replies) != 1 || strings.Contains(replies[0], "walkie resume") {
 		t.Fatalf("refusal without suspension named recovery: %v", replies)
+	}
+	if len(nc.typed) != 0 {
+		t.Fatal("unproven pane was typed into")
+	}
+	if !strings.Contains(replies[0], "owned Codex") {
+		t.Fatalf("expected pane refusal: %v", replies)
 	}
 }

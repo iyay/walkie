@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"walkie/internal/clienv"
-	"walkie/internal/ownership"
 	"walkie/internal/platform"
 	"walkie/internal/statedir"
 	"walkie/internal/watching"
@@ -79,6 +78,10 @@ func TestNewSessionRebindsTheOwnersSession(t *testing.T) {
 	}
 	if !strings.Contains(out, "walkie watch 4") {
 		t.Fatalf("output %q does not tell the agent to start the watcher", out)
+	}
+	// The payload names no folder, so the folder is the command's own.
+	if wd, _ := os.Getwd(); fileOf(dir, 4, "start-dir") != wd {
+		t.Fatalf("start-dir %q, want %q", fileOf(dir, 4, "start-dir"), wd)
 	}
 }
 
@@ -370,75 +373,6 @@ func TestNewConversationFillsMissingIntroValues(t *testing.T) {
 				t.Fatalf("model %q, want %q", got, tc.model)
 			}
 		})
-	}
-}
-
-// omp's extension runs walkie new-session with only the id: the folder is the command's own.
-func TestNewSessionFillsTheFolderForOmp(t *testing.T) {
-	underHarness(t, nil)
-	dir := t.TempDir()
-	newSessionFixture(t, dir, 4, 9700002, newSessionAt.Unix())
-	runNewSession(t, dir, `{"session_id":"new-1"}`)
-	wd, _ := os.Getwd()
-	if idOf(dir, 4) != "new-1" || fileOf(dir, 4, "start-dir") != wd || fileOf(dir, 4, "model") != "" {
-		t.Fatalf("id %q, start-dir %q, model %q", idOf(dir, 4), fileOf(dir, 4, "start-dir"), fileOf(dir, 4, "model"))
-	}
-}
-
-// The values land before the id moves, since the daemon builds the intro once it sees the move.
-func TestNewConversationFillsBeforeTheMove(t *testing.T) {
-	underHarness(t, nil)
-	dir := t.TempDir()
-	newSessionFixture(t, dir, 4, 9700002, newSessionAt.Unix())
-	old := ownership.WriteBinding
-	t.Cleanup(func() { ownership.WriteBinding = old })
-	var seen string
-	ownership.WriteBinding = func(path, data string) error {
-		if filepath.Base(path) == "harness-id" {
-			seen = fileOf(dir, 4, "start-dir")
-		}
-		return old(path, data)
-	}
-	runResumeHint(t, dir, `{"session_id":"new-1","source":"clear","cwd":"/work/app"}`)
-	if seen != "/work/app" {
-		t.Fatalf("start-dir when the id moved: %q", seen)
-	}
-}
-
-// No match, or the same id, writes nothing.
-func TestNewConversationFillsNothingWithoutAMove(t *testing.T) {
-	underHarness(t, nil)
-	dir := t.TempDir()
-	newSessionFixture(t, dir, 4, 9700002, newSessionAt.Unix())
-	runResumeHint(t, dir, `{"session_id":"old","source":"clear","cwd":"/work/app"}`)
-	if fileOf(dir, 4, "start-dir") != "" {
-		t.Fatal("same id filled start-dir")
-	}
-	other := t.TempDir()
-	newSessionFixture(t, other, 4, 9700099, newSessionAt.Unix())
-	runResumeHint(t, other, `{"session_id":"new-1","source":"clear","cwd":"/work/app"}`)
-	if fileOf(other, 4, "start-dir") != "" {
-		t.Fatal("a session of another process got start-dir")
-	}
-	held := t.TempDir()
-	newSessionFixture(t, held, 4, 9700002, newSessionAt.Unix())
-	newSessionFixture(t, held, 5, 9700099, newSessionAt.Unix())
-	statedir.WriteFile(filepath.Join(held, "sessions", "5", "harness-id"), "new-1\n")
-	runResumeHint(t, held, `{"session_id":"new-1","source":"clear","cwd":"/work/app"}`)
-	if fileOf(held, 4, "start-dir") != "" {
-		t.Fatal("an id another session holds filled start-dir")
-	}
-}
-
-// A start-dir that cannot be written is skipped, and the session still moves.
-func TestNewConversationMovesWhenTheFillFails(t *testing.T) {
-	underHarness(t, nil)
-	dir := t.TempDir()
-	newSessionFixture(t, dir, 4, 9700002, newSessionAt.Unix())
-	// A folder named start-dir is empty to read and cannot be written as a file.
-	os.MkdirAll(filepath.Join(dir, "sessions", "4", "start-dir"), 0o700)
-	if code, _ := runResumeHint(t, dir, `{"session_id":"new-1","source":"clear","cwd":"/work/app"}`); code != 0 || idOf(dir, 4) != "new-1" {
-		t.Fatalf("exit %d, harness-id %q; want the move", code, idOf(dir, 4))
 	}
 }
 

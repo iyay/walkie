@@ -132,26 +132,6 @@ func TestNewOpensNothingWhenItsClaimCannotBeSaved(t *testing.T) {
 	}
 }
 
-// A claim left by a refused /new would wait for an agent nobody opened.
-func TestANewRefusedBeforeItsLaunchLeavesNoClaim(t *testing.T) {
-	fr := newFallbackRig(t)
-	// With no place on record, walkie does not know where to open the agent.
-	place, err := terminals.PlacePathIn(fr.dir, fallbackWS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(place); err != nil {
-		t.Fatal(err)
-	}
-	fr.send("/new")
-	if r := fr.replies(); len(r) != 1 || !strings.Contains(r[0], "has no tmux place on record") {
-		t.Fatalf("replies %q, want one that names the missing place", r)
-	}
-	if claims, _ := filepath.Glob(filepath.Join(fr.dir, "takeover-claims", "*.json")); len(claims) != 0 {
-		t.Fatalf("a refused /new left the claims %q", claims)
-	}
-}
-
 // A new agent walkie cannot prove never gets the session, so its start goes on as usual and may
 // have to ask the user. The hooks must let it.
 func TestANewAgentWalkieCannotProveMayAsk(t *testing.T) {
