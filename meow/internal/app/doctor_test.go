@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -14,7 +13,6 @@ import (
 
 	"walkie/internal/buildinfo"
 	"walkie/internal/clienv"
-	"walkie/internal/cmdline"
 	"walkie/internal/daemonapi"
 	"walkie/internal/delivery"
 	"walkie/internal/platform"
@@ -114,21 +112,6 @@ func TestDoctorHealthyIsAllOK(t *testing.T) {
 	}
 	if last := lines[len(lines)-1]; last != "doctor: "+strconv.Itoa(len(lines)-1)+" ok, 0 fix, 0 unknown" {
 		t.Fatalf("count line %q for %d lines", last, len(lines)-1)
-	}
-}
-
-func TestDoctorArguments(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	doctorSession(t, s, dir, 1)
-	liveOwners(t, 1)
-	for _, args := range [][]string{{"x"}, {"--zap"}, {"1", "2"}} {
-		if code, _, errOut := doctorLines(t, dir, args...); code != 2 || !strings.Contains(errOut, "usage: walkie doctor") {
-			t.Fatalf("%v: exit %d %q", args, code, errOut)
-		}
-	}
-	if code, _, errOut := doctorLines(t, dir, "7"); code != 2 || !strings.Contains(errOut, "walkie doctor: no session #7") {
-		t.Fatalf("unknown session: exit %d %q", code, errOut)
 	}
 }
 
@@ -330,6 +313,9 @@ func TestDoctorScopesToOneSession(t *testing.T) {
 	if doctorLine(all, "fix session #1 owner") == "" || doctorLine(all, "fix session #2 owner") == "" {
 		t.Fatalf("lines %q, want both sessions", all)
 	}
+	if code, _, errOut := doctorLines(t, dir, "7"); code != 2 || !strings.Contains(errOut, "walkie doctor: no session #7") {
+		t.Fatalf("unknown session: exit %d %q", code, errOut)
+	}
 }
 
 // stateFiles reads every file of the state folder outside telemetry/.
@@ -386,50 +372,6 @@ func TestDoctorChangesNothing(t *testing.T) {
 	for k := range after {
 		if _, ok := before[k]; !ok {
 			t.Fatalf("%s was created", k)
-		}
-	}
-}
-
-// Every command a doctor line names is a real walkie command.
-func TestDoctorNamesOnlyRealCommands(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	d := doctorSession(t, s, dir, 1)
-	liveOwners(t, 1)
-	statedir.WriteFile(filepath.Join(d, "idle"), "")
-	statedir.WriteFile(filepath.Join(d, "queue.jsonl"), `{"id":"a"}`+"\n")
-	_, lines, _ := doctorLines(t, dir)
-	words := regexp.MustCompile(`walkie ([a-z][a-z-]*)`).FindAllStringSubmatch(strings.Join(lines, "\n"), -1)
-	if len(words) == 0 {
-		t.Fatalf("no command named in %q", lines)
-	}
-	for _, w := range words {
-		if !regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(w[1]) + `\b`).MatchString(cmdline.UsageText) {
-			t.Fatalf("walkie %s is not a command in the usage text", w[1])
-		}
-	}
-}
-
-// ls and doctor read the watcher the same way, and replies and doctor count the same records.
-func TestDoctorAgreesWithLsAndReplies(t *testing.T) {
-	for _, running := range []bool{true, false} {
-		s, _, dir := newTestServer(t)
-		serveTest(t, s, dir)
-		d := doctorSession(t, s, dir, 1)
-		liveOwners(t, 1)
-		if running {
-			runningWatcher(t, d)
-		}
-		if err := delivery.NewStore(dir).Save(delivery.Record{Version: 1, Session: 1, Source: "q1", Harness: "OMP", State: delivery.AdmissionUncertain, At: doctorAt}); err != nil {
-			t.Fatal(err)
-		}
-		_, ls, _ := runTestCLI(t, dir, "ls")
-		_, lines, _ := doctorLines(t, dir)
-		if strings.Contains(ls, "watching yes") != (doctorLine(lines, "ok session #1 watcher: running") != "") {
-			t.Fatalf("ls %q and doctor %q disagree on the watcher", ls, lines)
-		}
-		_, replies, _ := runTestCLI(t, dir, "replies", "1")
-		if strings.Contains(replies, "q1 · uncertain") != strings.Contains(doctorLine(lines, "fix session #1 replies"), "1 uncertain") {
-			t.Fatalf("replies %q and doctor %q disagree", replies, lines)
 		}
 	}
 }

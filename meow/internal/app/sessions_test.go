@@ -122,6 +122,10 @@ func TestSessionCommandsStartListStop(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "sessions", "1", "stop")); err != nil {
 		t.Fatalf("a new start dropped the pause: %v", err)
 	}
+	runningWatcher(t, filepath.Join(dir, "sessions", "2"))
+	if _, out, _ := runTestCLI(t, dir, "ls"); !strings.Contains(out, "watching yes") {
+		t.Fatalf("ls with a running watcher printed %q", out)
+	}
 }
 
 func TestSessionCommandsRefuseBadNumbers(t *testing.T) {
@@ -679,10 +683,17 @@ func TestSessionCloseLifecycle(t *testing.T) {
 		serveTest(t, s, dir)
 		t.Setenv("WALKIE_HARNESS", "Claude Code")
 		startSession(t, dir, "done")
+		group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
+		if err := os.WriteFile(filepath.Join(dir, "sessions", "1", "status-id"), []byte("PINNED1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 
 		code, out, errOut := runTestCLI(t, dir, "close", "1")
 		if code != 0 {
 			t.Fatalf("close: exit %d (%q %q)", code, out, errOut)
+		}
+		if !slices.Contains(wa.calls, "unpin "+group+" PINNED1") {
+			t.Fatalf("the session pin was not unpinned: %v", wa.calls)
 		}
 		if len(parkedIDs(t, dir)) != 1 || len(wa.left) != 0 || len(wa.deleted) != 0 {
 			t.Fatalf("parked %v left %v deleted %v", parkedIDs(t, dir), wa.left, wa.deleted)

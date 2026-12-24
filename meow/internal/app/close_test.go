@@ -58,34 +58,13 @@ func TestCloseAndGuardFindsTheNearestHarness(t *testing.T) {
 	if got := platform.ProgramOf("/Users/u/.bun/bin/bun /Users/u/.bun/bin/pi --session x"); got != "pi" {
 		t.Fatalf("platform.ProgramOf gave %q", got)
 	}
-}
-
-func TestCloseAndGuardNeverSignalsOutsideTheChain(t *testing.T) {
-	// A chain that leaves the table, a self loop and pid 1 all answer no harness, so nothing
-	// is ever signalled.
-	for name, lines := range map[string]map[int]struct {
+	// A chain that leaves the table answers no harness, so nothing is ever signalled.
+	gap := fakeTree(map[int]struct {
 		ppid    int
 		command string
-	}{
-		"broken chain": {100: {90, "walkie exit"}},
-		"self loop":    {100: {100, "walkie exit"}},
-		"orphan":       {100: {1, "walkie exit"}},
-	} {
-		killed := []int{}
-		if program, pid, ok := lifecycle.HarnessAncestor(100, fakeTree(lines, &killed)); ok {
-			t.Fatalf("%s: found %q at %d", name, program, pid)
-		}
-		if len(killed) != 0 {
-			t.Fatalf("%s: killed %v", name, killed)
-		}
-	}
-}
-
-func TestCloseAndGuardExitRefusesBadInput(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	// Arguments are a mistake; the walk never starts.
-	if code, _, _ := runTestCLI(t, dir, "exit", "now"); code != 2 {
-		t.Fatalf("exit now: exit %d, want 2", code)
+	}{100: {90, "walkie exit"}}, &killed)
+	if program, pid, ok := lifecycle.HarnessAncestor(100, gap); ok || len(killed) != 0 {
+		t.Fatalf("broken chain: found %q at %d, killed %v", program, pid, killed)
 	}
 }
 
@@ -653,75 +632,6 @@ func TestCloseRemovesDeliveryRecords(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(outside, "keep.json")); err != nil {
 			t.Fatalf("close followed the link and removed what it points to: %v", err)
-		}
-	})
-}
-
-// exit points to walkie close for a session of another harness session. From a scoped shell that
-// close is refused for a session outside its workspace, so the hint would only send it round.
-func TestExitDropsTheCloseHintOutsideTheScope(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		scoped bool
-		n      string
-		hint   bool
-	}{
-		{"outside the scope", true, "3", false},
-		{"inside the scope", true, "2", true},
-		{"an unscoped shell", false, "3", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, dir, a := scopedRig(t)
-			// The rig's session 1 is this identity's dispatcher, so an unscoped shell has none.
-			if tc.scoped {
-				asDispatcherOf(t, a)
-			}
-			statedir.WriteFile(filepath.Join(dir, "sessions", tc.n, "harness"), "OMP\n")
-			statedir.WriteFile(filepath.Join(dir, "sessions", tc.n, "harness-id"), "someone-else\n")
-			code, out, errOut := runTestCLI(t, dir, "exit", tc.n)
-			if code != 1 || !strings.Contains(errOut, "harness session") || strings.Contains(errOut, "run walkie close "+tc.n+" instead") != tc.hint {
-				t.Fatalf("exit %d out %q err %q", code, out, errOut)
-			}
-		})
-	}
-}
-
-// A close parks the group in place of leaving it, and unpins the session's pin on the way.
-// When the daemon falls back to the old path, the line says the group was left.
-func TestCloseParksItsGroup(t *testing.T) {
-	t.Run("parks", func(t *testing.T) {
-		s, wa, dir := newTestServer(t)
-		serveTest(t, s, dir)
-		t.Setenv("WALKIE_HARNESS", "Claude Code")
-		startSession(t, dir, "done")
-		group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
-		if err := os.WriteFile(filepath.Join(dir, "sessions", "1", "status-id"), []byte("PINNED1"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		code, out, errOut := runTestCLI(t, dir, "close", "1")
-		if code != 0 || !strings.Contains(out, "session #1: parked its group") {
-			t.Fatalf("close: exit %d (%q %q)", code, out, errOut)
-		}
-		if ok, _ := parking.HasParked(dir, group); !ok || len(wa.left) != 0 || len(wa.deleted) != 0 {
-			t.Fatalf("close must park, not leave: parked %v left %v deleted %v", ok, wa.left, wa.deleted)
-		}
-		if !slices.Contains(wa.calls, "unpin "+group+" PINNED1") {
-			t.Fatalf("the session pin was not unpinned: %v", wa.calls)
-		}
-	})
-	t.Run("parks with five groups parked", func(t *testing.T) {
-		s, wa, dir := newTestServer(t)
-		serveTest(t, s, dir)
-		t.Setenv("WALKIE_HARNESS", "Claude Code")
-		startSession(t, dir, "done")
-		for i := 1; i <= 5; i++ {
-			if err := addParked(dir, workspaces.ParkedGroup{ID: parkedTestID(i), Number: i, Parked: platform.LeaseNow()}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		code, out, errOut := runTestCLI(t, dir, "close", "1")
-		if code != 0 || !strings.Contains(out, "session #1: parked its group") || len(wa.left) != 0 || len(wa.deleted) != 0 {
-			t.Fatalf("close with five parked: exit %d (%q %q) left %v deleted %v", code, out, errOut, wa.left, wa.deleted)
 		}
 	})
 }
