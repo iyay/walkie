@@ -71,7 +71,7 @@ func TestInstallNotificationChoices(t *testing.T) {
 			t.Fatal(err)
 		}
 		dir := rec.wizard.StateDir
-		if push.NtfyTopic(dir) != "existing-topic" || push.NtfyURL(dir) != "https://existing.example" || push.NtfyToken(dir) != "keep-secret" {
+		if push.NtfyTopic(dir) != "existing-topic" || push.NtfyURL(dir) != "https://existing.example" || push.NtfyToken(dir, "https://existing.example") != "keep-secret" {
 			t.Fatalf("later changed the saved setup: topic %q, server %q", push.NtfyTopic(dir), push.NtfyURL(dir))
 		}
 	})
@@ -118,6 +118,9 @@ func TestInstallNotificationFailuresPreserveSettings(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			noPushEnv(t)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "" {
+					t.Error("the typed server got the token of the saved one")
+				}
 				if failure == "unauthorized" {
 					w.WriteHeader(http.StatusUnauthorized)
 				} else if failure == "server error" {
@@ -157,7 +160,7 @@ func TestInstallNotificationFailuresPreserveSettings(t *testing.T) {
 			if err != nil || !got.Applied {
 				t.Fatalf("optional failure broke install: %v", err)
 			}
-			if push.NtfyURL(rec.wizard.StateDir) != "https://old.example" || push.NtfyToken(rec.wizard.StateDir) != "test-secret" || push.NtfyTopic(rec.wizard.StateDir) != "old-topic" {
+			if push.NtfyURL(rec.wizard.StateDir) != "https://old.example" || push.NtfyToken(rec.wizard.StateDir, "https://old.example") != "test-secret" || push.NtfyTopic(rec.wizard.StateDir) != "old-topic" {
 				t.Fatal("failed test/configuration lost previous settings")
 			}
 			if failure == "save" {

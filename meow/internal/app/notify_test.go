@@ -736,6 +736,8 @@ func TestDaemonPostsToThePushServerTheRequestNames(t *testing.T) {
 			want: map[string][]string{"A": {"Bearer " + cli}}},
 		{name: "a server with no token sends none", cliURL: "A",
 			want: map[string][]string{"A": {""}}},
+		{name: "the token of another saved server stays home", cliURL: "A", fileURL: "B", fileToken: file,
+			want: map[string][]string{"A": {""}}},
 		{name: "none", want: map[string][]string{"DEF": {""}}},
 	}
 	for _, tc := range cases {

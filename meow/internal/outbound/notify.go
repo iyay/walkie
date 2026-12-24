@@ -63,7 +63,8 @@ func PushTarget(dir string, p *wire.PushRequest) (server, token string) {
 	if p.URL != "" {
 		return p.URL, p.Token
 	}
-	return push.NtfyURL(dir), push.NtfyToken(dir)
+	server = push.NtfyURL(dir)
+	return server, push.NtfyToken(dir, server)
 }
 
 // NotifyText is the daemon's alert: one line in state/meow-notify.log, and the same line to

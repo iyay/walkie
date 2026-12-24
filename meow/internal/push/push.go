@@ -28,12 +28,26 @@ func NtfyURL(dir string) string {
 	return NtfyDefault
 }
 
-// NtfyToken is the token a self-hosted server needs: the environment wins, then the state folder.
-func NtfyToken(dir string) string {
+// NtfyToken is the token to send to server, or none. A token is only for the server it was set
+// with, since whoever runs another server could read it and use it. The environment wins, then
+// the state folder. A token variable with no server variable is for the server in use.
+func NtfyToken(dir, server string) string {
 	if v := os.Getenv("WALKIE_NTFY_TOKEN"); v != "" {
-		return v
+		if own := os.Getenv("WALKIE_NTFY_URL"); own == "" || sameServer(own, server) {
+			return v
+		}
 	}
-	return strings.TrimSpace(statedir.SessionFile(dir, "ntfy-token"))
+	if sameServer(statedir.SessionFile(dir, "ntfy-url"), server) {
+		return strings.TrimSpace(statedir.SessionFile(dir, "ntfy-token"))
+	}
+	return ""
+}
+
+// sameServer says whether two addresses are one server. Only spaces around them and slashes at
+// their end may differ: a wrong no costs a refused push, a wrong yes gives a token away.
+func sameServer(a, b string) bool {
+	a, b = strings.TrimRight(strings.TrimSpace(a), "/"), strings.TrimRight(strings.TrimSpace(b), "/")
+	return a != "" && a == b
 }
 
 // NtfyTopic is the topic the user subscribed to. Empty or "off" means no pushes.
@@ -49,7 +63,8 @@ func NtfyTopic(dir string) string {
 // nothing is sent then. The topic is public, so the caller puts no secret in the push. The
 // server and the token are read here together, in this process.
 func Ntfy(dir, title, note, click string, high bool) error {
-	return NtfyTo(NtfyURL(dir), NtfyToken(dir), dir, title, note, click, high)
+	server := NtfyURL(dir)
+	return NtfyTo(server, NtfyToken(dir, server), dir, title, note, click, high)
 }
 
 // Sleep, PostTimeout and TotalLimit are vars so a test can make them short.

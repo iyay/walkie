@@ -17,7 +17,8 @@ import (
 // go, with its title. An item with no push of its own goes to the daemon's server, titled with
 // its session, so the user knows which chat to check.
 func PushAbout(dir string, it delivery.OutboxItem, st delivery.SessionState, note string, high bool) func() {
-	server, token, title := push.NtfyURL(dir), push.NtfyToken(dir), "walkie"
+	server, title := push.NtfyURL(dir), "walkie"
+	token := push.NtfyToken(dir, server)
 	if n := delivery.SessionOfChat(st, it.Req.To); n != 0 {
 		title = TitleFor(&clienv.Env{Dir: dir}, n)
 	}

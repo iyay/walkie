@@ -72,7 +72,8 @@ func DoctorPush(c *clienv.Env, r *DoctorReport, testPush bool) {
 		r.Line("ok", "push", "off")
 		return
 	}
-	server, token := strings.TrimRight(push.NtfyURL(c.Dir), "/"), push.NtfyToken(c.Dir)
+	server := strings.TrimRight(push.NtfyURL(c.Dir), "/")
+	token := push.NtfyToken(c.Dir, server)
 	var code int
 	var err error
 	if testPush {

@@ -102,7 +102,8 @@ func BuildPush(c *clienv.Env, opt SendOptions, d string) *wire.PushRequest {
 	}
 	// The daemon may run with another environment, so the push server and its token ride the
 	// request together, read here in one process. The socket is mode 0600 in the state folder.
-	return &wire.PushRequest{Title: TitleFor(c, opt.N), Note: note, Click: click, High: opt.Ask || opt.Emergency, URL: push.NtfyURL(c.Dir), Token: push.NtfyToken(c.Dir)}
+	server := push.NtfyURL(c.Dir)
+	return &wire.PushRequest{Title: TitleFor(c, opt.N), Note: note, Click: click, High: opt.Ask || opt.Emergency, URL: server, Token: push.NtfyToken(c.Dir, server)}
 }
 
 // PushSession tells the phone about a message at once from this side. A delivered send leaves

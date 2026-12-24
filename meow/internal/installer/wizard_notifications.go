@@ -53,7 +53,8 @@ func (w *Wizard) askNotifications(choices *Choices, step int) error {
 		return nil
 	case "custom":
 		w.say("Your ntfy server's web address; the phone app must use the same one.")
-		w.say("Credentials come from saved settings or WALKIE_NTFY_TOKEN.")
+		w.say("A saved token goes only to the server it was saved with. For another")
+		w.say("server, set WALKIE_NTFY_TOKEN before this step.")
 		server, err := w.ask(Indent+"Server URL:", "")
 		if err != nil {
 			return err
@@ -133,7 +134,7 @@ func (w *Wizard) TestNotifications(choices Choices) {
 		w.installLine(w.style(sgrDim, Indent+"Phone alerts: "+w.NotificationResult))
 		return
 	}
-	token := push.NtfyToken(w.StateDir)
+	token := push.NtfyToken(w.StateDir, server)
 	code, err := outbound.ProbeNtfy(server, w.NotificationTopic, token)
 	if err != nil || code != http.StatusOK {
 		w.NotificationResult = "test submission failed; phone receipt not confirmed"
