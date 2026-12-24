@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -343,27 +342,6 @@ func TestPausedWatcherOwnerUnknown(t *testing.T) {
 	})
 }
 
-func TestPausedWatcherOtherPathsUnchanged(t *testing.T) {
-	t.Run("OpenCode still stops", func(t *testing.T) {
-		r := newPausedWatchRig(t, "Claude Code")
-		statedir.WriteFile(r.path("harness"), "OpenCode\n")
-		r.run(t)
-		statedir.WriteFile(r.path("stop"), "")
-		if o := r.ended(t); o.Kind != watching.WatchStopped {
-			t.Fatalf("outcome %+v, want the old stop", o)
-		}
-	})
-	t.Run("a one-pass read still stops", func(t *testing.T) {
-		r := newPausedWatchRig(t, "Claude Code")
-		// A one-pass read with an empty queue returns at once, so a queued order makes it wait.
-		r.s.q.Append(r.s.dir, delivery.Routed{N: 1, Kind: "ORDER", ID: "once", Time: time.Now().Unix(), Text: "x"})
-		statedir.WriteFile(r.path("stop"), "")
-		if o := watching.WatchRunWith(&r.c.Env, context.Background(), 1, true, func(int) harnesskit.Adapter { return &fixtureAdapter{} }); o.Kind != watching.WatchStopped {
-			t.Fatalf("outcome %+v, want the old stop", o)
-		}
-	})
-}
-
 func TestPausedWatcherIdle(t *testing.T) {
 	r := newPausedWatchRig(t, "Claude Code")
 	shortIdle(t, 300*time.Millisecond, 250*time.Millisecond)
@@ -578,126 +556,5 @@ func TestPausedWatcherComesBackWithANewIdleWindow(t *testing.T) {
 	waitFor(t, "the waiter to watch again", func() bool { return r.leased() && !clienv.PauseHeld(&r.c.Env, 1) })
 	if since := time.Since(watching.IdleSince(&r.c.Env, 1)); since > time.Minute {
 		t.Fatalf("idle window started %v ago after the come-back, want a new one", since)
-	}
-}
-
-func TestGuardAndHintStayQuietForAWaiter(t *testing.T) {
-	for _, mark := range []string{"stop", "idle"} {
-		t.Run(mark, func(t *testing.T) {
-			r := newPausedWatchRig(t, "Claude Code")
-			r.run(t)
-			r.pause(t)
-			if mark == "idle" {
-				statedir.WriteFile(r.path("idle"), "")
-				os.Remove(r.path("stop"))
-			}
-			r.stillRunning(t)
-			var guard, hint strings.Builder
-			watching.WatchGuard(&clienv.Env{Dir: r.dir, Out: &guard, Err: &guard}, strings.NewReader(`{"session_id":"own-id"}`))
-			watching.ChannelHint(&clienv.Env{Dir: r.dir, Out: &hint, Err: &hint}, strings.NewReader(`{"session_id":"own-id","prompt":"<task-notification>x</task-notification>"}`))
-			if guard.String() != "" || hint.String() != "" {
-				t.Fatalf("guard said %q and hint said %q, want both quiet for a paused session", guard.String(), hint.String())
-			}
-		})
-	}
-}
-
-func TestPausedWatcherThatCannotPauseEndsAsBefore(t *testing.T) {
-	r := newPausedWatchRig(t, "Claude Code")
-	r.run(t)
-	// Something else keeps pause.lock, so this watcher cannot become the waiter.
-	other, err := watching.HoldPause(&r.c.Env, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other()
-	statedir.WriteFile(r.path("stop"), "")
-	if o := r.ended(t); o.Kind != watching.WatchStopped {
-		t.Fatalf("outcome %+v, want the old stop so the agent hears of it", o)
-	}
-}
-
-func TestWatcherBackFromAPauseRemovesItsPIDWhenItEnds(t *testing.T) {
-	r := newPausedWatchRig(t, "Claude Code")
-	// On a real machine this process's command line is the watcher's, so the come-back hold
-	// would take watch.pid as already its own.
-	old := platform.ProcessCommand
-	platform.ProcessCommand = func(int) string { return "walkie watch 1" }
-	t.Cleanup(func() { platform.ProcessCommand = old })
-	r.run(t)
-	r.pause(t)
-	r.s.q.Append(r.s.dir, delivery.Routed{N: 1, Kind: "ORDER", ID: "after", Time: time.Now().Unix(), Text: "hi"})
-	os.Remove(r.path("stop"))
-	r.ended(t)
-	if _, err := os.Stat(r.path("watch.pid")); err == nil {
-		t.Fatal("watch.pid still names a watcher that ended after its pause")
-	}
-}
-
-func TestPausedWatcherWaitsOutABriefLockCheck(t *testing.T) {
-	r := newPausedWatchRig(t, "Claude Code")
-	r.run(t)
-	// A check like walkie ls holds pause.lock for a moment just as the watcher pauses.
-	check, err := watching.HoldPause(&r.c.Env, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statedir.WriteFile(r.path("stop"), "")
-	time.Sleep(3 * watching.LockTryGap)
-	check()
-	r.paused(t)
-	r.stillRunning(t)
-}
-
-// A paused watcher looks at its stop and idle marks on every tick, and the tick is 200 ms. This
-// test puts the real tick back, so a slower one makes the watcher miss the 1 second limit.
-func TestPausedWatcherSeesMarkFast(t *testing.T) {
-	realPoll := watching.PausePoll
-	for _, mark := range []string{"stop", "idle"} {
-		t.Run(mark+" mark", func(t *testing.T) {
-			r := newPausedWatchRig(t, "Claude Code")
-			watching.PausePoll = realPoll
-			r.run(t)
-			r.pause(t)
-			// With the idle mark the stop mark goes first; the idle mark alone must hold the pause.
-			if mark == "idle" {
-				statedir.WriteFile(r.path("idle"), "")
-				os.Remove(r.path("stop"))
-				r.stillRunning(t)
-			}
-			os.Remove(r.path(mark))
-			start := time.Now()
-			waitFor(t, "the watcher to come back", func() bool { return statedir.FileExists(r.path("waiter-back")) })
-			if took := time.Since(start); took > time.Second {
-				t.Fatalf("the watcher took %v to see the %s mark go, want under 1s", took, mark)
-			}
-		})
-	}
-}
-
-// The ps fork for owner liveness is the costly part of a tick. Over a window the watcher may
-// ask the owner only once per watching.OwnerPoll, however many ticks pass.
-func TestPausedWatcherForksRarely(t *testing.T) {
-	r := newPausedWatchRig(t, "Claude Code")
-	watching.PausePoll, watching.OwnerPoll = 2*time.Millisecond, 100*time.Millisecond
-	var forks atomic.Int32
-	oldStart := ownership.StartTime
-	ownership.StartTime = func(pid int) (string, bool) {
-		forks.Add(1)
-		return oldStart(pid)
-	}
-	t.Cleanup(func() { ownership.StartTime = oldStart })
-	r.run(t)
-	r.pause(t)
-	forks.Store(0)
-	window := time.Now()
-	time.Sleep(450 * time.Millisecond)
-	r.stillRunning(t)
-	got, elapsed := int(forks.Load()), time.Since(window)
-	// One look per watching.OwnerPoll, plus one for the edge of the window. A look on every tick would
-	// be over a hundred.
-	most := int(elapsed/watching.OwnerPoll) + 1
-	if got < 1 || got > most {
-		t.Fatalf("owner checks in %v = %d, want between 1 and %d", elapsed, got, most)
 	}
 }

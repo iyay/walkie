@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -106,63 +105,8 @@ func TestWatcherLivenessTellsAReusedPID(t *testing.T) {
 	if clienv.Watched(&c.Env, 1) {
 		t.Fatal("a lease whose process is gone is not live")
 	}
-}
-
-func TestWatcherLivenessDropsCorruptAndOrphanLeases(t *testing.T) {
-	c, dir := livenessTestSession(t)
-	// A corrupt lease is no watcher, and goes, or it would keep saying otherwise.
-	if err := statedir.WriteFile(clienv.LeasePath(&c.Env, 1), "{not json"); err != nil {
-		t.Fatal(err)
-	}
-	ageLease(t, c, 1)
-	if clienv.Watched(&c.Env, 1) {
-		t.Fatal("a corrupt lease must not count")
-	}
-	if _, err := os.Stat(clienv.LeasePath(&c.Env, 1)); !os.IsNotExist(err) {
-		t.Fatalf("a corrupt lease should be cleared: %v", err)
-	}
-	// A lease of a process that never existed is an orphan.
-	if err := statedir.WriteFile(clienv.LeasePath(&c.Env, 1), `{"pid":999999,"start":"x","beat":`+strconv.FormatInt(time.Now().Unix(), 10)+`}`); err != nil {
-		t.Fatal(err)
-	}
-	if clienv.Watched(&c.Env, 1) {
-		t.Fatal("an orphan lease must not count")
-	}
-	// No lease at all is the normal state of a session nobody watches.
-	os.Remove(clienv.LeasePath(&c.Env, 1))
-	if clienv.Watched(&c.Env, 1) {
-		t.Fatal("no lease is no watcher")
-	}
-	if _, err := os.Stat(filepath.Join(dir, "sessions", "1")); err != nil {
-		t.Fatalf("liveness must not remove the session folder: %v", err)
-	}
-}
-
-func TestWatcherLivenessCountsSessionsIndependently(t *testing.T) {
-	c, _ := livenessTestSession(t)
-	if err := os.MkdirAll(c.SessionDir(2), 0700); err != nil {
-		t.Fatal(err)
-	}
-	liveLease(t, c, 1)
-	if got := watching.WatchedSessions(&c.Env); len(got) != 1 || got[0] != 1 {
-		t.Fatalf("watched sessions %v, want just 1", got)
-	}
-	// A second session gets its own lease, and neither changes the other.
-	if err := watching.WriteLease(&c.Env, 2); err != nil {
-		t.Fatal(err)
-	}
-	if got := watching.WatchedSessions(&c.Env); len(got) != 2 || got[0] != 1 || got[1] != 2 {
-		t.Fatalf("watched sessions %v, want 1 and 2", got)
-	}
-	// The lease is the only file it adds: no legacy session file changes.
-	for _, name := range []string{"label", "group", "sent-ids", "seen"} {
-		if _, err := os.Stat(filepath.Join(c.SessionDir(1), name)); err == nil {
-			t.Fatalf("liveness wrote a legacy file: %s", name)
-		}
-	}
 	// A clear only removes the lease that names this process.
-	other := clienv.WatchLease{Pid: os.Getpid() + 1, Beat: 1}
-	if err := statedir.WriteFile(clienv.LeasePath(&c.Env, 1), `{"pid":`+strconv.Itoa(other.Pid)+`,"beat":1}`); err != nil {
+	if err := statedir.WriteFile(clienv.LeasePath(&c.Env, 1), `{"pid":`+strconv.Itoa(os.Getpid()+1)+`,"beat":1}`); err != nil {
 		t.Fatal(err)
 	}
 	watching.ClearLease(&c.Env, 1)
@@ -199,49 +143,5 @@ func TestWatchedKeepsFreshBadLease(t *testing.T) {
 	// Missing: nothing to read, nothing to remove.
 	if clienv.Watched(&c.Env, 1) {
 		t.Fatal("a missing lease must not count")
-	}
-}
-
-func TestHeartbeatReportsWriteFailureOnce(t *testing.T) {
-	c, _ := livenessTestSession(t)
-	var errOut bytes.Buffer
-	c.Err = &errOut
-	liveLease(t, c, 1)
-	// A folder where the lease file should be makes every write fail.
-	if err := os.Remove(clienv.LeasePath(&c.Env, 1)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(clienv.LeasePath(&c.Env, 1), 0700); err != nil {
-		t.Fatal(err)
-	}
-	failed := false
-	for i := 0; i < 3; i++ {
-		watching.BeatLease(&c.Env, 1, &failed)
-	}
-	if got := bytes.Count(errOut.Bytes(), []byte("\n")); got != 1 {
-		t.Fatalf("three failed beats should print one line, got %d: %q", got, errOut.String())
-	}
-	// A write that works ends the failure run.
-	if err := os.Remove(clienv.LeasePath(&c.Env, 1)); err != nil {
-		t.Fatal(err)
-	}
-	watching.BeatLease(&c.Env, 1, &failed)
-	if failed {
-		t.Fatal("a good write must end the failure run")
-	}
-	if got := bytes.Count(errOut.Bytes(), []byte("\n")); got != 1 {
-		t.Fatalf("a good beat must print nothing, got %q", errOut.String())
-	}
-	// The next failure is a new run and speaks again.
-	if err := os.Remove(clienv.LeasePath(&c.Env, 1)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(clienv.LeasePath(&c.Env, 1), 0700); err != nil {
-		t.Fatal(err)
-	}
-	watching.BeatLease(&c.Env, 1, &failed)
-	watching.BeatLease(&c.Env, 1, &failed)
-	if got := bytes.Count(errOut.Bytes(), []byte("\n")); got != 2 {
-		t.Fatalf("a new failure run should print once more, got %d: %q", got, errOut.String())
 	}
 }

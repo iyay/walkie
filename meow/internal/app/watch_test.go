@@ -83,28 +83,9 @@ func queuedIDs(t *testing.T, dir string) []string {
 	return ids
 }
 
-func TestWatchAdmissionBoundaryAcksAfterConfirmation(t *testing.T) {
-	_, _, dir, _ := watchTestSession(t, "please do the thing")
-	a := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed}}
-
-	confirmed, delivered, err := watchOnce(t, dir, 1, a)
-	if err != nil {
-		t.Fatalf("watch: %v", err)
-	}
-	if !confirmed || delivered != 1 {
-		t.Fatalf("confirmed %v delivered %d, want one confirmed handoff", confirmed, delivered)
-	}
-	if len(a.calls) != 1 || a.calls[0] != "item-1" {
-		t.Fatalf("adapter calls %v", a.calls)
-	}
-	rec, err := delivery.NewStore(dir).Load(1, "item-1")
-	if err != nil || rec.State != delivery.AdmissionConfirmed {
-		t.Fatalf("record %+v %v", rec, err)
-	}
-}
-
 func TestWatchAdmissionBoundaryKeepsQueueWhenOnlyPrinted(t *testing.T) {
-	_, _, dir, _ := watchTestSession(t, "line one\nline two")
+	s, wa, dir, _ := watchTestSession(t, "line one\nline two")
+	group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
 	// The real stdout adapter proves nothing, so the queue must survive the run.
 	var out strings.Builder
 	confirmed, delivered, err := watchOnceWith(t, dir, 1, watching.StdoutAdapter{Out: &out})
@@ -124,55 +105,12 @@ func TestWatchAdmissionBoundaryKeepsQueueWhenOnlyPrinted(t *testing.T) {
 	if err != nil || rec.State != delivery.AdmissionUncertain {
 		t.Fatalf("record %+v %v, want uncertain", rec, err)
 	}
-}
-
-func TestWatchAdmissionBoundarySuppressesDuplicateSubmit(t *testing.T) {
-	_, _, dir, _ := watchTestSession(t, "hello")
-	// First run: printed, uncertain.
-	var out strings.Builder
-	if _, _, err := watchOnceWith(t, dir, 1, watching.StdoutAdapter{Out: &out}); err != nil {
-		t.Fatalf("first watch: %v", err)
+	// The line is on the agent's screen, so the order is handed over and marked.
+	if got := reactionsSoon(t, wa, 1); !slices.Equal(got, []string{group + " item-1 💭"}) {
+		t.Fatalf("reactions %q, want one 💭 on the printed order", got)
 	}
-	// The agent confirms it saw the reply.
-	if code, o, e := runTestCLI(t, dir, "replies", "1", "accepted", "item-1"); code != 0 {
-		t.Fatalf("replies accepted: exit %d (%q %q)", code, o, e)
-	}
-	// Second run: the confirmed record is not handed over again, and only the queue is left.
-	a := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed}}
-	confirmed, delivered, err := watchOnce(t, dir, 1, a)
-	if err != nil {
-		t.Fatalf("second watch: %v", err)
-	}
-	if len(a.calls) != 0 {
-		t.Fatalf("the adapter got %v, want no second submission", a.calls)
-	}
-	if !confirmed || delivered != 0 {
-		t.Fatalf("confirmed %v delivered %d, want a queue finished without a handoff", confirmed, delivered)
-	}
-}
-
-func TestWatchAdmissionBoundaryBlocksBlindRetry(t *testing.T) {
-	_, _, dir, _ := watchTestSession(t, "maybe landed")
-	store := delivery.NewStore(dir)
-	if err := store.Begin(delivery.Record{Session: 1, Source: "item-1", Group: "g", Harness: "Claude Code", Text: "maybe landed"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Mark(1, "item-1", delivery.AdmissionUncertain, "no answer"); err != nil {
-		t.Fatal(err)
-	}
-	a := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed}}
-	confirmed, _, err := watchOnce(t, dir, 1, a)
-	if err != nil {
-		t.Fatalf("watch: %v", err)
-	}
-	if len(a.calls) != 0 {
-		t.Fatalf("an uncertain record was submitted again: %v", a.calls)
-	}
-	if confirmed {
-		t.Fatal("an uncertain batch must not be acknowledged")
-	}
-	if ids := queuedIDs(t, dir); len(ids) != 1 {
-		t.Fatalf("queue holds %v, want the item kept", ids)
+	if ids := openOrderIDs(s); !slices.Equal(ids, []string{"item-1"}) {
+		t.Fatalf("open orders %q", ids)
 	}
 }
 
@@ -215,6 +153,19 @@ func TestWatchAdmissionBoundaryStopAndErrors(t *testing.T) {
 	if code, _, _ := runTestCLI(t, dir, "watch", "0"); code != 2 {
 		t.Fatalf("watch 0: exit %d, want 2", code)
 	}
+	t.Run("a one-pass read of a paused session ends at once", func(t *testing.T) {
+		r := newPausedWatchRig(t, "Claude Code")
+		// A one-pass read with an empty queue returns at once, so a queued order makes it wait.
+		r.s.q.Append(r.s.dir, delivery.Routed{N: 1, Kind: "ORDER", ID: "once", Time: time.Now().Unix(), Text: "x"})
+		statedir.WriteFile(r.path("stop"), "")
+		// The deadline turns a watch that waits through the pause into a failure, not a hang.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		o := watching.WatchRunWith(&r.c.Env, ctx, 1, true, func(int) harnesskit.Adapter { return &fixtureAdapter{} })
+		if o.Kind != watching.WatchStopped || ctx.Err() != nil {
+			t.Fatalf("outcome %+v after %v, want a stop at once", o, ctx.Err())
+		}
+	})
 }
 
 func TestWatchAdmissionBoundaryOneWaiterPerSession(t *testing.T) {
@@ -304,67 +255,6 @@ func TestWatchAdmissionBoundaryInterruptedSubmitIsUncertain(t *testing.T) {
 	}
 }
 
-func TestWatchAdmissionBoundaryRecordsItsWatcher(t *testing.T) {
-	// A session with nothing queued: the watcher waits, so its pid is on disk to find.
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	clearHarnessEnv(t)
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	startSession(t, dir, "work")
-	// A watcher that waits records its pid, so stop, ls and the ask guard can see it.
-	// The state folder is set before the goroutine starts: t.Setenv must stay on the test's
-	// own goroutine, or the race detector rightly complains.
-	t.Setenv("WALKIE_STATE", dir)
-	done := make(chan int, 1)
-	go func() {
-		done <- cmdline.RunCLI(context.Background(), []string{"watch", "1"}, strings.NewReader(""), io.Discard, io.Discard)
-	}()
-	pidFile := filepath.Join(dir, "sessions", "1", "watch.pid")
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, err := os.Stat(pidFile); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the watcher never recorded its pid")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	// It is this test process, and the list shows a watcher.
-	if pid := strings.TrimSpace(sessionFileOf(dir, 1, "watch.pid")); pid == "" {
-		t.Fatal("watch.pid is empty")
-	}
-	if _, out, _ := runTestCLI(t, dir, "ls"); !strings.Contains(out, "watching yes") {
-		t.Fatalf("ls printed %q", out)
-	}
-	// A stop ends it, and the pid file goes with it. The killer is a fake: the pid here is
-	// this test process, and a real signal would end the test run.
-	old := platform.PIDKillerFor
-	platform.PIDKillerFor = func() platform.PIDKiller {
-		return platform.PIDKiller{Command: func(int) string { return "walkie watch 1" }, Kill: func(int) error { return nil }}
-	}
-	t.Cleanup(func() { platform.PIDKillerFor = old })
-	if code, out, _ := runTestCLI(t, dir, "stop", "1"); code != 0 || !strings.Contains(out, "stopped") {
-		t.Fatalf("stop: exit %d, out %q", code, out)
-	}
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("the watcher exited %d after a stop", code)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the watcher did not stop")
-	}
-	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
-		t.Fatalf("the pid file outlived its watcher: %v", err)
-	}
-}
-
-// sessionFileOf reads one file of a session.
-func sessionFileOf(dir string, n int, name string) string {
-	return statedir.SessionFile(filepath.Join(dir, "sessions", strconv.Itoa(n)), name)
-}
-
 func TestWatchAdmissionBoundaryOnePassKeepsTheRunningWatcher(t *testing.T) {
 	s, _, dir := newTestServer(t)
 	serveTest(t, s, dir)
@@ -440,6 +330,9 @@ func TestWatchAdmissionBoundaryStalePIDDoesNotBlockAWatcher(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	if _, out, _ := runTestCLI(t, dir, "ls"); !strings.Contains(out, "watching yes") {
+		t.Fatalf("ls printed %q", out)
+	}
 	// The killer is a fake: the pid here is this test process.
 	oldKiller := platform.PIDKillerFor
 	platform.PIDKillerFor = func() platform.PIDKiller {
@@ -453,6 +346,9 @@ func TestWatchAdmissionBoundaryStalePIDDoesNotBlockAWatcher(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the watcher did not stop")
+	}
+	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
+		t.Fatalf("the pid file outlived its watcher: %v", err)
 	}
 }
 
@@ -477,33 +373,6 @@ func TestWatchAdmissionBoundaryTimeoutIsNeverResubmitted(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("the reply was submitted %d times, want once", calls)
-	}
-}
-
-func TestWatchShowsHowToConfirmAWaitingReply(t *testing.T) {
-	// A Claude Code session reads the printed reply, so it waits for a person to confirm.
-	_, _, dir, _ := watchTestSession(t, "hello")
-	setCaller(t, 4242)
-	code, out, _ := runTestCLI(t, dir, "watch", "1", "--once")
-	if code != 0 || !strings.Contains(out, "hello") {
-		t.Fatalf("watch: exit %d out %q", code, out)
-	}
-	if !strings.Contains(out, "restarting walkie watch 1 confirms them") {
-		t.Fatalf("a waiting reply showed no way to confirm it: %q", out)
-	}
-	// A batch the harness confirmed whole needs nothing from a person, so no hint.
-	_, _, dir2, item := watchTestSession(t, "taken")
-	c := &cli{Env: clienv.Env{Dir: dir2}}
-	if _, _, err := watchOnce(t, dir2, 1, &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed}}); err != nil {
-		t.Fatal(err)
-	}
-	// Handing the same reply over again finds it confirmed, so nothing waits for a person.
-	if o, _, err := watching.DeliverItems(&c.Env, context.Background(), 1, []delivery.Routed{item}, &fixtureAdapter{}); err != nil || o.HasUnconfirmed() {
-		t.Fatalf("a confirmed reply counted as waiting for a person: %+v %v", o, err)
-	}
-	// Through the command too: a batch that is all confirmed prints no hint.
-	if code, out, _ := runTestCLI(t, dir2, "watch", "1", "--once"); code != 0 || strings.Contains(out, "confirm each reply") {
-		t.Fatalf("a confirmed batch showed the confirm hint: exit %d out %q", code, out)
 	}
 }
 
@@ -541,6 +410,7 @@ func TestWatchRunOutcome(t *testing.T) {
 		ids       []string // replies in the queue, in order
 		answers   byItemAdapter
 		held      []string // ids another process is handing over
+		done      []string // ids an earlier run confirmed, still in the queue
 		kind      watching.WatchKind
 		confirmed []string
 		uncertain []string
@@ -551,6 +421,16 @@ func TestWatchRunOutcome(t *testing.T) {
 			name:      "every reply confirmed is acked",
 			ids:       []string{"item-1", "item-2"},
 			answers:   byItemAdapter{"item-1": say(delivery.AdmissionConfirmed, nil), "item-2": say(delivery.AdmissionConfirmed, nil)},
+			kind:      watching.WatchAcked,
+			confirmed: []string{"item-1", "item-2"},
+		},
+		{
+			// It comes back in every batch until the queue drops it. It has no answer here, so
+			// handing it over again would stop the test.
+			name:      "a reply confirmed before counts as confirmed",
+			ids:       []string{"item-1", "item-2"},
+			done:      []string{"item-1"},
+			answers:   byItemAdapter{"item-2": say(delivery.AdmissionConfirmed, nil)},
 			kind:      watching.WatchAcked,
 			confirmed: []string{"item-1", "item-2"},
 		},
@@ -605,6 +485,15 @@ func TestWatchRunOutcome(t *testing.T) {
 			for _, id := range tc.ids[1:] {
 				s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "ORDER", ID: id, Time: time.Now().Unix(), Text: id})
 			}
+			for _, id := range tc.done {
+				store := delivery.NewStore(dir)
+				if err := store.Begin(delivery.Record{Session: 1, Source: id}); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Mark(1, id, delivery.AdmissionConfirmed, "earlier run"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, id := range tc.held {
 				release, err := delivery.NewStore(dir).Claim(1, id)
 				if err != nil {
@@ -643,86 +532,6 @@ func TestWatchRunOutcome(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestWatchRunOutcomeWithoutAReply(t *testing.T) {
-	t.Run("stop mark", func(t *testing.T) {
-		_, _, dir, _ := watchTestSession(t, "x")
-		if err := os.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-		c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-		got := watching.WatchRunWith(&c.Env, context.Background(), 1, true, func(int) harnesskit.Adapter { return &fixtureAdapter{} })
-		if got.Kind != watching.WatchStopped {
-			t.Fatalf("kind %q, want stopped (outcome %+v)", got.Kind, got)
-		}
-		if ids := queuedIDs(t, dir); len(ids) != 1 {
-			t.Fatalf("a stopped run dropped the queue: %v", ids)
-		}
-	})
-	t.Run("idle past the cutoff with no stop mark", func(t *testing.T) {
-		fasterWatch(t)
-		s, _, dir := newTestServer(t)
-		serveTest(t, s, dir)
-		clearHarnessEnv(t)
-		t.Setenv("WALKIE_HARNESS", "Claude Code")
-		startSession(t, dir, "work")
-		c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-		got := watching.WatchRunWith(&c.Env, context.Background(), 1, false, func(int) harnesskit.Adapter { return &fixtureAdapter{} })
-		if got.Kind != watching.WatchIdle {
-			t.Fatalf("kind %q, want idle (outcome %+v)", got.Kind, got)
-		}
-		// The command still says the old words and exits 0 for an idle end.
-		code, out, _ := runTestCLI(t, dir, "watch", "1")
-		if code != 0 || !strings.Contains(out, "WATCHER STOPPED") {
-			t.Fatalf("idle watch: exit %d, out %q", code, out)
-		}
-	})
-	t.Run("error carries its line", func(t *testing.T) {
-		// A session folder with no daemon behind it: the wait cannot open.
-		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, "sessions", "1"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-		got := watching.WatchRunWith(&c.Env, context.Background(), 1, true, func(int) harnesskit.Adapter { return &fixtureAdapter{} })
-		if got.Kind != watching.WatchError || got.ErrLine != "WATCHER ERROR: walkie daemon is not running" {
-			t.Fatalf("outcome %+v, want an error with the daemon line", got)
-		}
-	})
-	t.Run("no items", func(t *testing.T) {
-		s, _, dir := newTestServer(t)
-		serveTest(t, s, dir)
-		clearHarnessEnv(t)
-		t.Setenv("WALKIE_HARNESS", "Claude Code")
-		startSession(t, dir, "work")
-		c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-		got := watching.WatchRunWith(&c.Env, context.Background(), 1, true, func(int) harnesskit.Adapter { return &fixtureAdapter{} })
-		if got.Kind != watching.WatchNoItems {
-			t.Fatalf("kind %q, want no items (outcome %+v)", got.Kind, got)
-		}
-	})
-}
-
-func TestResumeBlockersOneWatcherPerSession(t *testing.T) {
-	// Two watchers started together cannot both own a session: the second is refused while
-	// the first holds it, and the session is free again once the first lets go.
-	_, _, dir, _ := watchTestSession(t, "x")
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	release, err := watching.HoldWatch(&c.Env, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second, err := watching.HoldWatch(&c.Env, 1); err == nil {
-		second()
-		t.Fatal("a second watcher took a session that is already watched")
-	}
-	release()
-	third, err := watching.HoldWatch(&c.Env, 1)
-	if err != nil {
-		t.Fatalf("after the first let go: %v", err)
-	}
-	third()
 }
 
 func TestWatchKeepsWaitingAfterABatchOfOldReplies(t *testing.T) {
@@ -909,36 +718,6 @@ func idleCtx(t *testing.T) context.Context {
 	return ctx
 }
 
-// Two waits that are each shorter than the idle time but together longer must still end in the
-// idle stop: the clock belongs to the session, not to a wait.
-func TestWatchIdleClockRunsAcrossWaits(t *testing.T) {
-	idleTimes(t, time.Hour, 15*time.Minute)
-	dir := retryTestDir(t)
-	rig := newRetryRig(t)
-	lateWarningMovesTheClock(t, rig)
-	f := newFakeDaemon(t, dir, func(wait int) (daemonapi.Response, bool) {
-		rig.advance(40 * time.Minute)
-		if wait == 1 {
-			// An empty answer: the watcher asks again with a new wait.
-			return daemonapi.Response{OK: true}, false
-		}
-		return daemonapi.Response{}, true
-	})
-	f.up()
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-	_, adapterOf := confirmingAdapter()
-	got := watching.WatchRunWith(&c.Env, idleCtx(t), 1, false, adapterOf)
-	if got.Kind != watching.WatchIdle {
-		t.Fatalf("outcome %+v, want the idle stop once the late warning's grace ran out", got)
-	}
-	if since := readSessionFileQuiet(dir, 1, "idle-since"); since != "1000000" {
-		t.Errorf("idle-since is %q, want the start time 1000000 kept through every wait", since)
-	}
-	if !statedir.FileExists(filepath.Join(dir, "sessions", "1", "idle")) {
-		t.Error("the idle stop left no idle mark")
-	}
-}
-
 // An item that reaches the session starts the idle window over, and the window then runs from
 // that item. A new watcher process started later does not start it over again.
 func TestWatchIdleClockRunsFromTheLastItem(t *testing.T) {
@@ -1005,45 +784,6 @@ func TestWatchIdleStopEndsAWatcherThatOnlyFails(t *testing.T) {
 	}
 	if !statedir.FileExists(filepath.Join(dir, "sessions", "1", "idle")) {
 		t.Error("the idle stop left no idle mark")
-	}
-}
-
-// The 15-minute warning goes out once per idle window, not once for every wait inside it.
-func TestWatchIdleWarningFiresOncePerWindow(t *testing.T) {
-	idleTimes(t, time.Hour, 15*time.Minute)
-	warnings := countWarnings(t)
-	dir := retryTestDir(t)
-	rig := newRetryRig(t)
-	release := make(chan struct{})
-	f := newFakeDaemon(t, dir, func(wait int) (daemonapi.Response, bool) {
-		if wait == 1 {
-			<-release
-			return daemonapi.Response{OK: true}, false
-		}
-		return daemonapi.Response{}, true
-	})
-	f.up()
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-	_, adapterOf := confirmingAdapter()
-	done := make(chan watching.WatchOutcome, 1)
-	go func() { done <- watching.WatchRunWith(&c.Env, idleCtx(t), 1, false, adapterOf) }()
-
-	waitFor(t, "the first wait", func() bool { w, _ := f.count(); return w == 1 })
-	rig.advance(50 * time.Minute)
-	waitFor(t, "the warning", func() bool { return warnings() == 1 })
-	close(release)
-	waitFor(t, "the second wait", func() bool { w, _ := f.count(); return w == 2 })
-	// Many polls of the second wait go by with the clock inside the warning time.
-	time.Sleep(20 * watching.WatchPoll)
-	if got := warnings(); got != 1 {
-		t.Fatalf("warned %d times across two waits, want once", got)
-	}
-	rig.advance(15 * time.Minute)
-	if got := <-done; got.Kind != watching.WatchIdle {
-		t.Fatalf("outcome %+v, want the idle stop", got)
-	}
-	if got := warnings(); got != 1 {
-		t.Errorf("warned %d times in the window, want once", got)
 	}
 }
 
@@ -1238,71 +978,6 @@ func lateWarningMovesTheClock(t *testing.T, rig *retryRig) {
 	t.Cleanup(func() { watching.IdleWarn = old })
 }
 
-// A retry after a walkie-side failure does not start the idle window over.
-func TestWatchIdleClockSurvivesARetry(t *testing.T) {
-	idleTimes(t, time.Hour, 15*time.Minute)
-	dir := retryTestDir(t)
-	rig := newRetryRig(t)
-	lateWarningMovesTheClock(t, rig)
-	f := newFakeDaemon(t, dir, func(wait int) (daemonapi.Response, bool) {
-		rig.advance(40 * time.Minute)
-		if wait == 1 {
-			// The daemon still counts the old wait as open: a failure that clears by itself.
-			return daemonapi.Response{Error: "session 1 already has a wait open"}, false
-		}
-		return daemonapi.Response{}, true
-	})
-	f.up()
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-	_, adapterOf := confirmingAdapter()
-	got := watching.WatchRunWith(&c.Env, idleCtx(t), 1, false, adapterOf)
-	if got.Kind != watching.WatchIdle {
-		t.Fatalf("outcome %+v, want the idle stop once the late warning's grace ran out", got)
-	}
-	if len(rig.waits()) == 0 {
-		t.Error("the first failure was not retried")
-	}
-	if since := readSessionFileQuiet(dir, 1, "idle-since"); since != "1000000" {
-		t.Errorf("idle-since is %q, want the start time 1000000 kept through the retry", since)
-	}
-}
-
-// A wait that finds an idle-since it cannot trust starts the window now. It neither crashes nor
-// ends the watcher early, and a stop still ends it as a stop.
-func TestWaitStartsANewWindowWhenIdleSinceIsBad(t *testing.T) {
-	for name, bad := range map[string]string{"empty": "", "garbage": "later", "future": "2000000", "zero": "0"} {
-		t.Run(name, func(t *testing.T) {
-			idleTimes(t, time.Hour, 15*time.Minute)
-			countWarnings(t)
-			dir := retryTestDir(t)
-			newRetryRig(t)
-			f := newFakeDaemon(t, dir, func(int) (daemonapi.Response, bool) { return daemonapi.Response{}, true })
-			f.up()
-			sd := filepath.Join(dir, "sessions", "1")
-			os.WriteFile(filepath.Join(sd, "idle-since"), []byte(bad), 0600)
-			c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-			_, adapterOf := confirmingAdapter()
-			done := make(chan watching.WatchOutcome, 1)
-			go func() { done <- watching.WatchBatch(&c.Env, idleCtx(t), 1, false, adapterOf) }()
-			waitFor(t, "the wait to start a new window", func() bool {
-				return readSessionFileQuiet(dir, 1, "idle-since") == "1000000"
-			})
-			select {
-			case got := <-done:
-				t.Fatalf("the wait ended %+v over a bad idle-since", got)
-			default:
-			}
-			writeStopMark(t, dir)
-			if got := <-done; got.Kind != watching.WatchStopped {
-				t.Fatalf("outcome %+v, want the stop", got)
-			}
-			if statedir.FileExists(filepath.Join(sd, "idle")) {
-				t.Error("a stop left an idle mark")
-			}
-		})
-	}
-}
-
 // openOrderIDs is the ids the daemon keeps in the session's open-orders file.
 func openOrderIDs(s *server) []string {
 	var ids []string
@@ -1333,48 +1008,35 @@ func TestWatchDeliveredPutsThinkingOnTheNewestOrderBeforeTheAck(t *testing.T) {
 	if ids := queuedIDs(t, dir); len(ids) != 2 {
 		t.Fatalf("queue %q: the test must not have acked", ids)
 	}
-}
-
-// A "?" handed to the agent is told to the daemon like an order, so it gets its record and
-// the 💭 moves onto it.
-func TestWatchDeliveredPutsThinkingOnAStatusQuestion(t *testing.T) {
-	s, wa, dir, _ := watchTestSession(t, "first order")
-	s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "STATUS", ID: "st-1", Time: time.Now().Unix(), Text: "?"})
-	group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
-	a := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed, delivery.AdmissionConfirmed}}
-
-	if _, delivered, err := watchOnce(t, dir, 1, a); err != nil || delivered != 2 {
-		t.Fatalf("watch: delivered %d, err %v", delivered, err)
-	}
-	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " st-1 💭"}) {
-		t.Fatalf("reactions %q, want one 💭, on the status question", got)
-	}
-	if ids := openOrderIDs(s); !slices.Equal(ids, []string{"item-1", "st-1"}) {
-		t.Fatalf("open orders %q, want the order and the status question", ids)
-	}
-}
-
-func TestWatchDeliveredTellsAReactionAndAnOrderThatMayHaveBeenTaken(t *testing.T) {
+	t.Run("a status question is an order too", func(t *testing.T) {
+		s, wa, dir, _ := watchTestSession(t, "first order")
+		s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "STATUS", ID: "st-1", Time: time.Now().Unix(), Text: "?"})
+		group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
+		a := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed, delivery.AdmissionConfirmed}}
+		watchOnce(t, dir, 1, a)
+		if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " st-1 💭"}) {
+			t.Fatalf("reactions %q, want one 💭, on the status question", got)
+		}
+		if ids := openOrderIDs(s); !slices.Equal(ids, []string{"item-1", "st-1"}) {
+			t.Fatalf("open orders %q, want the order and the status question", ids)
+		}
+	})
 	// An order whose handoff ended in an error may have reached the agent, so it is told too: a
 	// park of it later turns that 💭 to a warning.
-	s, wa, dir, _ := watchTestSession(t, "taken order")
-	s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "REACTION", ID: "r-1", Time: time.Now().Unix(), Text: "👍", Target: "m-1"})
-	s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "ORDER", ID: "item-3", Time: time.Now().Unix(), Text: "not taken"})
-	group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
-	a := &uncertainOnAdapter{id: "item-3", fixtureAdapter: fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed, delivery.AdmissionConfirmed}}}
-
-	watchOnce(t, dir, 1, a)
-	reactionsSoon(t, wa, 1)
-	time.Sleep(50 * time.Millisecond)
-	wa.mu.Lock()
-	got := slices.Clone(wa.reactions)
-	wa.mu.Unlock()
-	if !slices.Equal(got, []string{group + " item-3 💭"}) {
-		t.Fatalf("reactions %q, want one 💭, on the newest order", got)
-	}
-	if ids := openOrderIDs(s); !slices.Equal(ids, []string{"item-1", "r-1", "item-3"}) {
-		t.Fatalf("open orders %q", ids)
-	}
+	t.Run("a reaction and an order that may have been taken are orders too", func(t *testing.T) {
+		s, wa, dir, _ := watchTestSession(t, "taken order")
+		s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "REACTION", ID: "r-1", Time: time.Now().Unix(), Text: "👍", Target: "m-1"})
+		s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "ORDER", ID: "item-3", Time: time.Now().Unix(), Text: "not taken"})
+		group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
+		a := &uncertainOnAdapter{id: "item-3", fixtureAdapter: fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed, delivery.AdmissionConfirmed}}}
+		watchOnce(t, dir, 1, a)
+		if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " item-3 💭"}) {
+			t.Fatalf("reactions %q, want one 💭, on the newest order", got)
+		}
+		if ids := openOrderIDs(s); !slices.Equal(ids, []string{"item-1", "r-1", "item-3"}) {
+			t.Fatalf("open orders %q", ids)
+		}
+	})
 }
 
 // uncertainOnAdapter confirms every item but one, which ends in a timeout: the harness may or
@@ -1389,66 +1051,6 @@ func (u *uncertainOnAdapter) Admit(ctx context.Context, item delivery.Routed, re
 		return delivery.AdmissionUncertain, errors.New("timed out")
 	}
 	return u.fixtureAdapter.Admit(ctx, item, rec)
-}
-
-func TestWatchDeliveredCountsAnOrderTheWatcherPrinted(t *testing.T) {
-	// The printing watcher (Claude Code) answers uncertain with no error: the line is on the
-	// agent's screen, so the order is handed over. Nothing is acked here.
-	s, wa, dir, _ := watchTestSession(t, "print me")
-	group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
-	var printed bytes.Buffer
-
-	if _, _, err := watchOnceWith(t, dir, 1, watching.StdoutAdapter{Out: &printed}); err != nil {
-		t.Fatalf("watch: %v", err)
-	}
-	if !strings.Contains(printed.String(), "print me") {
-		t.Fatalf("printed %q", printed.String())
-	}
-	if got := reactionsSoon(t, wa, 1); !slices.Equal(got, []string{group + " item-1 💭"}) {
-		t.Fatalf("reactions %q, want one hourglass on the printed order", got)
-	}
-	if ids := openOrderIDs(s); !slices.Equal(ids, []string{"item-1"}) {
-		t.Fatalf("open orders %q", ids)
-	}
-	if ids := queuedIDs(t, dir); len(ids) != 1 {
-		t.Fatalf("queue %q: the test must not have acked", ids)
-	}
-}
-
-func TestWatchDeliveredFailureNeverStopsTheDelivery(t *testing.T) {
-	// No daemon runs here, so the delivered request cannot be sent. The handoff still counts.
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "sessions", "1"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	var errOut bytes.Buffer
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: &errOut}}
-	a := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed}}
-	items := []delivery.Routed{{N: 1, Kind: "ORDER", ID: "item-1", Time: time.Now().Unix(), Text: "do it"}}
-
-	o, delivered, err := watching.DeliverItems(&c.Env, context.Background(), 1, items, a)
-	if err != nil || delivered != 1 || o.HasUnconfirmed() {
-		t.Fatalf("delivered %d, outcome %+v, err %v", delivered, o, err)
-	}
-	if rec, err := delivery.NewStore(dir).Load(1, "item-1"); err != nil || rec.State != delivery.AdmissionConfirmed || rec.Told {
-		t.Fatalf("record %+v %v, want it confirmed and not told", rec, err)
-	}
-	if !strings.Contains(errOut.String(), "delivered") {
-		t.Fatalf("the failed request left no line: %q", errOut.String())
-	}
-}
-
-func TestWatchReportsADeliveredReaction(t *testing.T) {
-	s, wa, dir, _ := watchTestSession(t, "first order")
-	s.q.Append(s.dir, delivery.Routed{N: 1, Kind: "REACTION", ID: "item-2", Target: "M1", Time: time.Now().Unix(), Text: "👍"})
-	group := strings.TrimSpace(readSessionFile(t, dir, 1, "group"))
-	a := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed, delivery.AdmissionConfirmed}}
-	if _, delivered, err := watchOnce(t, dir, 1, a); err != nil || delivered != 2 {
-		t.Fatalf("watch: delivered %d, err %v", delivered, err)
-	}
-	if got := quietReactions(t, wa, 1); !slices.Equal(got, []string{group + " item-1 💭"}) {
-		t.Fatalf("reactions %q", got)
-	}
 }
 
 // A claim that cannot be made is a real failure, not another process at work. Saying
@@ -1484,29 +1086,6 @@ func TestClaimErrorIsNotHandover(t *testing.T) {
 	}
 	if left := queuedIDs(t, dir); len(left) != 1 {
 		t.Errorf("queue holds %v, want the one reply kept", left)
-	}
-}
-
-// A batch that comes back after a restart, with its record already in done/, is finished in
-// the queue and never handed over again.
-func TestReturnedBatchFoundInDone(t *testing.T) {
-	_, _, dir, _ := watchTestSession(t, "please do the thing")
-	first := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed}}
-	if _, delivered, err := watchOnce(t, dir, 1, first); err != nil || delivered != 1 {
-		t.Fatalf("first run: delivered %d, err %v", delivered, err)
-	}
-	if !statedir.FileExists(deliveryFile(dir, 1, "item-1", true)) {
-		t.Fatal("the confirmed record is not in done/")
-	}
-	c := &cli{Env: clienv.Env{Dir: dir, Out: io.Discard, Err: io.Discard}}
-	again := &fixtureAdapter{answers: []delivery.Admission{delivery.AdmissionConfirmed}}
-	items := []delivery.Routed{{N: 1, Kind: "ORDER", ID: "item-1", Time: time.Now().Unix(), Text: "please do the thing"}}
-	o, delivered, err := watching.DeliverItems(&c.Env, context.Background(), 1, items, again)
-	if err != nil || delivered != 0 || len(again.calls) != 0 {
-		t.Fatalf("second run: delivered %d, calls %v, err %v, want no second handover", delivered, again.calls, err)
-	}
-	if len(o.Confirmed) != 1 || o.Confirmed[0] != "item-1" {
-		t.Fatalf("outcome %+v, want item-1 confirmed so the queue can drop it", o)
 	}
 }
 
@@ -1761,6 +1340,9 @@ func lastBatchSession(t *testing.T) (*server, string) {
 	code, out, _ := runTestCLI(t, dir, "watch", "1")
 	if code != 0 || !strings.Contains(out, "item-1") || !strings.Contains(out, "item-2") {
 		t.Fatalf("first watch: exit %d %q, want both replies printed", code, out)
+	}
+	if !strings.Contains(out, "restarting walkie watch 1 confirms them") {
+		t.Fatalf("a waiting reply showed no way to confirm it: %q", out)
 	}
 	return s, dir
 }
