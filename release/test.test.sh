@@ -408,7 +408,8 @@ run_script
 ok "a slow parent of fast subtests and a slow test the allowlist names pass"
 
 # 17. A slow leaf with no subtests, a slow subtest, and a slow test whose name the allowlist
-# holds only for another package each fail the run, with one line that names it.
+# holds only for another package each fail the run. One line names it, with the time of its
+# first run and of its three runs alone.
 cat > "$app/slow_bad_test.go" <<'EOF2'
 package app
 
@@ -437,7 +438,8 @@ run_script
 rm -f "$app/slow_bad_test.go" "$other/slow_test.go"
 [ "$status" -ne 0 ] || not_ok "slow leaf tests still exit 0"
 for name in 'walkie/internal/app TestSlowLeaf' 'walkie/internal/app TestSlowSub/inner' 'walkie/internal/other TestAllowed'; do
-  grep -q "^slow test: $name [0-9.]*s\$" "$t/out" || not_ok "no slow test line for $name"
+  grep -q "^slow test: $name [0-9.]*s, alone [0-9.]*s [0-9.]*s [0-9.]*s\$" "$t/out" ||
+    not_ok "no slow test line with three runs alone for $name"
 done
 for name in 'walkie/internal/app TestAllowed' 'walkie/internal/app TestSlowParent' 'walkie/internal/app TestSlowSub'; do
   ! grep -q "^slow test: $name " "$t/out" || not_ok "$name was called slow"
@@ -540,7 +542,7 @@ EOF2
 run_script
 rm -f "$app/load_fail_test.go" "$app/once-fail"
 [ "$status" -ne 0 ] || not_ok "a slow test that fails alone still exits 0"
-grep -q '^slow test: walkie/internal/app TestSlowThenFail [0-9.]*s$' "$t/out" || not_ok "no slow test line for TestSlowThenFail"
+grep -q '^slow test: walkie/internal/app TestSlowThenFail [0-9.]*s, alone no pass$' "$t/out" || not_ok "no slow test line for TestSlowThenFail that says its run alone did not pass"
 ! grep -q 'slow under load: walkie/internal/app TestSlowThenFail' "$t/out" || not_ok "a test that failed alone was called fast alone"
 [ "$(grep -c '^TestSlowThenFail ' "$app/run-log")" -eq 2 ] || not_ok "a test that failed alone was run again"
 ok "a slow test that fails when it runs alone stays slow and fails the run"

@@ -257,7 +257,10 @@ if [ -n "$slow" ]; then
       fi
       alone=$(jq -rRn --arg pkg "$pkg" --arg name "$name" \
         '[ inputs | fromjson? | select(.Package == $pkg and .Test == $name and .Action == "pass") | .Elapsed ] | .[0] // empty' "$out") || alone=
-      [ -n "$alone" ] || break
+      if [ -z "$alone" ]; then
+        times="$times no pass"
+        break
+      fi
       times="$times ${alone}s"
       if jq -en --argjson alone "$alone" --argjson limit "$slow_limit" '$alone <= $limit' > /dev/null; then
         fast=yes
@@ -267,7 +270,7 @@ if [ -n "$slow" ]; then
     if [ -n "$fast" ]; then
       printf 'slow under load: %s %s %ss, alone%s\n' "$pkg" "$name" "$first" "$times"
     else
-      still_slow="${still_slow}slow test: $pkg $name ${first}s
+      still_slow="${still_slow}slow test: $pkg $name ${first}s, alone$times
 "
     fi
   done <<EOF
