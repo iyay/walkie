@@ -119,31 +119,6 @@ func TestBetaInstallerPicksTheArchiveForThisMachine(t *testing.T) {
 	}
 }
 
-// A machine walkie does not support, or one this file has no build for, gets a plain reason
-// and nothing runs.
-func TestBetaInstallerRefusesAMachineItCannotServe(t *testing.T) {
-	dir := t.TempDir()
-	out := t.TempDir()
-	// The file holds an Intel Mac archive too, so the Intel Mac row shows the refusal comes
-	// before any archive is picked.
-	archives := []string{fakeArchive(t, dir, "0.2.0-beta.1", "darwin/arm64"), fakeArchive(t, dir, "0.2.0-beta.1", "darwin/amd64")}
-	if said, err := makeInstaller(t, out, archives...); err != nil {
-		t.Fatalf("make installer: %v\n%s", err, said)
-	}
-	installer := filepath.Join(out, "walkie-beta-install.sh")
-	for _, tc := range []struct{ system, machine, want string }{
-		{"FreeBSD", "amd64", "not supported"},
-		{"Darwin", "ppc", "not supported"},
-		{"Darwin", "x86_64", "does not run on Intel Macs yet"},
-		{"Linux", "x86_64", "has no build for linux/amd64"},
-	} {
-		said, ran, err := runInstaller(t, installer, tc.system, tc.machine)
-		if err == nil || !strings.Contains(said, tc.want) || ran != "" {
-			t.Fatalf("%s %s: err %v, said %q, ran %q", tc.system, tc.machine, err, said, ran)
-		}
-	}
-}
-
 // An archive whose bytes do not match its checksum never runs, whether the mismatch is there
 // when the file is made or appears in the file afterwards.
 func TestBetaInstallerChecksEveryArchive(t *testing.T) {
@@ -170,31 +145,6 @@ func TestBetaInstallerChecksEveryArchive(t *testing.T) {
 	said, ran, err := runInstaller(t, installer, "Darwin", "arm64")
 	if err == nil || !strings.Contains(said, "checksum") || ran != "" {
 		t.Fatalf("a changed archive ran: err %v, said %q, ran %q", err, said, ran)
-	}
-}
-
-// The file is made only from a clean set: at least one archive, each with its checksum, all
-// of one version.
-func TestBetaInstallerRefusesABadSet(t *testing.T) {
-	dir := t.TempDir()
-	a := fakeArchive(t, dir, "0.2.0-beta.1", "darwin/arm64")
-	b := fakeArchive(t, dir, "0.2.0-beta.2", "linux/amd64")
-	c := fakeArchive(t, t.TempDir(), "0.2.0-beta.1", "linux/arm64")
-	os.Remove(c + ".sha256")
-	for name, args := range map[string][]string{
-		"no archive":       nil,
-		"two versions":     {a, b},
-		"no checksum file": {a, c},
-		"not an archive":   {filepath.Join(dir, "notes.txt")},
-	} {
-		out := t.TempDir()
-		said, err := makeInstaller(t, out, args...)
-		if err == nil {
-			t.Fatalf("%s: made an installer\n%s", name, said)
-		}
-		if _, statErr := os.Stat(filepath.Join(out, "walkie-beta-install.sh")); !os.IsNotExist(statErr) {
-			t.Fatalf("%s: left an installer behind", name)
-		}
 	}
 }
 

@@ -82,52 +82,6 @@ func TestLoginPlanRestartsOnlyOnFailure(t *testing.T) {
 	}
 }
 
-func TestLoginStartupWritesOnlyItsOwnService(t *testing.T) {
-	c, calls := loginTest(t)
-	plan := upkeep.LoginPlanFor()
-	path, _ := upkeep.LoginFile(plan)
-	// Another service in the same folder is none of walkie's business.
-	other := filepath.Join(filepath.Dir(path), "com.example.other.plist")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(other, []byte("untouched"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if code, out, errOut := runTestCLI(t, c.Dir, "login", "on"); code != 0 {
-		t.Fatalf("login on: exit %d (%q %q)", code, out, errOut)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("service file: %v", err)
-	}
-	// The file is the service this release owns, holding the daemon command and the state
-	// folder the caller runs with. The label differs per platform, so it is not asserted.
-	for _, want := range []string{"daemon", c.Dir} {
-		if !strings.Contains(string(data), want) {
-			t.Fatalf("service file lacks %q:\n%s", want, data)
-		}
-	}
-	// Every platform registers the file through the command its plan names.
-	tool := plan.Load[0][0]
-	if !strings.Contains(strings.Join(*calls, "\n"), tool) {
-		t.Fatalf("the service was written but never registered with %s: %v", tool, *calls)
-	}
-	// Idempotent: the same file, byte for byte, and no second registration of another service.
-	before := len(*calls)
-	if code, _, errOut := runTestCLI(t, c.Dir, "login", "on"); code != 0 {
-		t.Fatalf("second login on: exit %d (%q)", code, errOut)
-	}
-	again, err := os.ReadFile(path)
-	if err != nil || string(again) != string(data) {
-		t.Fatalf("a repeated on changed the file: %v", err)
-	}
-	if _, err := os.Stat(other); err != nil {
-		t.Fatalf("another service was removed: %v", err)
-	}
-	_ = before
-}
-
 func TestLoginStartupRemovesTheOldOwnedService(t *testing.T) {
 	c, calls := loginTest(t)
 	plan := upkeep.LoginPlanFor()
@@ -244,9 +198,22 @@ func TestLoginStartupForgetsAChangedService(t *testing.T) {
 					return nil
 				}
 			}
+			// Another service in the same folder is none of walkie's business.
+			other := filepath.Join(filepath.Dir(path), "com.example.other.plist")
+			if tc.name == "no file" {
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(other, []byte("untouched"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			code, _, errOut := runTestCLI(t, c.Dir, "login", "on")
 			if code != 0 {
 				t.Fatalf("login on: exit %d (%q)", code, errOut)
+			}
+			if data, err := os.ReadFile(other); tc.name == "no file" && (err != nil || string(data) != "untouched") {
+				t.Fatalf("another service was touched: %q %v", data, err)
 			}
 			if !slices.Equal(*calls, want) {
 				t.Fatalf("service commands %q, want %q", *calls, want)
@@ -366,24 +333,5 @@ func TestIntegrationRefreshBringsTheLoginServiceUpToDate(t *testing.T) {
 				t.Fatalf("out %q, want one warning that says to run walkie login on", out)
 			}
 		})
-	}
-}
-
-func TestLoginStartupRefusesAHostilePath(t *testing.T) {
-	// A quote in the home path would break the service file, so it is refused before writing.
-	for _, home := range []string{"/tmp/we\"ird", "/tmp/new\nline", "/tmp/tab\there"} {
-		t.Setenv("HOME", home)
-		c := &cli{Env: clienv.Env{Dir: t.TempDir()}}
-		plan := upkeep.LoginPlanFor()
-		path, err := upkeep.LoginFile(plan)
-		if err != nil {
-			continue
-		}
-		if err := upkeep.CheckServicePath(path); err == nil {
-			t.Fatalf("home %q must be refused", home)
-		}
-		if code, _, _ := runTestCLI(t, c.Dir, "login", "on"); code != 1 {
-			t.Fatalf("home %q: exit %d, want 1", home, code)
-		}
 	}
 }

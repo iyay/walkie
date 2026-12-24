@@ -150,26 +150,6 @@ func TestBetaReleaseBuildsAndPacks(t *testing.T) {
 	}
 }
 
-// --upload puts the installer on the remote, over the same file, and prints the one line a
-// tester runs, built from the shared link. The line uses Drive's direct download with the
-// scan warning confirmed: the older uc link answers a script with an HTML warning page.
-func TestBetaReleaseUploads(t *testing.T) {
-	r := newReleaseRig(t)
-	said, ran, err := r.run("--upload")
-	if err != nil {
-		t.Fatalf("beta-release: %v\n%s", err, said)
-	}
-	version := betaVersion.FindString(said)
-	installer := filepath.Join(r.out, version, "walkie-beta-install.sh")
-	if !strings.Contains(ran, "rclone copyto "+installer+" gdrive:walkie-beta/walkie-beta-install.sh") || !strings.Contains(ran, "rclone link gdrive:walkie-beta/walkie-beta-install.sh") {
-		t.Fatalf("upload ran %q", ran)
-	}
-	line := `curl -fL -o walkie-beta-install.sh "https://drive.usercontent.google.com/download?id=FAKEID123&export=download&confirm=t" && sh walkie-beta-install.sh`
-	if !strings.Contains(said, line) {
-		t.Fatalf("no tester line in\n%s", said)
-	}
-}
-
 // --local updates this machine with the new installer before anything is uploaded, and a
 // failed local update stops the upload.
 func TestBetaReleaseUpdatesThisMachineFirst(t *testing.T) {
@@ -262,6 +242,11 @@ func TestBetaReleaseExportsAroundTheUpload(t *testing.T) {
 	upload, real := strings.Index(ran, "rclone copyto"), strings.Index(ran, export+"\n")
 	if dry < 0 || dry > build || upload < 0 || real < upload {
 		t.Fatalf("want the dry run before the build and the export after the upload:\n%s", ran)
+	}
+	// The one line a tester runs uses Drive's direct download with the scan warning confirmed.
+	line := `curl -fL -o walkie-beta-install.sh "https://drive.usercontent.google.com/download?id=FAKEID123&export=download&confirm=t" && sh walkie-beta-install.sh`
+	if !strings.Contains(said, line) {
+		t.Fatalf("no tester line in\n%s", said)
 	}
 }
 

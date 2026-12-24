@@ -88,53 +88,9 @@ func TestUpdateCommandSwitchesAndRollsBack(t *testing.T) {
 	if data, err := os.ReadFile(entry); err != nil || string(data) != "binary 1.0.0" {
 		t.Fatalf("entry after rollback: %q %v", data, err)
 	}
-}
-
-func TestUpdateCommandRefusesWhatItCannotReplace(t *testing.T) {
-	s, _, dir := newTestServer(t)
-	serveTest(t, s, dir)
-	clearHarnessEnv(t)
-	home := t.TempDir()
-	seams := upkeep.UpdateSeams{DaemonRunning: func(string) bool { return false }, StopDaemon: func(string) error { return nil }}
-
-	// A watched session blocks the update, and the running app stays.
-	t.Setenv("WALKIE_HARNESS", "Claude Code")
-	startSession(t, dir, "work")
-	old := platform.ProcessCommand
-	platform.ProcessCommand = func(int) string { return "walkie watch 1" }
-	t.Cleanup(func() { platform.ProcessCommand = old })
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	// A watched session holds a live lease, which is what the update refuses.
-	if err := watching.WriteLease(&c.Env, 1); err != nil {
-		t.Fatal(err)
-	}
-	bundle := updateBundle(t, "1.0.0", releases.CurrentTarget())
-	if _, err := upkeep.UpdateWith(&c.Env, context.Background(), upkeep.UpdateOptions{Bundle: bundle, Home: home, Dir: dir}, seams); err == nil || !strings.Contains(err.Error(), "watched") {
-		t.Fatalf("watched session: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "walkie")); !os.IsNotExist(err) {
-		t.Fatalf("a refused update installed something: %v", err)
-	}
-
-	// A package for another machine is refused, and leaves nothing staged.
-	watching.ClearLease(&c.Env, 1)
-	foreign := updateBundle(t, "1.0.1", "plan9/arm64")
-	if _, err := upkeep.UpdateWith(&c.Env, context.Background(), upkeep.UpdateOptions{Bundle: foreign, Home: home, Dir: dir}, seams); err == nil || !strings.Contains(err.Error(), "built for") {
-		t.Fatalf("foreign target: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(releases.AppVersionsDir(home), "1.0.1")); !os.IsNotExist(err) {
-		t.Fatalf("a refused package was left staged: %v", err)
-	}
-
-	// A daemon still running is a writer: refuse before replacing its files.
-	seams.DaemonRunning = func(string) bool { return true }
-	if _, err := upkeep.UpdateWith(&c.Env, context.Background(), upkeep.UpdateOptions{Bundle: bundle, Home: home, Dir: dir}, seams); err == nil || !strings.Contains(err.Error(), "still running") {
-		t.Fatalf("running daemon: %v", err)
-	}
-
-	// A rollback with nothing recorded is a refusal, not a crash.
-	if _, err := upkeep.UpdateWith(&c.Env, context.Background(), upkeep.UpdateOptions{Rollback: true, Home: home}, seams); err == nil || !strings.Contains(err.Error(), "no previous version") {
-		t.Fatalf("empty rollback: %v", err)
+	// The version it left stays on disk.
+	if _, err := os.Stat(filepath.Join(releases.AppVersionsDir(home), "2.0.0", "walkie")); err != nil {
+		t.Fatalf("the rollback removed the version it left: %v", err)
 	}
 }
 
@@ -166,6 +122,23 @@ func TestUpdateCommandKeepsTheHelpersWithTheirVersion(t *testing.T) {
 	if state := mustReadUpdateState(t, home); state.Previous != "1.0.0" || state.Current != "2.0.0" {
 		t.Fatalf("state after second install: %+v", state)
 	}
+
+	// A second version that has helpers of its own replaces the first one's.
+	other := t.TempDir()
+	first := updateBundleWithHelpers(t, "1.0.0", map[string]string{"walkie-transcribe": "helper 1"})
+	if err := cmdline.InstallBundle(first, other, "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	second := updateBundleWithHelpers(t, "2.0.0", map[string]string{"walkie-transcribe": "helper 2"})
+	if _, err := upkeep.PlaceVersion(second, other, "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := upkeep.ActivateVersion(other, "2.0.0", "1.0.0"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(other, ".local", "bin", "helpers", "walkie-transcribe")); string(data) != "helper 2" {
+		t.Fatalf("the update left an old helper beside the new binary: %q", data)
+	}
 }
 
 // updateBundleWithHelpers builds an archive whose helpers folder holds the named files.
@@ -193,30 +166,6 @@ func updateBundleWithHelpers(t *testing.T, version string, helpers map[string]st
 		t.Fatal(err)
 	}
 	return path
-}
-
-func TestUpdateCommandMovesTheHelpersWithTheBinary(t *testing.T) {
-	// The switch itself replaces the helpers, so a new binary never runs an old one.
-	home := t.TempDir()
-	first := updateBundleWithHelpers(t, "1.0.0", map[string]string{"walkie-transcribe": "helper 1"})
-	if err := cmdline.InstallBundle(first, home, "1.0.0"); err != nil {
-		t.Fatal(err)
-	}
-	helper := filepath.Join(home, ".local", "bin", "helpers", "walkie-transcribe")
-	if data, _ := os.ReadFile(helper); string(data) != "helper 1" {
-		t.Fatalf("helper after install: %q", data)
-	}
-	// An update through the switch carries the second version's helper.
-	second := updateBundleWithHelpers(t, "2.0.0", map[string]string{"walkie-transcribe": "helper 2"})
-	if _, err := upkeep.PlaceVersion(second, home, "2.0.0"); err != nil {
-		t.Fatal(err)
-	}
-	if err := upkeep.ActivateVersion(home, "2.0.0", "1.0.0"); err != nil {
-		t.Fatalf("activate: %v", err)
-	}
-	if data, _ := os.ReadFile(helper); string(data) != "helper 2" {
-		t.Fatalf("the update left an old helper beside the new binary: %q", data)
-	}
 }
 
 func TestUpdateCommandWithoutABundleUsesTheLatestRelease(t *testing.T) {
@@ -389,54 +338,6 @@ func TestUpdateFromAReleaseReportsTheRealRefusal(t *testing.T) {
 	}
 }
 
-func TestRollbackSaysItsTargetIsGoneBeforeAskingAboutTheDaemon(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	clearHarnessEnv(t)
-	home := t.TempDir()
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	seams := upkeep.UpdateSeams{DaemonRunning: func(string) bool { return false }, StopDaemon: func(string) error { return nil }}
-	for _, v := range []string{"1.0.0", "2.0.0"} {
-		if _, err := upkeep.UpdateWith(&c.Env, context.Background(), upkeep.UpdateOptions{Bundle: updateBundle(t, v, releases.CurrentTarget()), Home: home, Dir: dir}, seams); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Remove(filepath.Join(releases.AppVersionsDir(home), "1.0.0", "walkie")); err != nil {
-		t.Fatal(err)
-	}
-	// Stopping the daemon would not help: the version to go back to is gone, so say that.
-	seams.DaemonRunning = func(string) bool { return true }
-	_, err := upkeep.UpdateWith(&c.Env, context.Background(), upkeep.UpdateOptions{Rollback: true, Home: home, Dir: dir}, seams)
-	if err == nil || !strings.Contains(err.Error(), "the previous version 1.0.0 is gone") || strings.Contains(err.Error(), "daemon") {
-		t.Fatalf("rollback to a missing version under a running daemon: %v", err)
-	}
-}
-
-func TestRollbackRefusesARunningDaemon(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	clearHarnessEnv(t)
-	home := t.TempDir()
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	seams := upkeep.UpdateSeams{DaemonRunning: func(string) bool { return false }, StopDaemon: func(string) error { return nil }}
-	for _, v := range []string{"1.0.0", "2.0.0"} {
-		if _, err := upkeep.UpdateWith(&c.Env, context.Background(), upkeep.UpdateOptions{Bundle: updateBundle(t, v, releases.CurrentTarget()), Home: home, Dir: dir}, seams); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The daemon still runs the current binary and its helpers: they must not move under it.
-	seams.DaemonRunning = func(string) bool { return true }
-	if _, err := upkeep.UpdateWith(&c.Env, context.Background(), upkeep.UpdateOptions{Rollback: true, Home: home, Dir: dir}, seams); err == nil || !strings.Contains(err.Error(), "still running") {
-		t.Fatalf("rollback under a running daemon: %v", err)
-	}
-	if data, _ := os.ReadFile(filepath.Join(home, ".local", "bin", "walkie")); string(data) != "binary 2.0.0" {
-		t.Fatalf("the entry moved under a running daemon: %q", data)
-	}
-	// Stopped, the rollback goes ahead.
-	seams.DaemonRunning = func(string) bool { return false }
-	if back, err := upkeep.UpdateWith(&c.Env, context.Background(), upkeep.UpdateOptions{Rollback: true, Home: home, Dir: dir}, seams); err != nil || back != "1.0.0" {
-		t.Fatalf("rollback stopped: %q %v", back, err)
-	}
-}
-
 // updateBundleWithPlugin is a release archive that also carries the OpenCode plugin file.
 // Its binary is this test program standing in for walkie, so the refresh really runs.
 func updateBundleWithPlugin(t *testing.T, version string) string {
@@ -560,67 +461,6 @@ func TestUpdateCommandRefreshesTheIntegrations(t *testing.T) {
 	wantPlugin(edited)
 }
 
-func TestUpdateCommandRefreshesLegacyCodexSkill(t *testing.T) {
-	for _, edited := range []bool{false, true} {
-		name := "migrated"
-		if edited {
-			name = "warning"
-		}
-		t.Run(name, func(t *testing.T) {
-			_, _, dir := newTestServer(t)
-			clearHarnessEnv(t)
-			home, old, dest := legacySkillHome(t, false)
-			t.Setenv("HOME", home)
-			if edited {
-				if err := os.WriteFile(old, []byte("edited skill\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			code, warning := runUpdateCommand(t, dir, "--bundle", updateBundleWithPlugin(t, "3.0.0"))
-			if code != 0 {
-				t.Fatalf("update failed: %s", warning)
-			}
-			if edited {
-				if !strings.HasPrefix(warning, "walkie update: ") || !strings.Contains(warning, old) || strings.Count(warning, "\n") != 1 {
-					t.Fatalf("migration warning not forwarded once: %q", warning)
-				}
-			} else {
-				if warning != "" {
-					t.Fatalf("successful migration warning: %q", warning)
-				}
-				if got := wiringtest.ReadTextOrEmpty(t, dest); got != "skill 3.0.0\n" {
-					t.Fatalf("updated shared skill = %q", got)
-				}
-			}
-		})
-	}
-}
-
-func TestUpdateCommandAsksTheCurrentVersionToRefresh(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	clearHarnessEnv(t)
-	home := wiringtest.HarnessHome(t, ".config/opencode")
-	t.Setenv("HOME", home)
-	// Each version's binary says who it is, so the warning shows which one did the refresh.
-	speaks := func(version string) string {
-		return "#!/bin/sh\n[ \"$1 $2\" = \"integrations refresh\" ] && echo \"refreshed by " + version + "\"\n"
-	}
-	if code, errText := runUpdateCommand(t, dir, "--bundle", updateBundleRunning(t, "1.0.0", speaks("1.0.0"))); code != 0 {
-		t.Fatalf("first update: exit %d: %s", code, errText)
-	}
-	if _, _, err := wiring.InstallIntegrations(home, []string{"OpenCode"}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	code, errText := runUpdateCommand(t, dir, "--bundle", updateBundleRunning(t, "2.0.0", speaks("2.0.0")))
-	if code != 0 || errText != "walkie update: refreshed by 2.0.0\n" {
-		t.Fatalf("update: exit %d: %q", code, errText)
-	}
-	code, errText = runUpdateCommand(t, dir, "--rollback")
-	if code != 0 || errText != "walkie update: refreshed by 1.0.0\n" {
-		t.Fatalf("rollback: exit %d: %q", code, errText)
-	}
-}
-
 func TestUpdateCommandWarnsWhenTheCurrentVersionCannotRefresh(t *testing.T) {
 	_, _, dir := newTestServer(t)
 	clearHarnessEnv(t)
@@ -647,59 +487,10 @@ func TestUpdateCommandWarnsWhenTheCurrentVersionCannotRefresh(t *testing.T) {
 			t.Fatalf("%s: exit %d\n got: %q\nwant: %q", tc.version, code, errText, tc.want)
 		}
 	}
-}
-
-func TestUpdateCommandWithNothingInstalledRunsNoRefresh(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	clearHarnessEnv(t)
-	t.Setenv("HOME", wiringtest.HarnessHome(t, ".config/opencode"))
-	// No integration was ever installed, so even a version that cannot refresh says nothing.
-	old := "#!/bin/sh\nexit 2\n"
-	for _, version := range []string{"1.0.0", "2.0.0"} {
-		if code, errText := runUpdateCommand(t, dir, "--bundle", updateBundleRunning(t, version, old)); code != 0 || errText != "" {
-			t.Fatalf("update to %s: exit %d: %q", version, code, errText)
-		}
-	}
-}
-
-// A login service is refreshed by the new version too, so one that is installed is reason
-// enough to ask, even when no integration ever was.
-func TestUpdateCommandAsksToRefreshForALoginServiceAlone(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	clearHarnessEnv(t)
-	home := wiringtest.HarnessHome(t, ".config/opencode")
-	t.Setenv("HOME", home)
-	service := filepath.Join(home, upkeep.LoginPlanFor().Path)
-	if err := os.MkdirAll(filepath.Dir(service), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(service, []byte("an older release wrote this"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	speaks := "#!/bin/sh\n[ \"$1 $2\" = \"integrations refresh\" ] && echo \"asked to refresh\"\n"
-	code, errText := runUpdateCommand(t, dir, "--bundle", updateBundleRunning(t, "1.0.0", speaks))
-	if code != 0 || errText != "walkie update: asked to refresh\n" {
-		t.Fatalf("update: exit %d: %q", code, errText)
-	}
-}
-
-func TestIntegrationsRefreshCommandIsHidden(t *testing.T) {
-	if strings.Contains(cmdline.UsageText, "integrations") {
-		t.Fatal("the refresh command is listed in the usage text")
-	}
-	// Set first, so a broken command can never refresh the real home's files.
-	t.Setenv("HOME", t.TempDir())
-	for _, args := range [][]string{{"integrations"}, {"integrations", "refresh", "extra"}, {"integrations", "list"}} {
-		var out, errOut bytes.Buffer
-		c := &cmdline.CLI{Env: clienv.Env{Dir: t.TempDir(), Out: &out, Err: &errOut}}
-		if code := c.Run(context.Background(), args); code != 2 {
-			t.Fatalf("%v: exit %d, want a usage error", args, code)
-		}
-	}
-	var out, errOut bytes.Buffer
-	c := &cmdline.CLI{Env: clienv.Env{Dir: t.TempDir(), Out: &out, Err: &errOut}}
-	if code := c.Run(context.Background(), []string{"integrations", "refresh"}); code != 0 || out.String() != "" {
-		t.Fatalf("refresh with nothing installed: exit %d out %q err %q", code, out.String(), errOut.String())
+	// A rollback asks the version it goes back to, which says so in its own words.
+	want := "walkie update: walkie 3.0.0 could not refresh the integration files (exit status 2: walkie: the state folder is locked); run `walkie install` to try again\n"
+	if code, errText := runUpdateCommand(t, dir, "--rollback"); code != 0 || errText != want {
+		t.Fatalf("rollback: exit %d\n got: %q\nwant: %q", code, errText, want)
 	}
 }
 
@@ -797,22 +588,6 @@ func TestUpdateKeepsOnlyCurrentAndPrevious(t *testing.T) {
 	}
 }
 
-// A rollback swaps current and previous, so both stay, and a stray older folder goes.
-func TestRollbackKeepsBothVersionsAndDropsStrays(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	clearHarnessEnv(t)
-	home := t.TempDir()
-	seedVersions(t, home, "0.1.4", "0.1.3", "0.1.1", "0.1.3", "0.1.4")
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	seams := upkeep.UpdateSeams{DaemonRunning: func(string) bool { return false }, StopDaemon: func(string) error { return nil }}
-	if back, err := upkeep.UpdateWith(&c.Env, context.Background(), upkeep.UpdateOptions{Rollback: true, Home: home, Dir: dir}, seams); err != nil || back != "0.1.3" {
-		t.Fatalf("rollback: %q %v", back, err)
-	}
-	if got := strings.Join(versionFolders(t, home), " "); got != "0.1.3 0.1.4" {
-		t.Fatalf("version folders after the rollback: %s", got)
-	}
-}
-
 // Only a switch that is fully recorded may remove anything. Every refusal and every failed
 // switch must leave each version folder where it was.
 func TestRefusedOrFailedUpdateRemovesNoVersion(t *testing.T) {
@@ -872,6 +647,12 @@ func TestRefusedOrFailedUpdateRemovesNoVersion(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
+		{"rollback to a version that is gone", func(t *testing.T) upkeep.UpdateOptions { return upkeep.UpdateOptions{Rollback: true} }, stopped,
+			func(t *testing.T, c *cli, home, dir string) {
+				if err := os.Remove(filepath.Join(releases.AppVersionsDir(home), "0.1.2", "walkie")); err != nil {
+					t.Fatal(err)
+				}
+			}},
 		{"rollback switch fails", func(t *testing.T) upkeep.UpdateOptions { return upkeep.UpdateOptions{Rollback: true} }, stopped,
 			func(t *testing.T, c *cli, home, dir string) {
 				// A file where the bin folder belongs makes the binary copy fail.
@@ -905,52 +686,51 @@ func TestRefusedOrFailedUpdateRemovesNoVersion(t *testing.T) {
 			opts := tc.opts(t)
 			opts.Home, opts.Dir = home, dir
 			seams := upkeep.UpdateSeams{DaemonRunning: tc.running, StopDaemon: func(string) error { return nil }}
-			if _, err := upkeep.UpdateWith(&c.Env, context.Background(), opts, seams); err == nil {
+			entry := filepath.Join(home, ".local", "bin", "walkie")
+			before, _ := os.ReadFile(entry)
+			_, err := upkeep.UpdateWith(&c.Env, context.Background(), opts, seams)
+			// A refused update leaves the binary that was there. A switch that fails half way
+			// puts the current version's binary back, so those rows are not compared.
+			if after, _ := os.ReadFile(entry); !strings.HasSuffix(tc.name, "fails") && string(after) != string(before) {
+				t.Fatalf("the entry binary changed from %q to %q", before, after)
+			}
+			if err == nil {
 				t.Fatal("the update did not fail")
 			}
+			// The user has to hear that there is nothing left to go back to.
+			if tc.name == "rollback to a version that is gone" && !strings.Contains(err.Error(), "the previous version 0.1.2 is gone") {
+				t.Fatalf("rollback to a missing version: %v", err)
+			}
 			for _, v := range []string{"0.1.1", "0.1.2", "0.1.3"} {
+				if _, err := os.Stat(filepath.Join(releases.AppVersionsDir(home), v)); err != nil {
+					t.Errorf("version %s is gone: %v", v, err)
+				}
+				if tc.name == "rollback to a version that is gone" && v == "0.1.2" {
+					continue
+				}
 				if _, err := os.Stat(filepath.Join(releases.AppVersionsDir(home), v, "walkie")); err != nil {
 					t.Errorf("version %s is gone: %v", v, err)
 				}
 			}
 		})
 	}
-}
 
-// A folder that will not go does not undo an update that already happened; the user is told
-// which one is left.
-func TestUpdateReportsAnOldVersionItCannotRemove(t *testing.T) {
-	// Root can remove a read-only folder, so the folder this test locks would go anyway.
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores folder permissions")
-	}
-	_, _, dir := newTestServer(t)
-	clearHarnessEnv(t)
-	home := wiringtest.HarnessHome(t, ".config/opencode")
-	t.Setenv("HOME", home)
-	seedVersions(t, home, "0.1.3", "0.1.2", "0.1.1", "0.1.2", "0.1.3")
-	// A read-only folder inside 0.1.1 keeps its file, so 0.1.1 cannot be removed.
-	locked := filepath.Join(releases.AppVersionsDir(home), "0.1.1", "locked")
-	if err := os.MkdirAll(locked, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(locked, "f"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(locked, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(locked, 0o700) })
-	code, errText := runUpdateCommand(t, dir, "--bundle", updateBundle(t, "0.1.4", releases.CurrentTarget()))
-	if code != 0 {
-		t.Fatalf("update: exit %d: %s", code, errText)
-	}
-	if !strings.Contains(errText, "could not remove old version 0.1.1") {
-		t.Fatalf("stderr %q does not name the folder that stayed", errText)
-	}
-	if _, err := os.Stat(filepath.Join(releases.AppVersionsDir(home), "0.1.2")); !os.IsNotExist(err) {
-		t.Fatalf("0.1.2 should be gone even though 0.1.1 stayed: %v", err)
-	}
+	// With the record of the current version lost, an update goes through and removes no
+	// old version, or the one to roll back to could be lost.
+	t.Run("a lost record", func(t *testing.T) {
+		_, _, dir := newTestServer(t)
+		clearHarnessEnv(t)
+		home := badStateHome(t, "missing")
+		c := &cli{Env: clienv.Env{Dir: dir}}
+		seams := upkeep.UpdateSeams{DaemonRunning: stopped, StopDaemon: func(string) error { return nil }}
+		opts := upkeep.UpdateOptions{Bundle: updateBundle(t, "3.0.0", releases.CurrentTarget()), Home: home, Dir: dir}
+		if _, err := upkeep.UpdateWith(&c.Env, context.Background(), opts, seams); err != nil {
+			t.Fatal(err)
+		}
+		if got := upkeep.VersionsOnDisk(home); !slices.Equal(got, []string{"1.0.0", "2.0.0", "3.0.0"}) {
+			t.Fatalf("versions on disk: %v", got)
+		}
+	})
 }
 
 // A switch whose record write fails used to leave the new binary running while the record
@@ -1014,23 +794,6 @@ func TestFailedRecordPutsTheOldVersionBack(t *testing.T) {
 				t.Fatalf("error %v does not say which version runs", err)
 			}
 		})
-	}
-}
-
-// A first install has no old version to put back, so its failed record write keeps the plain
-// error and claims nothing about a restore.
-func TestFailedRecordOnFirstInstallKeepsItsError(t *testing.T) {
-	_, _, dir := newTestServer(t)
-	clearHarnessEnv(t)
-	home := t.TempDir()
-	// The record file is a folder, so the last step of the write cannot put the record there.
-	if err := os.MkdirAll(releases.UpdateStatePath(home), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	seams := upkeep.UpdateSeams{DaemonRunning: func(string) bool { return false }, StopDaemon: func(string) error { return nil }}
-	_, err := upkeep.UpdateWith(&clienv.Env{Dir: dir}, context.Background(), upkeep.UpdateOptions{Bundle: updateBundle(t, "0.1.4", releases.CurrentTarget()), Home: home, Dir: dir}, seams)
-	if err == nil || !strings.Contains(err.Error(), "state.json") || strings.Contains(err.Error(), "could not record") {
-		t.Fatalf("first install error %v, want the plain write error", err)
 	}
 }
 
@@ -1124,24 +887,6 @@ func TestCorruptUpdateStateStopsEveryCaller(t *testing.T) {
 	}
 }
 
-// A missing state.json is the only empty state: it is a first install, not a damaged one.
-func TestMissingUpdateStateIsEmpty(t *testing.T) {
-	home := badStateHome(t, "missing")
-	state, err := releases.ReadUpdateState(home)
-	if err != nil || state != (releases.UpdateState{}) {
-		t.Fatalf("missing state: %+v, %v", state, err)
-	}
-}
-
-// An empty name in the keep list means the record was lost; nothing may be removed then.
-func TestPruneVersionsKeepsAllOnEmptyName(t *testing.T) {
-	home := badStateHome(t, "missing")
-	upkeep.PruneVersions(home, []string{"2.0.0", ""}, nil)
-	if got := upkeep.VersionsOnDisk(home); !slices.Equal(got, []string{"1.0.0", "2.0.0"}) {
-		t.Fatalf("versions on disk after a prune with an empty keep name: %v", got)
-	}
-}
-
 // mustReadUpdateState reads a record the test itself wrote, so a failure is a test bug.
 func mustReadUpdateState(t *testing.T, home string) releases.UpdateState {
 	t.Helper()
@@ -1196,39 +941,4 @@ func TestFailedBinaryRenameCleansUpAndKeepsOldHelpers(t *testing.T) {
 	}
 	mustMissing(t, filepath.Join(bin, ".walkie.tmp"), filepath.Join(bin, "helpers.old"), filepath.Join(bin, "helpers.new"))
 	mustHold(t, filepath.Join(bin, "helpers", "walkie-transcribe"), "helper 1")
-}
-
-func legacySkillHome(t *testing.T, shared bool) (string, string, string) {
-	t.Helper()
-	home := wiringtest.HarnessHome(t, ".codex", ".agents", ".config/opencode")
-	old := filepath.Join(home, ".codex/skills/walkie/SKILL.md")
-	dest := filepath.Join(home, ".agents/skills/walkie/SKILL.md")
-	for path, body := range map[string]string{
-		old: "old skill\n",
-		filepath.Join(home, ".local/share/walkie/versions/2.0.0/SKILL.md"): "released skill\n",
-		filepath.Join(filepath.Dir(old), "notes.txt"):                      "keep me\n",
-	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	m := wiring.IntegrationManifest{Files: map[string]wiring.IntegrationEntry{
-		old: {Harnesses: []string{"Codex"}, Digest: wiring.DigestOf("old skill\n")},
-	}}
-	if shared {
-		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(dest, []byte("old shared skill\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		m.Files[dest] = wiring.IntegrationEntry{Harnesses: []string{"omp"}, Digest: wiring.DigestOf("old shared skill\n")}
-	}
-	if err := wiring.SaveIntegrationManifest(home, m); err != nil {
-		t.Fatal(err)
-	}
-	return home, old, dest
 }

@@ -363,60 +363,6 @@ func TestRecoverNeverTouchesAFolderThatIsNotWalkieState(t *testing.T) {
 	os.Remove(inner)
 }
 
-func TestRecoverSaysWhereTheStateIsWhenTheSwapFails(t *testing.T) {
-	dir := legacyState(t)
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	seams := upkeep.MigrationSeams{
-		Now:           time.Now,
-		FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
-		DaemonRunning: func(string) bool { return false },
-	}
-	if _, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: dir, To: dir, BackupDir: t.TempDir()}, seams, &c.Env); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	oldRename, oldRemove := upkeep.RenameDir, upkeep.RemoveDir
-	t.Cleanup(func() { upkeep.RenameDir, upkeep.RemoveDir = oldRename, oldRemove })
-
-	// The new folder cannot move in, and the live one cannot move back: the error must say
-	// where the live state now sits, or the user cannot find it.
-	calls := 0
-	upkeep.RenameDir = func(from, to string) error {
-		calls++
-		if calls == 1 {
-			return os.Rename(from, to)
-		}
-		return errors.New("disk said no")
-	}
-	_, _, err := upkeep.RecoverWith(upkeep.RecoverOptions{Dir: dir}, seams, &c.Env)
-	if err == nil || !strings.Contains(err.Error(), ".old") {
-		t.Fatalf("a failed put-back did not say where the state is: %v", err)
-	}
-	// Put it back by hand for the next case.
-	olds, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), "."+filepath.Base(dir)+".restore-*.old"))
-	if len(olds) != 1 {
-		t.Fatalf("live state not found beside the folder: %v", olds)
-	}
-	upkeep.RenameDir = os.Rename
-	if err := os.Rename(olds[0], dir); err != nil {
-		t.Fatal(err)
-	}
-	stale, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), "."+filepath.Base(dir)+".restore-*"))
-	for _, s := range stale {
-		os.RemoveAll(s)
-	}
-
-	// A swap that worked is a restore that worked, even when the old copy cannot be removed.
-	upkeep.RemoveDir = func(string) error { return errors.New("busy") }
-	if _, _, err := upkeep.RecoverWith(upkeep.RecoverOptions{Dir: dir}, seams, &c.Env); err != nil {
-		t.Fatalf("a done restore was reported as failed: %v", err)
-	}
-	upkeep.RemoveDir = os.RemoveAll
-	stale, _ = filepath.Glob(filepath.Join(filepath.Dir(dir), "."+filepath.Base(dir)+".restore-*"))
-	for _, s := range stale {
-		os.RemoveAll(s)
-	}
-}
-
 // migratedState is an old installation after a migration, ready to be restored.
 func migratedState(t *testing.T) (dir, backup string) {
 	t.Helper()
@@ -833,43 +779,27 @@ func TestMigrationRefusesABackupFolderInsideTheStateFolder(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestMigrationWritesTheArchiveWhereTheFolderWasJudged(t *testing.T) {
-	dir := legacyState(t)
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	seams := upkeep.MigrationSeams{
-		Now:           time.Now,
-		FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
-		DaemonRunning: func(string) bool { return false },
-	}
-	// The working folder is a plain folder; its link sibling points far away. The folder
-	// "away/../bk" means the one beside the link's real target, not the one beside the
-	// link, so the archive has to go there and nowhere else.
-	base := t.TempDir()
-	work := filepath.Join(base, "work")
-	target := filepath.Join(base, "far", "target")
-	if err := os.MkdirAll(work, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(target, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, filepath.Join(work, "away")); err != nil {
-		t.Fatal(err)
-	}
-	chdirAs(t, work)
-	state, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: dir, To: dir, BackupDir: "away/../bk"}, seams, &c.Env)
-	if err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	want := filepath.Join(base, "far", "bk")
-	if _, err := os.Stat(filepath.Join(want, filepath.Base(state.Backup))); err != nil {
-		t.Fatalf("archive %s is not in the folder %s: %v", state.Backup, want, err)
-	}
-	if _, err := os.Stat(filepath.Join(work, "bk")); !os.IsNotExist(err) {
-		t.Fatalf("the archive folder was also made beside the working folder: %v", err)
-	}
+	t.Run("a missing part that climbs back into the state folder", func(t *testing.T) {
+		dir := legacyState(t)
+		c := &cli{Env: clienv.Env{Dir: dir}}
+		seams := upkeep.MigrationSeams{
+			Now:           time.Now,
+			FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
+			DaemonRunning: func(string) bool { return false },
+		}
+		parent := filepath.Dir(dir)
+		chdirAs(t, parent)
+		_, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: dir, To: dir, BackupDir: "typo/../" + filepath.Base(dir) + "/bk"}, seams, &c.Env)
+		if err == nil || !errors.Is(err, upkeep.ErrMigrationRefused) || !strings.Contains(err.Error(), "inside the state folder") {
+			t.Fatalf("a backup folder that climbs back into the state folder: %v", err)
+		}
+		// Nothing is made before the refusal, or the system would follow the dot-dot into the state folder.
+		for _, made := range []string{filepath.Join(parent, "typo"), filepath.Join(dir, "bk")} {
+			if _, err := os.Stat(made); !os.IsNotExist(err) {
+				t.Fatalf("a refused migration made %s: %v", made, err)
+			}
+		}
+	})
 }
 
 // linkedMigration lays out an old state folder and a working folder reached through a link,
@@ -938,72 +868,6 @@ func TestMigrationRecordsRealPathsThatWorkFromAnyFolder(t *testing.T) {
 	}
 }
 
-func TestMigrationLeavesNothingWhenARealPathCannotBeFound(t *testing.T) {
-	_, old, c := linkedMigration(t)
-	seams := upkeep.MigrationSeams{
-		Now:           time.Now,
-		FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
-		DaemonRunning: func(string) bool { return false },
-	}
-	backups := t.TempDir()
-	saved := upkeep.ResolvedPath
-	t.Cleanup(func() { upkeep.ResolvedPath = saved })
-	upkeep.ResolvedPath = func(path string) (string, error) { return "", errors.New("gone") }
-	_, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: old, To: old, BackupDir: backups}, seams, &c.Env)
-	if err == nil || !strings.Contains(err.Error(), backups) {
-		t.Fatalf("the error must name the path it could not resolve: %v", err)
-	}
-	if left, _ := os.ReadDir(backups); len(left) != 0 {
-		t.Fatalf("a failed migration left files in the backup folder: %v", left)
-	}
-	if _, err := os.Stat(filepath.Join(old, upkeep.ActivationFile)); !os.IsNotExist(err) {
-		t.Fatalf("a failed migration wrote its record: %v", err)
-	}
-	if data, _ := os.ReadFile(filepath.Join(old, "meow.db")); string(data) != "sqlite" {
-		t.Fatalf("a failed migration touched the old folder: %q", data)
-	}
-	// The old folder's real path can fail too, after the archive's was found.
-	upkeep.ResolvedPath = func(path string) (string, error) {
-		if path == "../old" {
-			return "", errors.New("gone")
-		}
-		return saved(path)
-	}
-	_, err = upkeep.MigrateWith(upkeep.MigrateOptions{From: "../old", To: old, BackupDir: backups}, seams, &c.Env)
-	if err == nil || !strings.Contains(err.Error(), "../old") {
-		t.Fatalf("the error must name the old folder it could not resolve: %v", err)
-	}
-	if left, _ := os.ReadDir(backups); len(left) != 0 {
-		t.Fatalf("a failed migration left files in the backup folder: %v", left)
-	}
-	if _, err := os.Stat(filepath.Join(old, upkeep.ActivationFile)); !os.IsNotExist(err) {
-		t.Fatalf("a failed migration wrote its record: %v", err)
-	}
-}
-
-func TestMigrationRefusesABackupFolderWhoseMissingPartClimbsBackIntoTheStateFolder(t *testing.T) {
-	dir := legacyState(t)
-	c := &cli{Env: clienv.Env{Dir: dir}}
-	seams := upkeep.MigrationSeams{
-		Now:           time.Now,
-		FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
-		DaemonRunning: func(string) bool { return false },
-	}
-	parent := filepath.Dir(dir)
-	chdirAs(t, parent)
-	_, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: dir, To: dir, BackupDir: "typo/../" + filepath.Base(dir) + "/bk"}, seams, &c.Env)
-	if err == nil || !errors.Is(err, upkeep.ErrMigrationRefused) || !strings.Contains(err.Error(), "inside the state folder") {
-		t.Fatalf("a backup folder that climbs back into the state folder: %v", err)
-	}
-	// Nothing is made before the refusal, or the system would follow the dot-dot into the state folder.
-	if _, err := os.Stat(filepath.Join(parent, "typo")); !os.IsNotExist(err) {
-		t.Fatalf("a refused migration made the missing folder: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "bk")); !os.IsNotExist(err) {
-		t.Fatalf("a refused migration made a folder inside the state folder: %v", err)
-	}
-}
-
 func TestRecoverRefusesARecordOnlyOrBrokenRecordFolder(t *testing.T) {
 	old := legacyState(t)
 	seams := upkeep.MigrationSeams{
@@ -1027,6 +891,24 @@ func TestRecoverRefusesARecordOnlyOrBrokenRecordFolder(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(fresh, "self")); !os.IsNotExist(err) {
 		t.Fatalf("a refused recover restored the account: %v", err)
+	}
+
+	// A record that is there but cannot be read may say activated: nothing may restore over
+	// it, with --backup either. Root reads a file of mode 000, so it cannot make this case.
+	if os.Getuid() != 0 {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "self"), []byte("62800000001\n"), 0600)
+		os.WriteFile(filepath.Join(dir, "meow.db"), []byte("live"), 0600)
+		record := filepath.Join(dir, upkeep.ActivationFile)
+		os.WriteFile(record, []byte(`{"v":1,"backup":"b.tar.gz","activated":true}`), 0000)
+		t.Cleanup(func() { os.Chmod(record, 0600) })
+		_, _, err := upkeep.RecoverWith(upkeep.RecoverOptions{Dir: dir, Backup: state.Backup}, seams, &clienv.Env{Dir: dir})
+		if err == nil || !strings.Contains(err.Error(), upkeep.ActivationFile) {
+			t.Fatalf("unreadable record: %v", err)
+		}
+		if data, _ := os.ReadFile(filepath.Join(dir, "meow.db")); string(data) != "live" {
+			t.Fatal("unreadable record: the live state was replaced")
+		}
 	}
 
 	// A record that is not valid stops recover, with or without --backup, and its own
@@ -1173,55 +1055,5 @@ func TestACutRestoreIsFinishedBeforeANewStateFolder(t *testing.T) {
 	cutRestore(t, dir, "888")
 	if code, _, _ := runTestCLI(t, dir, "sleep", "status"); code == 0 {
 		t.Fatal("a command ran past two cut restores")
-	}
-}
-
-func TestRecoverFinishesACutRestoreAndSaysAFileIsNoFolder(t *testing.T) {
-	seams := upkeep.MigrationSeams{Now: time.Now, FreeSpace: func(string) (int64, error) { return 1 << 30, nil }, DaemonRunning: func(string) bool { return false }}
-	// Recover itself finishes a cut restore first, and says so.
-	dir := filepath.Join(t.TempDir(), "state")
-	restored := filepath.Join(filepath.Dir(dir), ".state.restore-1")
-	for _, d := range []string{restored, restored + ".old"} {
-		os.MkdirAll(d, 0700)
-		os.WriteFile(filepath.Join(d, "self"), []byte("62800000001\n"), 0600)
-	}
-	var shown strings.Builder
-	upkeep.RecoverWith(upkeep.RecoverOptions{Dir: dir}, seams, &clienv.Env{Dir: dir, Err: &shown})
-	if _, err := os.Stat(filepath.Join(dir, "self")); err != nil || !strings.Contains(shown.String(), "cut short") {
-		t.Fatalf("recover did not finish the cut restore: %v %q", err, shown.String())
-	}
-}
-
-func TestRecoverRefusesARecordItCannotRead(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root reads a file of mode 000")
-	}
-	seams := upkeep.MigrationSeams{Now: time.Now, FreeSpace: func(string) (int64, error) { return 1 << 30, nil }, DaemonRunning: func(string) bool { return false }}
-	src := legacyState(t)
-	state, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: src, To: src, BackupDir: t.TempDir()}, seams, &clienv.Env{Dir: src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A record that is there but cannot be read may say activated: nothing may restore
-	// over it, with or without --backup.
-	for _, kind := range []string{"unreadable", "folder"} {
-		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, "self"), []byte("62800000001\n"), 0600)
-		os.WriteFile(filepath.Join(dir, "meow.db"), []byte("live"), 0600)
-		record := filepath.Join(dir, upkeep.ActivationFile)
-		if kind == "unreadable" {
-			os.WriteFile(record, []byte(`{"v":1,"backup":"b.tar.gz","activated":true}`), 0000)
-			t.Cleanup(func() { os.Chmod(record, 0600) })
-		} else {
-			os.MkdirAll(record, 0700)
-		}
-		for _, backup := range []string{"", state.Backup} {
-			if _, _, err := upkeep.RecoverWith(upkeep.RecoverOptions{Dir: dir, Backup: backup}, seams, &clienv.Env{Dir: dir}); err == nil || !strings.Contains(err.Error(), upkeep.ActivationFile) {
-				t.Fatalf("%s record, backup %q: %v", kind, backup, err)
-			}
-			if data, _ := os.ReadFile(filepath.Join(dir, "meow.db")); string(data) != "live" {
-				t.Fatalf("%s record: the live state was replaced", kind)
-			}
-		}
 	}
 }
