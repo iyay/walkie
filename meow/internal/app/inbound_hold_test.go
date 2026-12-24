@@ -31,11 +31,8 @@ func TestHoldKeepsMessagesUntilOnePrefixRelease(t *testing.T) {
 	if replies == 0 {
 		t.Fatal("daemon did not confirm hold")
 	}
-	wa.mu.Lock()
-	held := len(wa.sent)
-	wa.mu.Unlock()
 	s.onReaction(wire.InMsg{Chat: g, ID: "send-1", Target: "request-2", Text: "👍"})
-	if said := strings.Join(wa.sentLines()[held:], "\n"); !strings.Contains(said, "Sent") {
+	if said := strings.Join(wa.sentLines()[replies:], "\n"); !strings.Contains(said, "Sent") {
 		t.Fatalf("send answered %q, want Sent", said)
 	}
 	got := readQueue(t, dir, 1)
@@ -53,6 +50,11 @@ func TestHoldKeepsMessagesUntilOnePrefixRelease(t *testing.T) {
 	got = readQueue(t, dir, 1)
 	if len(got) != 2 || got[1].ID != "ordinary" {
 		t.Fatalf("suffix cancellation: %+v", got)
+	}
+	// With the hold over, a reaction is for the agent again.
+	s.onReaction(wire.InMsg{Chat: g, ID: "late", Target: "SENT1", Text: "👍"})
+	if got = readQueue(t, dir, 1); len(got) != 3 || got[2].Kind != "REACTION" {
+		t.Fatalf("reaction after the hold: %+v", got)
 	}
 }
 
@@ -124,6 +126,42 @@ func TestHoldQueueFailureRetainsPackageAndRetryIsUnique(t *testing.T) {
 	restarted.onMessage(wire.InMsg{Chat: g, ID: "retry-after-crash", Text: "/send"})
 	if got := readQueue(t, dir, 1); len(got) != 1 {
 		t.Fatalf("crash duplicated release: %+v", got)
+	}
+	// The same crash, with the hold file walkie wrote itself before a queue write that failed.
+	restarted.onMessage(wire.InMsg{Chat: g, ID: "hold-again", Text: "/hold"})
+	restarted.onMessage(wire.InMsg{Chat: g, ID: "one", Text: "first"})
+	restarted.onMessage(wire.InMsg{Chat: g, ID: "two", Text: "second"})
+	queue := delivery.QueuePath(s.dir, 1)
+	if err := os.Rename(queue, queue+".kept"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(queue, 0700); err != nil {
+		t.Fatal(err)
+	}
+	restarted.onReaction(wire.InMsg{Chat: g, ID: "r1", Target: "one", Text: "👍"})
+	before, err := os.ReadFile(delivery.HoldPath(s.dir, g))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(queue); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(queue+".kept", queue); err != nil {
+		t.Fatal(err)
+	}
+	restarted.onReaction(wire.InMsg{Chat: g, ID: "r2", Target: "one", Text: "👍"})
+	if err := os.WriteFile(delivery.HoldPath(s.dir, g), before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	newServer(dir, "62800000001", wa, delivery.NewLimiter(60, 10, 60)).onMessage(wire.InMsg{Chat: g, ID: "rest", Text: "/send"})
+	var sent []string
+	for _, item := range readQueue(t, dir, 1) {
+		for _, m := range item.Members {
+			sent = append(sent, m.ID)
+		}
+	}
+	if strings.Join(sent, " ") != "report one two" {
+		t.Fatalf("after the crash the queue holds %q, want each message once", sent)
 	}
 }
 

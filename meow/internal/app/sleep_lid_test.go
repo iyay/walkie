@@ -93,7 +93,8 @@ func TestLidOnInstallsOnlyTheTwoCommandRule(t *testing.T) {
 }
 
 func TestLidOffOrder(t *testing.T) {
-	for _, held := range []bool{true, false} {
+	for _, tc := range []struct{ held, goesEarly bool }{{held: true}, {}, {held: true, goesEarly: true}} {
+		held := tc.held
 		f := lidSetupTest(t)
 		if err := statedir.WriteFile(filepath.Join(f.dir, "sleep-lid"), "on\n"); err != nil {
 			t.Fatal(err)
@@ -102,6 +103,18 @@ func TestLidOffOrder(t *testing.T) {
 		if held {
 			if err := statedir.WriteFile(record, "held\n"); err != nil {
 				t.Fatal(err)
+			}
+		}
+		if tc.goesEarly {
+			// A daemon tick sees the switch off while the password pmset runs, and removes
+			// the record before lid off gets to it.
+			fake := upkeep.LidCommand
+			upkeep.LidCommand = func(name string, args ...string) error {
+				err := fake(name, args...)
+				if strings.Contains(strings.Join(args, " "), "pmset") {
+					os.Remove(record)
+				}
+				return err
 			}
 		}
 		code, out, errOut := runTestCLI(t, f.dir, "sleep", "lid", "off")
@@ -128,33 +141,6 @@ func TestLidOffOrder(t *testing.T) {
 			t.Fatalf("held %v: lid off must leave no record", held)
 		}
 	}
-	t.Run("the daemon removed the record first", func(t *testing.T) {
-		f := lidSetupTest(t)
-		record := filepath.Join(f.dir, platform.LidHeldFile)
-		for _, path := range []string{filepath.Join(f.dir, "sleep-lid"), record} {
-			if err := statedir.WriteFile(path, "on\n"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		// A daemon tick sees the switch off while the password pmset runs, and removes the
-		// record before lid off gets to it.
-		fake := upkeep.LidCommand
-		upkeep.LidCommand = func(name string, args ...string) error {
-			err := fake(name, args...)
-			if strings.Contains(strings.Join(args, " "), "pmset") {
-				os.Remove(record)
-			}
-			return err
-		}
-		code, out, errOut := runTestCLI(t, f.dir, "sleep", "lid", "off")
-		if code != 0 {
-			t.Fatalf("lid off: exit %d (%q %q), want 0", code, out, errOut)
-		}
-		want := []string{"sudo /usr/bin/pmset -a disablesleep 0", "sudo rm -f /etc/sudoers.d/walkie"}
-		if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
-			t.Fatalf("lid off ran %q, want %q with the rule removed last", f.calls, want)
-		}
-	})
 }
 
 func TestLidOnRefusesAUserNameSudoersReadsSpecially(t *testing.T) {

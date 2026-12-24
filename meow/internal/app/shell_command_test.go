@@ -85,6 +85,8 @@ func allowShell(t *testing.T, dir string) {
 
 const okReply = "*!* exit 0 · 1.0 s\n> ```ok```"
 
+const inTerminal = "!: run this in a terminal. It can stop the daemon that runs your command."
+
 func TestShellCommand(t *testing.T) {
 	write := func(name, text string) func(*testing.T, *server, *fakeShell, string, string) {
 		return func(t *testing.T, _ *server, _ *fakeShell, dir, _ string) {
@@ -126,8 +128,14 @@ func TestShellCommand(t *testing.T) {
 			}},
 		{name: "scheduled", msg: wire.InMsg{Text: "!git status", Written: shellNow.Unix() - 3600}, want: "!: a scheduled message cannot run a command."},
 		{name: "121 seconds late", msg: wire.InMsg{Text: "!git status", Time: shellNow.Unix() - 121}, want: "!: this came 2 minutes late, so it did not run. Send it again."},
-		{name: "a walkie command that can stop the daemon", msg: wire.InMsg{Text: "!walkie update"}, want: "!: run this in a terminal. It can stop the daemon that runs your command."},
-		{name: "a walkie command that switches the daemon off", msg: wire.InMsg{Text: "!walkie daemon off"}, want: "!: run this in a terminal. It can stop the daemon that runs your command."},
+		{name: "a walkie command that can stop the daemon", msg: wire.InMsg{Text: "!walkie update"}, want: inTerminal},
+		{name: "a walkie command that switches the daemon off", msg: wire.InMsg{Text: "!walkie daemon off"}, want: inTerminal},
+		{name: "a walkie install", msg: wire.InMsg{Text: "!walkie install"}, want: inTerminal},
+		{name: "a walkie command that logs out", msg: wire.InMsg{Text: "!walkie login off"}, want: inTerminal},
+		{name: "a walkie daemon with no word", msg: wire.InMsg{Text: "!walkie daemon"}, want: inTerminal},
+		{name: "a walkie command by its path", msg: wire.InMsg{Text: "!/Users/x/.local/bin/walkie update"}, want: inTerminal},
+		{name: "walkie alone", msg: wire.InMsg{Text: "!walkie"}, ran: "walkie", want: okReply, marks: ended},
+		{name: "another program that installs", msg: wire.InMsg{Text: "!npm install jq"}, ran: "npm install jq", want: okReply, marks: ended},
 		{name: "a walkie command that reads the daemon", msg: wire.InMsg{Text: "!walkie daemon status"}, ran: "walkie daemon status", want: okReply, marks: ended},
 		{name: "a walkie command that lists", msg: wire.InMsg{Text: "!walkie ls"}, ran: "walkie ls", want: okReply, marks: ended},
 		{name: "an id that cannot be kept", msg: wire.InMsg{Text: "!git status"}, want: "!: walkie cannot save that this command was taken, so it did not run.",

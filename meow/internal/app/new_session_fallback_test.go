@@ -516,7 +516,7 @@ func TestOpenAttachOpensATabInTheUsersTerminal(t *testing.T) {
 			t.Fatalf("cmd %q, err %v, calls %q", cmd, err, a.calls)
 		}
 		// The tab command carries the same socket, not only the line for the user.
-		if !slices.Contains(a.calls[0], "/tmp/tmux.sock") {
+		if i := slices.Index(a.calls[0], "/tmp/tmux.sock"); i < 1 || a.calls[0][i-1] != "-S" {
 			t.Fatalf("rex attach argv %q does not carry the socket", a.calls[0])
 		}
 	})

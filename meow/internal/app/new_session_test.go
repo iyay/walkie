@@ -413,14 +413,8 @@ func TestNewFromWhatsAppPinsTheSavedTextWithTheCurrentBranchAndModel(t *testing.
 			name:  "a model with its own effort loses it",
 			saved: oldPinText("opus · max"),
 			file:  "claude-opus-5 · high",
-			want: "Claude Code • work • Session 1\n\n" +
-				"- *Walkie ID:* #1\n" +
-				"- *Coding Agent:* Claude Code\n" +
-				"- *Repository:* work\n" +
-				"- *Dir:* ~/old/place\n" +
-				"- *Branch:* live-branch\n" +
-				"- *Model:* claude-opus-5\n\n" +
-				"Reply here to give orders.\n" + launcher.PinLastLine,
+			want: strings.NewReplacer("old-branch", "live-branch",
+				"Send ? for status, or resume to wake a paused session.", launcher.PinLastLine).Replace(oldPinText("claude-opus-5")),
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

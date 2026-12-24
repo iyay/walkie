@@ -64,6 +64,16 @@ func newLoopRig(t *testing.T, script ...watching.WatchOutcome) (*loopRig, watchi
 	return r, seams
 }
 
+// keepEmergencies records each notice, and which of them were emergencies.
+func (r *loopRig) keepEmergencies(seams *watching.DetachSeams) *[]bool {
+	var emergencies []bool
+	seams.Notify = func(_ int, text string, emergency bool) {
+		r.notices = append(r.notices, text)
+		emergencies = append(emergencies, emergency)
+	}
+	return &emergencies
+}
+
 var (
 	stoppedRun = watching.WatchOutcome{Kind: watching.WatchStopped}
 	ackedRun   = watching.WatchOutcome{Kind: watching.WatchAcked, Confirmed: []string{"item-1"}}
@@ -468,19 +478,15 @@ func TestWatchDetachLoopAlarmsOnceAndSaysWhenBack(t *testing.T) {
 func TestWatchDetachLoopEndsWithTheDaemonOffLine(t *testing.T) {
 	r, seams := newLoopRig(t, retryFailureRun)
 	os.WriteFile(filepath.Join(r.c.Dir, "meow-off"), nil, 0600)
-	var emergencies []bool
-	seams.Notify = func(_ int, text string, emergency bool) {
-		r.notices = append(r.notices, text)
-		emergencies = append(emergencies, emergency)
-	}
+	emergencies := r.keepEmergencies(&seams)
 	if code := watching.DetachLoop(&r.c.Env, context.Background(), 1, seams); code != 3 {
 		t.Fatalf("exit %d, want 3", code)
 	}
 	if !strings.Contains(r.errOut.String(), offLine) {
 		t.Errorf("log %q, want the line %q", r.errOut.String(), offLine)
 	}
-	if len(r.notices) != 1 || !strings.Contains(r.notices[0], platform.ErrMeowOff.Error()) || emergencies[0] {
-		t.Errorf("notices %q emergency %v, want one that carries the daemon-off text and is no emergency", r.notices, emergencies)
+	if len(r.notices) != 1 || !strings.Contains(r.notices[0], platform.ErrMeowOff.Error()) || (*emergencies)[0] {
+		t.Errorf("notices %q emergency %v, want one that carries the daemon-off text and is no emergency", r.notices, *emergencies)
 	}
 	if len(r.waits) != 0 {
 		t.Errorf("waits %v, want none", r.waits)
@@ -489,16 +495,12 @@ func TestWatchDetachLoopEndsWithTheDaemonOffLine(t *testing.T) {
 	t.Run("an error with the daemon not turned off", func(t *testing.T) {
 		line := "WATCHER ERROR: no answer from the walkie daemon: EOF"
 		r, seams := newLoopRig(t, watching.WatchOutcome{Kind: watching.WatchError, ErrLine: line})
-		var emergencies []bool
-		seams.Notify = func(_ int, text string, emergency bool) {
-			r.notices = append(r.notices, text)
-			emergencies = append(emergencies, emergency)
-		}
+		emergencies := r.keepEmergencies(&seams)
 		if code := watching.DetachLoop(&r.c.Env, context.Background(), 1, seams); code == 0 {
 			t.Fatal("a failed run must exit non-zero")
 		}
-		if len(r.notices) != 1 || !strings.Contains(r.notices[0], line) || !emergencies[0] {
-			t.Fatalf("notices %q emergency %v, want one emergency that carries %q", r.notices, emergencies, line)
+		if len(r.notices) != 1 || !strings.Contains(r.notices[0], line) || !(*emergencies)[0] {
+			t.Fatalf("notices %q emergency %v, want one emergency that carries %q", r.notices, *emergencies, line)
 		}
 	})
 }

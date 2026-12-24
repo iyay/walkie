@@ -254,10 +254,10 @@ func TestDispatcherBindPinsItsSessionOnce(t *testing.T) {
 	if len(wa.sent) != 2 || wa.sent[0] != annText(dir, ws.Announcement, ws.Name, 1) || !strings.HasPrefix(wa.sent[1], "pin "+ws.Announcement+" ") {
 		t.Fatalf("sent %q, want one line and one pin", wa.sent)
 	}
-	if got, _ := workspaces.LoadIn(dir, ws.ID); got.AnnouncementPin != 1 {
-		t.Fatalf("announcementPin %d", got.AnnouncementPin)
-	}
 	first, _ := workspaces.LoadIn(dir, ws.ID)
+	if first.AnnouncementPin != 1 {
+		t.Fatalf("announcementPin %d", first.AnnouncementPin)
+	}
 	// Session 1 stopped, so session 2 may take the Announcement.
 	statedir.WriteFile(filepath.Join(dir, "sessions", "1", "stop"), "")
 	bindAs(t, s, ws, "2")

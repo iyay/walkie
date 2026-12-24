@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"walkie/internal/delivery"
+	"walkie/internal/watching"
 )
 
 // handedLog is the ids a stand-in harness took, safe to read while the loop still runs.
@@ -109,4 +110,24 @@ func TestDetachRetryReachesTheHarnessWhileTheWaitIsOpenOnAnEmptyQueue(t *testing
 	if ids := queuedIDs(t, r.dir); len(ids) != 0 {
 		t.Errorf("the queue holds %v, want nothing: no message came", ids)
 	}
+	// The retried reply is older than a message that wakes the wait, so it goes first.
+	t.Run("a new message wakes the wait", func(t *testing.T) {
+		handed := &handedLog{}
+		r, seams := newParkRig(t, func(item delivery.Routed, _ int) (delivery.Admission, error) {
+			handed.add(item.ID)
+			return delivery.AdmissionConfirmed, nil
+		})
+		watching.WatchPoll, r.stopAfter = time.Hour, 2 // no tick can see the retry
+		emptyQueue(t, r.dir)
+		parkAReply(t, r.dir, "item-9", "parked text")
+		done := make(chan int, 1)
+		go func() { done <- r.run(t, seams) }()
+		waitOpen(t, r.s)
+		runTestCLI(t, r.dir, "replies", "1", "retry", "item-9")
+		r.queueReply("item-2", "two")
+		<-done
+		if got := handed.got(); !reflect.DeepEqual(got, []string{"item-9", "item-2"}) {
+			t.Errorf("handoffs %v, want the retried reply first", got)
+		}
+	})
 }

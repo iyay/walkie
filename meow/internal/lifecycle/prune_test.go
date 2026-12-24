@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"walkie/internal/workspaces"
 )
@@ -48,5 +49,34 @@ func TestOrphanGroupHelpersLoseNoID(t *testing.T) {
 	}
 	if err := RemoveOrphanGroups(dir, []string{"x@g.us"}); err != nil {
 		t.Fatalf("remove on a missing file: %v", err)
+	}
+
+	// Both writers wait for the lock, so a remove never drops an id added at the same time.
+	if err := workspaces.AddOrphanGroup(dir, "old@g.us"); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := workspaces.LockOrphanGroups(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 2)
+	go func() { done <- workspaces.AddOrphanGroup(dir, "new@g.us") }()
+	go func() { done <- RemoveOrphanGroups(dir, []string{"old@g.us"}) }()
+	select {
+	case err := <-done:
+		t.Fatalf("a writer finished while the lock was held: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if data, _ = os.ReadFile(filepath.Join(dir, "orphan-groups")); string(data) != "old@g.us\n" {
+		t.Fatalf("orphan-groups changed under the lock: %q", data)
+	}
+	unlock()
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatalf("a writer after the lock was let go: %v", err)
+		}
+	}
+	if data, _ = os.ReadFile(filepath.Join(dir, "orphan-groups")); string(data) != "new@g.us\n" {
+		t.Fatalf("orphan-groups = %q", data)
 	}
 }

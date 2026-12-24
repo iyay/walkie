@@ -156,6 +156,22 @@ func TestRecoveryBudgetIsOncePerCollection(t *testing.T) {
 	if fills != 1 {
 		t.Fatalf("fills after a good one: %d", fills)
 	}
+
+	// A fill that failed is not tried again in the same request, and nothing is sent twice.
+	ctx = withRecoveryBudget(context.Background())
+	fills, sends = 0, 0
+	refused := func(context.Context, appstate.WAPatchName) error { fills++; return whatsapp.ErrFillPatchRefused }
+	stderrOf(t, func() {
+		for range 3 {
+			err := sendWithRecovery(ctx, appstate.WAPatchRegularLow, func() error { sends++; return conflict }, noAsk, versionIs(0), refused)
+			if !errors.Is(err, conflict) {
+				t.Errorf("after a failed fill: %v", err)
+			}
+		}
+	})
+	if fills != 1 || sends != 1 {
+		t.Fatalf("after a failed fill: %d fills, %d sends", fills, sends)
+	}
 }
 
 // noFill stands for the fill in tests where the local version is never 0, so it must never run.

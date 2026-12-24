@@ -953,9 +953,16 @@ func TestResumeRefusesWhileTheLockIsHeld(t *testing.T) {
 		t.Fatalf("the pause was cleared: %v", err)
 	}
 	// Once the old watcher lets go, resume goes ahead. It lets go a moment late, so resume
-	// has to wait for it.
+	// has to wait for it. Its lease is live until then too.
 	clienv.ResumeLockWait = oldWait
-	time.AfterFunc(150*time.Millisecond, func() { lock.Close() })
+	lease := filepath.Join(dir, "sessions", "1", "watch.lease")
+	start, _ := clienv.LeaseIdentity(os.Getppid())
+	data, _ := json.Marshal(clienv.WatchLease{Pid: os.Getppid(), Start: start, Beat: time.Now().Unix()})
+	os.WriteFile(lease, append(data, '\n'), 0600)
+	time.AfterFunc(150*time.Millisecond, func() {
+		os.Remove(lease)
+		lock.Close()
+	})
 	if code, _, errOut := runTestCLI(t, dir, "resume", "1"); code != 0 || !ran {
 		t.Fatalf("free lock: exit %d ran %v (%q)", code, ran, errOut)
 	}
@@ -988,6 +995,40 @@ func TestResumeRepauseOnlyWhenTheWatchNeverStarted(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "sessions", "1", "stop")); err == nil {
 		t.Fatal("a watch that was already waiting paused the session")
 	}
+	// A watcher that already ran a batch has started, so the same end does not pause it.
+	t.Run("after a batch", func(t *testing.T) {
+		dir := pausedSessionNoDaemon(t)
+		// The reply was handed over and reported before, so the batch only needs its ack.
+		store := delivery.NewStore(dir)
+		store.Begin(delivery.Record{Session: 1, Source: "old-1", Harness: "Claude Code", Text: "x"})
+		store.Mark(1, "old-1", delivery.AdmissionConfirmed, "")
+		store.Told(1, "old-1")
+		ln, err := net.Listen("unix", filepath.Join(dir, "meow.sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			read, write := bufio.NewReader(conn), json.NewEncoder(conn)
+			read.ReadString('\n')
+			write.Encode(daemonapi.Response{OK: true, Items: []delivery.Routed{{N: 1, Kind: "ORDER", ID: "old-1", Text: "x"}}})
+			read.ReadString('\n') // the ack
+			os.WriteFile(filepath.Join(dir, "meow-off"), nil, 0600)
+			ln.Close()
+			write.Encode(daemonapi.Response{OK: true})
+		}()
+		if code, _, errOut := runTestCLI(t, dir, "watch", "1", "--resumed"); code != 3 {
+			t.Fatalf("exit %d (%q), want 3", code, errOut)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "sessions", "1", "stop")); err == nil {
+			t.Fatal("a watcher that already ran a batch paused the session")
+		}
+	})
 }
 
 // A session whose watcher ended on the idle stop wakes with a clean idle mark and a new idle
@@ -2610,15 +2651,15 @@ func TestSessionReuseSupportedHarnesses(t *testing.T) {
 	})
 }
 
-// fakeStopKiller makes stop see this test's waiter as session 1's watcher, and counts kills
-// instead of sending them.
-func fakeStopKiller(t *testing.T) *atomic.Int32 {
+// fakeStopKiller makes stop see this test's waiter as a watcher that runs as command, and
+// counts kills instead of sending them.
+func fakeStopKiller(t *testing.T, command string) *atomic.Int32 {
 	t.Helper()
 	kills := &atomic.Int32{}
 	old := platform.PIDKillerFor
 	platform.PIDKillerFor = func() platform.PIDKiller {
 		return platform.PIDKiller{
-			Command: func(int) string { return "walkie watch 1" },
+			Command: func(int) string { return command },
 			Kill:    func(int) error { kills.Add(1); return nil },
 		}
 	}
@@ -2630,7 +2671,7 @@ func TestStopKeepsAPausedModeWatcher(t *testing.T) {
 	t.Run("Claude Code watcher pauses instead of dying", func(t *testing.T) {
 		r := newPausedWatchRig(t, "Claude Code")
 		r.run(t)
-		kills := fakeStopKiller(t)
+		kills := fakeStopKiller(t, "walkie watch 1")
 		code, out, errOut := runTestCLI(t, r.dir, "stop", "1")
 		want := fmt.Sprintf("session #1: watcher %d paused", os.Getpid())
 		if code != 0 || strings.TrimSpace(out) != want {
@@ -2647,7 +2688,7 @@ func TestStopKeepsAPausedModeWatcher(t *testing.T) {
 	t.Run("stop all pauses it too", func(t *testing.T) {
 		r := newPausedWatchRig(t, "pi")
 		r.run(t)
-		kills := fakeStopKiller(t)
+		kills := fakeStopKiller(t, "walkie watch 1")
 		if code, out, errOut := runTestCLI(t, r.dir, "stop", "all"); code != 0 || !strings.Contains(out, "paused") {
 			t.Fatalf("stop all: exit %d, out %q (err %q)", code, out, errOut)
 		}
@@ -2669,7 +2710,7 @@ func TestStopKeepsAPausedModeWatcher(t *testing.T) {
 		r := newPausedWatchRig(t, "Claude Code")
 		statedir.WriteFile(r.path("harness"), "OpenCode\n")
 		statedir.WriteFile(r.path("watch.pid"), strconv.Itoa(os.Getpid())+"\n")
-		kills := fakeStopKiller(t)
+		kills := fakeStopKiller(t, "walkie watch 1")
 		code, out, _ := runTestCLI(t, r.dir, "stop", "1")
 		if code != 0 || !strings.Contains(out, "stopped") || kills.Load() != 1 {
 			t.Fatalf("stop: exit %d, out %q, kills %d, want the watcher killed", code, out, kills.Load())
@@ -2678,15 +2719,7 @@ func TestStopKeepsAPausedModeWatcher(t *testing.T) {
 	t.Run("a detached watcher is still killed", func(t *testing.T) {
 		r := newPausedWatchRig(t, "Claude Code")
 		statedir.WriteFile(r.path("watch.pid"), strconv.Itoa(os.Getpid())+"\n")
-		kills := &atomic.Int32{}
-		old := platform.PIDKillerFor
-		platform.PIDKillerFor = func() platform.PIDKiller {
-			return platform.PIDKiller{
-				Command: func(int) string { return "walkie watch 1 --detach-child" },
-				Kill:    func(int) error { kills.Add(1); return nil },
-			}
-		}
-		t.Cleanup(func() { platform.PIDKillerFor = old })
+		kills := fakeStopKiller(t, "walkie watch 1 --detach-child")
 		code, out, _ := runTestCLI(t, r.dir, "stop", "1")
 		if code != 0 || strings.Contains(out, "paused") || kills.Load() != 1 {
 			t.Fatalf("stop: exit %d, out %q, kills %d, want the detached watcher killed", code, out, kills.Load())
