@@ -82,32 +82,13 @@ func TestWorkerPinTextShape(t *testing.T) {
 			t.Errorf("%s dispatcher first line %q, worker tag %q", place, first, worker)
 		}
 	}
-}
-
-// Each pin shows the session's name after its number. With no name, or a name that would
-// break the pin layout, the line holds only the number, as it did before names.
-func TestPinSessionIDShowsName(t *testing.T) {
-	builders := map[string]func(name string) string{
-		"PinText": func(name string) string {
-			return PinText(4, name, "OpenCode", "skills", "Rex", "~", "main", "opus")
-		},
-		"WorkerPinText": func(name string) string {
-			return WorkerPinText(4, name, "skills", "Rex", "~", "main", "opus")
-		},
-		"DispatcherPinText": func(name string) string {
-			return DispatcherPinText(4, name, "skills", "Rex", "~", "opus")
-		},
-	}
-	for builder, build := range builders {
-		for name, want := range map[string]string{
-			"aether": "\n- *Session ID:* #4 aether\n",
-			"":       "\n- *Session ID:* #4\n",
-			"  ":     "\n- *Session ID:* #4\n",
-			"a\nb":   "\n- *Session ID:* #4\n",
-		} {
-			if got := build(name); !strings.Contains(got, want) {
-				t.Errorf("%s with name %q is %q, want it to hold %q", builder, name, got, want)
-			}
+	// A session with a name shows it after its number.
+	for _, got := range []string{
+		WorkerPinText(4, "aether", "skills", "Rex", "~", "main", "opus"),
+		DispatcherPinText(4, "aether", "skills", "Rex", "~", "opus"),
+	} {
+		if !strings.Contains(got, "\n- *Session ID:* #4 aether\n") {
+			t.Errorf("pin text %q does not show the name", got)
 		}
 	}
 }

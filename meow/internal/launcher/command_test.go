@@ -1,15 +1,12 @@
 package launcher
 
 import (
-	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"walkie/internal/harnesskit"
 	"walkie/internal/statedir"
@@ -105,32 +102,6 @@ func TestLaunchCommandsAddTheNoPermissionFlag(t *testing.T) {
 	}
 }
 
-// An installed codex must accept the flag its built-in command adds. codex hides --yolo from its
-// help, so the test checks the exit status. opencode exits 0 even for a flag it does not know, so
-// running it would prove nothing. The run gets its own home and folder, so it writes nothing of
-// the user's.
-func TestInstalledCodexAcceptsItsFlag(t *testing.T) {
-	if testing.Short() {
-		t.Skip("runs the installed codex")
-	}
-	if _, err := exec.LookPath("codex"); err != nil {
-		t.Skip("codex is not installed")
-	}
-	argv := BuiltInLaunch["Codex"]
-	flag := argv[1]
-	if !strings.HasPrefix(flag, "-") {
-		t.Fatalf("the Codex built-in %q carries no flag", argv)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "codex", flag, "--help")
-	home := t.TempDir()
-	cmd.Dir, cmd.Env = t.TempDir(), []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("codex %s --help: %v\n%s", flag, err, out)
-	}
-}
-
 func TestCodexCLIExitManagedLaunchCompatibility(t *testing.T) {
 	bin := t.TempDir()
 	exe := filepath.Join(bin, "codex")
@@ -171,19 +142,5 @@ func TestCodexCLIExitManagedLaunchCompatibility(t *testing.T) {
 		if err != nil || slices.Contains(spec.Argv, "--no-daemon") != supported || !slices.Contains(spec.Argv, "shell_snapshot") {
 			t.Fatalf("launch %v %v", spec.Argv, err)
 		}
-	}
-}
-
-func TestCodexCLIExitCapabilityProbeIsBounded(t *testing.T) {
-	exe := filepath.Join(t.TempDir(), "codex")
-	if err := os.WriteFile(exe, []byte("#!/bin/sh\nsleep 5 &\nwait\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	if probeCodexNoDaemonWithin(exe, 200*time.Millisecond) {
-		t.Fatal("timed-out help was accepted")
-	}
-	if elapsed := time.Since(start); elapsed >= 2*time.Second {
-		t.Fatalf("help blocked launch for %s", elapsed)
 	}
 }

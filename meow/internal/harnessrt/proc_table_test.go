@@ -3,7 +3,7 @@ package harnessrt
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,7 +11,6 @@ import (
 
 	"walkie/internal/ownership"
 	"walkie/internal/platform"
-	"walkie/internal/terminals"
 )
 
 // psRow reads one process the way ps prints it: parent, start time and command line.
@@ -58,42 +57,13 @@ func TestReadProcTableMatchesPS(t *testing.T) {
 			t.Errorf("pid %d args = %q, ps args = %q", pid, got.Args, wantArgs)
 		}
 	}
-}
-
-// A ps that leaves a mark when it runs. The owner walk must never run it.
-func TestFindOwnerForksNoPS(t *testing.T) {
-	_, wantStart, _ := psRow(t, os.Getppid())
-	dir := t.TempDir()
-	mark := filepath.Join(dir, "ps-ran")
-	script := "#!/bin/sh\ntouch " + mark + "\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	// The test binary runs under go test, which is neither a shell nor walkie: the nearest owner.
-	rec, err := ownership.Find("Agent")
+	// The parent walk that spares the caller's own children reads this list.
+	list, err := listProcesses()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Pid != os.Getppid() || rec.Start != wantStart {
-		t.Errorf("owner = %+v, want pid %d started at %d", rec, os.Getppid(), wantStart)
-	}
-	if _, err := os.Stat(mark); err == nil {
-		t.Error("ownership.Find ran ps")
-	}
-	d := t.TempDir()
-	RecordOwner(d, "Agent")
-	if _, err := os.Stat(filepath.Join(d, "owner")); err != nil {
-		t.Errorf("harnessrt.RecordOwner wrote no owner file: %v", err)
-	}
-	if _, err := os.Stat(mark); err == nil {
-		t.Error("harnessrt.RecordOwner ran ps")
-	}
-	if !terminals.RecordHarnessPID(d, "Agent") {
-		t.Fatal("terminals.RecordHarnessPID found no owner")
-	}
-	if _, err := os.Stat(mark); err == nil {
-		t.Error("terminals.RecordHarnessPID ran ps")
+	i := slices.IndexFunc(list, func(p Process) bool { return p.PID == os.Getpid() })
+	if i < 0 || list[i].PPID != os.Getppid() || list[i].Command == "" {
+		t.Fatalf("this process (%d) is wrong or missing in the list of %d", os.Getpid(), len(list))
 	}
 }

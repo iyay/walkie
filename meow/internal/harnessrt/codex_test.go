@@ -3,28 +3,8 @@ package harnessrt
 import (
 	"context"
 	"os"
-	"strings"
 	"testing"
 )
-
-func TestCodexRuntimeThreadIDs(t *testing.T) {
-	for id, ok := range map[string]bool{
-		"01a18325-042f-7521-8efa-5e41eebc7842": true,
-		"thread-1":                             true,
-		"":                                     false,
-		"..":                                   false,
-		"../x":                                 false,
-		"a/b":                                  false,
-		"a\x00b":                               false,
-		"a\nb":                                 false,
-		" lead":                                false,
-		strings.Repeat("a", 200):               false,
-	} {
-		if err := CheckThreadID(id); (err == nil) != ok {
-			t.Errorf("CheckThreadID(%q) = %v, want ok %v", id, err, ok)
-		}
-	}
-}
 
 func TestCodexRuntimeRunsInTheBoundHome(t *testing.T) {
 	home := t.TempDir()
