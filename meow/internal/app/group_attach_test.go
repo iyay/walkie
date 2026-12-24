@@ -139,7 +139,9 @@ func TestAttachRefusesEachFailedCheck(t *testing.T) {
 			// No stop mark: a stopped session keeps its number, so it would not count as gone.
 			statedir.WriteFile(filepath.Join(r.d, "seen"), "1")
 			ended := exec.Command("true")
-			ended.Run()
+			if err := ended.Run(); err != nil {
+				panic(err)
+			}
 			statedir.WriteFile(filepath.Join(r.d, "harness-id"), "ended-session\n")
 			statedir.WriteFile(filepath.Join(r.d, "owner"), fmt.Sprintf(`{"pid":%d,"start":987654321}`, ended.Process.Pid))
 		}, "not running"},

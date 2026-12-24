@@ -140,10 +140,12 @@ func TestLoginStartupForgetsAChangedService(t *testing.T) {
 		forget bool
 		// fail makes every forget command fail.
 		fail bool
+		// other puts the file of another service beside walkie's, which must stay as it is.
+		other bool
 	}{
 		{name: "a file with other bytes", before: "an older release wrote this", forget: true},
 		{name: "the same bytes", before: "same"},
-		{name: "no file"},
+		{name: "no file", other: true},
 		{name: "a forget that fails", before: "an older release wrote this", forget: true, fail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -200,7 +202,7 @@ func TestLoginStartupForgetsAChangedService(t *testing.T) {
 			}
 			// Another service in the same folder is none of walkie's business.
 			other := filepath.Join(filepath.Dir(path), "com.example.other.plist")
-			if tc.name == "no file" {
+			if tc.other {
 				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -212,7 +214,7 @@ func TestLoginStartupForgetsAChangedService(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("login on: exit %d (%q)", code, errOut)
 			}
-			if data, err := os.ReadFile(other); tc.name == "no file" && (err != nil || string(data) != "untouched") {
+			if data, err := os.ReadFile(other); tc.other && (err != nil || string(data) != "untouched") {
 				t.Fatalf("another service was touched: %q %v", data, err)
 			}
 			if !slices.Equal(*calls, want) {

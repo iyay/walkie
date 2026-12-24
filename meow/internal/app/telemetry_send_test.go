@@ -127,7 +127,9 @@ func TestTelemetrySendBodyMatchesSpecAndHoldsNoLock(t *testing.T) {
 			s.mu.Unlock()
 		}
 		data, _ := io.ReadAll(r.Body)
-		host, raw = r.Host, string(data)
+		var headers strings.Builder
+		r.Header.Write(&headers)
+		host, raw = r.Host, headers.String()+string(data)
 		json.Unmarshal(data, &body)
 		var id, day string
 		json.Unmarshal(body["install_id"], &id)
@@ -149,7 +151,8 @@ func TestTelemetrySendBodyMatchesSpecAndHoldsNoLock(t *testing.T) {
 	if !lockFree {
 		t.Fatal("the daemon lock was held during the telemetry request")
 	}
-	if host != "telemetry.example.workers.dev" || strings.Contains(raw, feedbackTestToken) || strings.Contains(raw, "collector.example") {
+	hostOf := func(endpoint string) string { return strings.Trim(strings.TrimPrefix(endpoint, "https://"), "/") }
+	if host != hostOf(telemetryTestEndpoint) || strings.Contains(raw, feedbackTestToken) || strings.Contains(raw, hostOf(feedbackTestEndpoint)) {
 		t.Fatalf("telemetry went to %q with %s", host, raw)
 	}
 	if got := telemetryPendingDays(t, store, now); got != 0 {

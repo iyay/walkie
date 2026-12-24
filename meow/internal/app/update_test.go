@@ -598,21 +598,25 @@ func TestRefusedOrFailedUpdateRemovesNoVersion(t *testing.T) {
 		opts    func(t *testing.T) upkeep.UpdateOptions
 		running func(string) bool
 		breakIt func(t *testing.T, c *cli, home, dir string)
+		// noSwitch marks a row that is refused before the binary is touched.
+		noSwitch bool
+		// gone marks the row whose version to go back to has lost its binary.
+		gone bool
 	}{
-		{"already current", func(t *testing.T) upkeep.UpdateOptions {
+		{noSwitch: true, name: "already current", opts: func(t *testing.T) upkeep.UpdateOptions {
 			return upkeep.UpdateOptions{Bundle: updateBundle(t, "0.1.3", releases.CurrentTarget())}
-		}, stopped, nil},
-		{"daemon running", func(t *testing.T) upkeep.UpdateOptions {
+		}, running: stopped},
+		{noSwitch: true, name: "daemon running", opts: func(t *testing.T) upkeep.UpdateOptions {
 			return upkeep.UpdateOptions{Bundle: updateBundle(t, "0.1.4", releases.CurrentTarget())}
-		}, running, nil},
-		{"package for another machine", func(t *testing.T) upkeep.UpdateOptions {
+		}, running: running},
+		{noSwitch: true, name: "package for another machine", opts: func(t *testing.T) upkeep.UpdateOptions {
 			return upkeep.UpdateOptions{Bundle: updateBundle(t, "0.1.4", "plan9/arm64")}
-		}, stopped, nil},
-		{"rollback with the daemon running", func(t *testing.T) upkeep.UpdateOptions { return upkeep.UpdateOptions{Rollback: true} }, running, nil},
-		{"watched session", func(t *testing.T) upkeep.UpdateOptions {
+		}, running: stopped},
+		{noSwitch: true, name: "rollback with the daemon running", opts: func(t *testing.T) upkeep.UpdateOptions { return upkeep.UpdateOptions{Rollback: true} }, running: running},
+		{noSwitch: true, name: "watched session", opts: func(t *testing.T) upkeep.UpdateOptions {
 			return upkeep.UpdateOptions{Bundle: updateBundle(t, "0.1.4", releases.CurrentTarget())}
-		}, stopped,
-			func(t *testing.T, c *cli, home, dir string) {
+		}, running: stopped,
+			breakIt: func(t *testing.T, c *cli, home, dir string) {
 				t.Setenv("WALKIE_HARNESS", "Claude Code")
 				startSession(t, dir, "work")
 				old := platform.ProcessCommand
@@ -622,10 +626,10 @@ func TestRefusedOrFailedUpdateRemovesNoVersion(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
-		{"switch fails", func(t *testing.T) upkeep.UpdateOptions {
+		{name: "switch fails", opts: func(t *testing.T) upkeep.UpdateOptions {
 			return upkeep.UpdateOptions{Bundle: updateBundle(t, "0.1.4", releases.CurrentTarget())}
-		}, stopped,
-			func(t *testing.T, c *cli, home, dir string) {
+		}, running: stopped,
+			breakIt: func(t *testing.T, c *cli, home, dir string) {
 				// A file where the bin folder belongs makes the binary copy fail.
 				if err := os.MkdirAll(filepath.Join(home, ".local"), 0o700); err != nil {
 					t.Fatal(err)
@@ -634,10 +638,10 @@ func TestRefusedOrFailedUpdateRemovesNoVersion(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
-		{"state write fails", func(t *testing.T) upkeep.UpdateOptions {
+		{name: "state write fails", opts: func(t *testing.T) upkeep.UpdateOptions {
 			return upkeep.UpdateOptions{Bundle: updateBundle(t, "0.1.4", releases.CurrentTarget())}
-		}, stopped,
-			func(t *testing.T, c *cli, home, dir string) {
+		}, running: stopped,
+			breakIt: func(t *testing.T, c *cli, home, dir string) {
 				// A folder where the state file belongs makes the final rename fail.
 				path := releases.UpdateStatePath(home)
 				if err := os.Remove(path); err != nil {
@@ -647,14 +651,14 @@ func TestRefusedOrFailedUpdateRemovesNoVersion(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
-		{"rollback to a version that is gone", func(t *testing.T) upkeep.UpdateOptions { return upkeep.UpdateOptions{Rollback: true} }, stopped,
-			func(t *testing.T, c *cli, home, dir string) {
+		{noSwitch: true, gone: true, name: "rollback to a version that is gone", opts: func(t *testing.T) upkeep.UpdateOptions { return upkeep.UpdateOptions{Rollback: true} }, running: stopped,
+			breakIt: func(t *testing.T, c *cli, home, dir string) {
 				if err := os.Remove(filepath.Join(releases.AppVersionsDir(home), "0.1.2", "walkie")); err != nil {
 					t.Fatal(err)
 				}
 			}},
-		{"rollback switch fails", func(t *testing.T) upkeep.UpdateOptions { return upkeep.UpdateOptions{Rollback: true} }, stopped,
-			func(t *testing.T, c *cli, home, dir string) {
+		{name: "rollback switch fails", opts: func(t *testing.T) upkeep.UpdateOptions { return upkeep.UpdateOptions{Rollback: true} }, running: stopped,
+			breakIt: func(t *testing.T, c *cli, home, dir string) {
 				// A file where the bin folder belongs makes the binary copy fail.
 				if err := os.MkdirAll(filepath.Join(home, ".local"), 0o700); err != nil {
 					t.Fatal(err)
@@ -663,8 +667,8 @@ func TestRefusedOrFailedUpdateRemovesNoVersion(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
-		{"rollback state write fails", func(t *testing.T) upkeep.UpdateOptions { return upkeep.UpdateOptions{Rollback: true} }, stopped,
-			func(t *testing.T, c *cli, home, dir string) {
+		{name: "rollback state write fails", opts: func(t *testing.T) upkeep.UpdateOptions { return upkeep.UpdateOptions{Rollback: true} }, running: stopped,
+			breakIt: func(t *testing.T, c *cli, home, dir string) {
 				// The record stays readable, so the rollback gets past its checks and its
 				// switch. A folder where the temp record goes makes only the write fail.
 				if err := os.MkdirAll(releases.UpdateStatePath(home)+".tmp", 0o700); err != nil {
@@ -687,25 +691,34 @@ func TestRefusedOrFailedUpdateRemovesNoVersion(t *testing.T) {
 			opts.Home, opts.Dir = home, dir
 			seams := upkeep.UpdateSeams{DaemonRunning: tc.running, StopDaemon: func(string) error { return nil }}
 			entry := filepath.Join(home, ".local", "bin", "walkie")
+			if tc.noSwitch {
+				// A program has to be there, or a refusal that deletes it would look the same.
+				if err := os.MkdirAll(filepath.Dir(entry), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(entry, []byte("binary 0.1.3"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			before, _ := os.ReadFile(entry)
 			_, err := upkeep.UpdateWith(&c.Env, context.Background(), opts, seams)
 			// A refused update leaves the binary that was there. A switch that fails half way
 			// puts the current version's binary back, so those rows are not compared.
-			if after, _ := os.ReadFile(entry); !strings.HasSuffix(tc.name, "fails") && string(after) != string(before) {
+			if after, _ := os.ReadFile(entry); tc.noSwitch && string(after) != string(before) {
 				t.Fatalf("the entry binary changed from %q to %q", before, after)
 			}
 			if err == nil {
 				t.Fatal("the update did not fail")
 			}
 			// The user has to hear that there is nothing left to go back to.
-			if tc.name == "rollback to a version that is gone" && !strings.Contains(err.Error(), "the previous version 0.1.2 is gone") {
+			if tc.gone && !strings.Contains(err.Error(), "the previous version 0.1.2 is gone") {
 				t.Fatalf("rollback to a missing version: %v", err)
 			}
 			for _, v := range []string{"0.1.1", "0.1.2", "0.1.3"} {
 				if _, err := os.Stat(filepath.Join(releases.AppVersionsDir(home), v)); err != nil {
 					t.Errorf("version %s is gone: %v", v, err)
 				}
-				if tc.name == "rollback to a version that is gone" && v == "0.1.2" {
+				if tc.gone && v == "0.1.2" {
 					continue
 				}
 				if _, err := os.Stat(filepath.Join(releases.AppVersionsDir(home), v, "walkie")); err != nil {

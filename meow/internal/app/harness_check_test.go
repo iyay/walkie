@@ -419,6 +419,11 @@ func TestHarnessCheckSendsNoOwnerMessageWhenTheOwnerStateIsUnknown(t *testing.T)
 	if r.has("owner-gone-sent") {
 		t.Fatal("owner-gone-sent written for an unknown answer")
 	}
+	// A failed turn is still told while walkie cannot tell if the owner lives.
+	r.failAt(checkBase, true)
+	want := r.wantText()
+	r.s.checkHarnesses(checkBase)
+	r.wantOneSend(want)
 }
 
 func TestHarnessCheckPutsTheLastErrorInTheOwnerMessageAndSendsNoTurnMessage(t *testing.T) {

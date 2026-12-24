@@ -347,6 +347,12 @@ func TestFeedbackReactionFailedKeepsTextAndWriting(t *testing.T) {
 	})
 	s.onMessage(wire.InMsg{Chat: group, ID: "F1", Text: "/feedback useful"})
 	s.sendNextFeedback(context.Background())
+	// End the wait, or nothing is due yet and a second try could never be seen.
+	store := report.NewFeedbackStore(dir)
+	first, _ := store.Items()
+	if _, err := store.Update(context.Background(), first[0].ID, func(rec *report.FeedbackItem) error { rec.Next = time.Now(); return nil }); err != nil {
+		t.Fatal(err)
+	}
 	if s.sendNextFeedback(context.Background()) {
 		t.Fatal("terminal error was retried")
 	}

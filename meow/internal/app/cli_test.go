@@ -210,8 +210,8 @@ func TestCLIDaemonKeepsTheLegacyServeEntry(t *testing.T) {
 	}
 	named := filepath.Join(xdg, "walkie")
 	started, phone = "", ""
-	code = cmdline.RunCLI(context.Background(), []string{"daemon", named, "62800000002"}, strings.NewReader(""), io.Discard, io.Discard)
-	if code != 0 || started != named || phone != "62800000002" {
+	code = cmdline.RunCLI(context.Background(), []string{"daemon", named, "62812345678"}, strings.NewReader(""), io.Discard, io.Discard)
+	if code != 0 || started != named || phone != "62812345678" {
 		t.Fatalf("daemon <dir>: exit %d, started %q phone %q", code, started, phone)
 	}
 }

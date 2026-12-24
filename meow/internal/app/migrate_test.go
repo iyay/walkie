@@ -833,7 +833,8 @@ func TestMigrationRecordsRealPathsThatWorkFromAnyFolder(t *testing.T) {
 		FreeSpace:     func(string) (int64, error) { return 1 << 30, nil },
 		DaemonRunning: func(string) bool { return false },
 	}
-	state, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: "../old", To: old, BackupDir: "../bk"}, seams, &c.Env)
+	// The backup folder goes through the link and back up. Cleaned as text, it names another folder.
+	state, err := upkeep.MigrateWith(upkeep.MigrateOptions{From: "../old", To: old, BackupDir: "../../hop/../bk"}, seams, &c.Env)
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -1038,6 +1039,18 @@ func TestACutRestoreIsFinishedBeforeANewStateFolder(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(dir, "self")); string(data) != "live\n" {
 		t.Fatalf("existing folder was replaced: %q", data)
+	}
+
+	// The start of a command only looks at walkie's own folder. So recover, which can name
+	// another folder, finishes a cut restore there itself and says so.
+	dir = state(t)
+	cutRestore(t, dir, "777")
+	var shown strings.Builder
+	seams := upkeep.MigrationSeams{Now: time.Now, FreeSpace: func(string) (int64, error) { return 1 << 30, nil }, DaemonRunning: func(string) bool { return false }}
+	// Recover stops after this step, since the folder holds no record. Only the step counts here.
+	upkeep.RecoverWith(upkeep.RecoverOptions{Dir: dir}, seams, &clienv.Env{Dir: dir, Err: &shown})
+	if data, _ := os.ReadFile(filepath.Join(dir, "self")); string(data) != "from the backup\n" || !strings.Contains(shown.String(), "cut short") {
+		t.Fatalf("recover did not finish the cut restore: state holds %q, said %q", data, shown.String())
 	}
 
 	// Through the command: a pair is finished before the command runs, and two pairs stop it.

@@ -291,7 +291,7 @@ func TestInstallWizardPrefersWhatTheUserPicked(t *testing.T) {
 		agents  []string
 	}{
 		{"nope\nn\nopencode\n\n\nlater\ny\n", []string{"OpenCode"}},
-		{"back\ny\n\n\nlater\ny\n", []string{"Claude Code", "Codex"}},
+		{"back\ny\n\n\nlater\ny\n", []string{"Claude Code", "OpenCode"}},
 	} {
 		rec := newWizardHarness(t, tc.answers)
 		var out bytes.Buffer
@@ -300,7 +300,7 @@ func TestInstallWizardPrefersWhatTheUserPicked(t *testing.T) {
 		if err != nil {
 			t.Fatalf("answers %q: wizard: %v", tc.answers, err)
 		}
-		if len(got.Harnesses) != len(tc.agents) || strings.Count(out.String(), question) != 2 {
+		if !slices.Equal(got.Harnesses, tc.agents) || strings.Count(out.String(), question) != 2 {
 			t.Fatalf("answers %q: harnesses %v, want %v after a second question:\n%s", tc.answers, got.Harnesses, tc.agents, out.String())
 		}
 	}
@@ -531,6 +531,8 @@ func TestInstallWizardAsksNothingForAFileItCannotWrite(t *testing.T) {
 	for name, c := range map[string]struct {
 		setup  func(t *testing.T, home string)
 		reason string
+		// once marks the row whose reason must not be printed a second time.
+		once bool
 	}{
 		"hooks is an array": {
 			setup: func(t *testing.T, home string) {
@@ -552,6 +554,7 @@ func TestInstallWizardAsksNothingForAFileItCannotWrite(t *testing.T) {
 				wiringtest.WriteSettings(t, home, ".claude/settings.json", "{")
 			},
 			reason: "it is not valid hook settings",
+			once:   true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -587,7 +590,7 @@ func TestInstallWizardAsksNothingForAFileItCannotWrite(t *testing.T) {
 			if text := out.String(); strings.Index(text, "merge this into") < strings.Index(text, "Next steps") {
 				t.Fatalf("a wiring block came before the install was reported:\n%s", text)
 			}
-			if name == "not JSON" && strings.Count(out.String(), c.reason) != 1 {
+			if c.once && strings.Count(out.String(), c.reason) != 1 {
 				t.Fatalf("want the reason once:\n%s", out.String())
 			}
 		})
