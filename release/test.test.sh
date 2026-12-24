@@ -517,9 +517,9 @@ for pkg in app other; do
 done
 ok "a test slow only under load passes on its first fast run alone, and is named"
 
-# 20. A slow test whose run alone fails cannot be timed, so it stays slow and fails the run.
-# It gets no other run alone: one that passes would hide a test that fails now and then. The
-# same holds when the slow test itself passes in that run and only its parent fails.
+# 20. A slow test whose run alone fails stays slow, whatever time that run shows, and fails the
+# run. It gets no other run alone: one that passes would hide a test that fails now and then.
+# The same holds when the slow test itself passes in that run and only its parent fails.
 cat > "$app/load_fail_test.go" <<'EOF2'
 package app
 
